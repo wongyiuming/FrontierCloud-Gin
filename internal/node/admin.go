@@ -200,9 +200,6 @@ func (s *Service) PublicRouting(ctx context.Context) (store.PublicIngress, []sto
 		return store.PublicIngress{}, nil, err
 	}
 	for _, member := range members {
-		if member.Kind == "S3" {
-			continue
-		}
 		var policy store.NativeTransportPolicy
 		if member.ID == identity.ID {
 			policy, err = s.MasterNativePolicy(ctx)

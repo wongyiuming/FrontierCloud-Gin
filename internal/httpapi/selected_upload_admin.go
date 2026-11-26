@@ -70,7 +70,6 @@ func (a *Admin) selectedPrepareUpload(c *gin.Context) {
 	if !cryptoSameOrigin(c) {
 		return
 	}
-	// The selected S3 request may contain up to 1280 SHA-256 part commitments.
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
 	if err := c.ShouldBindJSON(&body); err != nil {
 		invalid(c, "body", "crypto")

@@ -88,7 +88,7 @@ func TestCatalogIngressAdmissionUsesMasterLeaseAndDoesNotReacquirePeerLease(t *t
 	}
 }
 
-func TestMasterStreamAndS3SourceWaitForIngressFence(t *testing.T) {
+func TestMasterStreamWaitsForIngressFence(t *testing.T) {
 	router, _, dir, _, path := cryptoLeaseFixture(t, true)
 	file, err := os.OpenFile(filepath.Join(dir, "data.db"+store.PublicIngressLeaseSuffix), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -102,7 +102,6 @@ func TestMasterStreamAndS3SourceWaitForIngressFence(t *testing.T) {
 	defer release()
 	for _, target := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/v1/media/stream?" + url.Values{"file_path": {path}}.Encode(), ""},
-		{http.MethodPost, "/api/v1/media/crypto/source", `{}`},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		r := httptest.NewRequest(target.method, cryptoLeaseOrigin+target.path, strings.NewReader(target.body)).WithContext(ctx)

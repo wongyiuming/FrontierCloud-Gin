@@ -19,7 +19,6 @@ const destinations = [
     {member_id: '1'.repeat(32), site_type: 'primary', address: 'https://master.example.test', writable: true},
     {member_id: '2'.repeat(32), site_type: 'direct', address: 'https://direct.example.test', writable: true},
     {member_id: '3'.repeat(32), site_type: 'relay', address: 'https://relay.example.test:8443', writable: false},
-    {member_id: '4'.repeat(32), site_type: 's3', address: 'https://s3.example.test/bucket', writable: true},
 ];
 for (const [index, destination] of [...destinations, {member_id: '5'.repeat(32)}].entries()) {
     const name = `sealed-${index}.mp3`;

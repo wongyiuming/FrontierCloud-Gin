@@ -6,13 +6,9 @@
 
     let refreshTimer = null;
     let refreshQueue = Promise.resolve();
-    let s3RefreshGeneration = 0;
-    let s3Controller = null;
-    let s3CreationSummary = null;
-    let s3CreationForm = null;
+    let refreshGeneration = 0;
     let inventory = [];
     let retirementInventoryAvailable = false;
-    let s3InventoryState = '';
     const certificateViews = new Map();
     const retirementViews = new Map();
     const expandedNodes = new Set();
@@ -91,7 +87,7 @@
 
     function nodeHeading(kind, name, detail, memberId) {
         const identity = make('div', 'node-card-identity');
-        const icon = make('span', `node-type-icon ${kind}`, {local: '本', follower: '存', s3: 'S3'}[kind]);
+        const icon = make('span', `node-type-icon ${kind}`, {local: '本', follower: '存'}[kind]);
         icon.setAttribute('aria-hidden', 'true');
         const title = make('div', 'node-card-title');
         title.append(make('strong', '', name));
@@ -129,10 +125,7 @@
         const empty = $('nodeInventoryEmpty');
         empty.hidden = shown !== 0;
         if (shown === 0) {
-            const includesS3 = kind === 'all' || kind === 's3';
-            empty.textContent = includesS3 && s3InventoryState === 'loading' ? '正在读取 S3 节点状态' :
-                includesS3 && s3InventoryState === 'unavailable' ? 'S3 节点状态暂不可用，请刷新重试' :
-                term || kind !== 'all' || status !== 'all' ? '没有符合条件的节点，请调整筛选' : '当前没有节点可显示';
+            empty.textContent = term || kind !== 'all' || status !== 'all' ? '没有符合条件的节点，请调整筛选' : '当前没有节点可显示';
         }
     }
 
@@ -197,144 +190,6 @@
             catch (error) { console.warn('public routing unavailable', error); }
         }
         return {node, observability, routing};
-    }
-
-    function s3Request(path, method, body) {
-        return api('/api/v1/media/admin/nodes/s3' + path, {
-            method, headers: requestHeaders(), body: JSON.stringify(body),
-        });
-    }
-
-    function s3Form(member = null, recovery = false) {
-        const form = make('form', 'node-s3-form');
-        const fields = {};
-        const field = (name, label, type = 'text', value = '', required = false) => {
-            const wrapper = make('label', 'node-s3-field', label);
-            const input = make('input'); input.type = type; input.value = value;
-            input.required = required; input.autocomplete = 'off';
-            input.setAttribute('aria-label', label);
-            fields[name] = input; wrapper.append(input); form.append(wrapper);
-            return input;
-        };
-        if (!recovery) {
-            field('name', '显示名称', 'text', member?.name || '', true).maxLength = 100;
-            field('endpoint', 'HTTPS 服务地址', 'url', member?.location?.endpoint || '', true);
-            field('bucket', '存储桶', 'text', member?.location?.bucket || '', true);
-            field('region', '区域', 'text', member?.location?.region || '', true);
-            field('prefix', '对象前缀', 'text', member?.location?.prefix || '');
-            const styleLabel = make('label', 'node-s3-field', '寻址方式');
-            const style = make('select'); fields.style = style;
-            for (const [value, label] of [['auto', '自动'], ['path', '路径'], ['virtual', '虚拟主机']]) {
-                const option = make('option', '', label); option.value = value; style.append(option);
-            }
-            style.value = member?.location?.style || 'auto'; styleLabel.append(style); form.append(styleLabel);
-            const capacity = field('capacity', '分配配额（GiB）', 'number', String((member?.allocated_bytes || 1073741824) / 1073741824), true);
-            capacity.min = '1'; capacity.max = '10240'; capacity.step = '0.01';
-            if (member) {
-                const enabledLabel = make('label', 'node-s3-enabled');
-                const enabled = make('input'); enabled.type = 'checkbox'; enabled.checked = Boolean(member.storage_enabled);
-                fields.enabled = enabled; enabledLabel.append(enabled, document.createTextNode('允许新上传（需先通过检查）')); form.append(enabledLabel);
-            }
-        }
-        field('access_key', member && !recovery ? 'Access Key（留空保留）' : 'Access Key', 'password', '', !member || recovery);
-        field('secret_key', member && !recovery ? 'Secret Key（留空保留）' : 'Secret Key', 'password', '', !member || recovery);
-        field('session_token', '临时会话令牌（可选）', 'password');
-        field('expires_at', '临时凭据到期时间（可选）', 'datetime-local');
-        form.append(make('p', 'node-note', recovery
-            ? '此凭据只用于清理未决对象，不恢复新写入。密钥不会显示或回填。'
-            : '密钥仅提交时发送，不会显示或回填。容量是项目配额；供应商物理容量与外部流量未知。'));
-        const submit = make('button', 'apply', recovery ? '提交清理凭据' : member ? '保存 S3 配置' : '添加 S3 存储');
-        submit.type = 'submit'; form.append(submit);
-        form.onsubmit = event => {
-            event.preventDefault();
-            const credentialsPresent = Boolean(fields.access_key.value || fields.secret_key.value || fields.session_token.value || fields.expires_at.value);
-            if (credentialsPresent && (!fields.access_key.value || !fields.secret_key.value)) {
-                setStatus('请完整填写 Access Key 和 Secret Key'); return;
-            }
-            const credentials = credentialsPresent ? {access_key: fields.access_key.value, secret_key: fields.secret_key.value,
-                session_token: fields.session_token.value, expires_at: fields.expires_at.value ? Math.floor(new Date(fields.expires_at.value).getTime() / 1000) : 0} : null;
-            if (credentials && !Number.isSafeInteger(credentials.expires_at)) {
-                setStatus('凭据到期时间无效'); return;
-            }
-            const payload = recovery ? {revision: member.revision, credentials} : {
-                ...(member ? {revision: member.revision} : {}), name: fields.name.value.trim(),
-                location: {endpoint: fields.endpoint.value.trim(), bucket: fields.bucket.value.trim(), region: fields.region.value.trim(), prefix: fields.prefix.value.trim(), style: fields.style.value},
-                allocated_bytes: Math.round(Number(fields.capacity.value) * 1073741824), enabled: fields.enabled?.checked ?? false,
-                ...(credentials ? {credentials} : {}),
-            };
-            submit.disabled = true;
-            // Clear the live password inputs immediately. API responses never populate them.
-            for (const name of ['access_key', 'secret_key', 'session_token']) fields[name].value = '';
-            action(async () => {
-                await s3Request(member ? `/${encodeURIComponent(member.member_id)}${recovery ? '/recovery-credentials' : ''}` : '', recovery ? 'POST' : member ? 'PATCH' : 'POST', payload);
-                return recovery ? '清理凭据已提交；未决状态将持续保留至核验完成' : 'S3 配置已保存；新配置需通过连通性检查后启用';
-            }).finally(() => { submit.disabled = false; });
-        };
-        return form;
-    }
-
-    function s3Card(member, configurationMode) {
-        const row = make('tr', 'node-card-row'), cell = make('td');
-        const card = make('article', 'node-card'), header = make('header', 'node-card-header');
-        const badges = make('div', 'node-card-badges');
-        const legacyConfiguration = configurationMode === 'legacy';
-        const state = member.cleanup_only ? '仅清理' : member.probe_state === 'ready' ? (legacyConfiguration ? '检查通过' : '上次检查通过') : member.probe_state === 'running' ? '检查中' : '待检查';
-        badges.append(pill('S3', 'muted'), pill(member.storage_enabled ? '已启用' : '未启用', member.storage_enabled ? 'good' : 'muted'), pill(state, member.cleanup_only ? 'warn' : 'muted'));
-        header.append(nodeHeading('s3', member.name || member.location?.bucket || 'S3 存储', member.location?.endpoint || '地址不可用'), badges);
-        collapsibleNodeCard(card, header, member.member_id, [
-            ['已使用 / 已分配', `${gib(member.used_bytes)} / ${gib(member.allocated_bytes)}`],
-            ['预留容量', gib(member.reserved_bytes)], ['物理容量', '物理容量未知'],
-        ], () => {
-                const details = make('div', 'node-s3-details');
-                details.append(kv([['存储桶', member.location?.bucket || '-'], ['对象前缀', member.location?.prefix || '/'], ['外部流量', '未知'], ['凭据到期', member.credential_expires_at ? localTime(member.credential_expires_at) : '长期凭据'], ['状态', member.error_code || state]]));
-                const actions = make('div', 'node-card-actions');
-                actions.append(button('检查连接与读写', async () => {
-                    const result = await s3Request(`/${encodeURIComponent(member.member_id)}/test`, 'POST', {revision: member.revision});
-                    return result.cleanup_uncertain ? '检查结果包含未决清理，请保留配置并等待核验' : '连通性检查已完成，请查看最新状态';
-                }, 'apply'), button('移除配置', async () => {
-                    if (!window.confirm('仅在没有对象、上传和未决清理时移除此 S3 配置？')) return '已保留配置';
-                    await s3Request(`/${encodeURIComponent(member.member_id)}`, 'DELETE', {revision: member.revision});
-                    return 'S3 配置已移除';
-                }, 'danger'));
-                details.append(actions);
-                if (legacyConfiguration) {
-                    const configure = make('details'); configure.append(make('summary', '', '配置与凭据'), s3Form(member)); details.append(configure);
-                    const recovery = make('details'); recovery.append(make('summary', '', '未决清理凭据'), s3Form(member, true)); details.append(recovery);
-                } else if (configurationMode === 'sealed') {
-                    const enabled = Boolean(member.storage_enabled);
-                    const change = button(enabled ? '停用新上传' : '启用新上传', async () => {
-                        await s3Request(`/${encodeURIComponent(member.member_id)}`, 'PATCH', {
-                            revision: member.revision, name: member.name, location: member.location,
-                            allocated_bytes: member.allocated_bytes, enabled: !enabled,
-                        });
-                        return enabled ? '已停用新上传' : '已启用新上传';
-                    }, 'apply');
-                    change.disabled = enabled ? member.used_bytes !== 0 || member.reserved_bytes !== 0 : member.probe_state !== 'ready' || member.cleanup_only;
-                    actions.append(change);
-                    details.append(make('p', 'node-note', '重启后需重新检查。仅从未使用的节点可停用。当前密文存储暂不支持修改配置或凭据。'));
-                } else {
-                    details.append(make('p', 'node-note', '配置能力待确认，请刷新后重试。'));
-                }
-                return [details];
-            });
-        cell.append(card); row.append(cell); return row;
-    }
-
-    function s3Creation(master, state) {
-        s3InventoryState = master ? state : '';
-        let section = $('nodeS3Creation');
-        if (!section) {
-            section = make('details', 'node-pairing-details'); section.id = 'nodeS3Creation';
-            s3CreationSummary = make('summary');
-            s3CreationForm = s3Form();
-            section.append(s3CreationSummary, s3CreationForm);
-            const anchor = $('nodePairingSetup') || panel.querySelector('.nodes-table-scroll');
-            anchor.after(section);
-        }
-        section.hidden = !master;
-        s3CreationSummary.textContent = state === 'loading' ? 'S3 状态加载中' : state === 'unavailable' ? 'S3 状态暂不可用，请刷新后重试' : '添加 S3 存储';
-        s3CreationForm.hidden = state !== 'ready';
-        filterInventory();
     }
 
     function ensureOverview() {
@@ -797,7 +652,7 @@
         const observedMembers = new Map((observed.members || []).map(item => [item.member_id, item]));
         if (node.storage_pool) {
             for (const member of node.storage_pool.members || []) {
-                if (member.member_id === 'auto' || member.member_kind === 'Auto' || member.member_kind === 'S3') continue;
+                if (member.member_id === 'auto' || member.member_kind === 'Auto') continue;
                 const relation = memberRelation(member);
                 const observation = observedMembers.get(member.member_id);
                 const local = member.member_kind === 'MasterLocal';
@@ -819,8 +674,8 @@
             cell.append(card); row.append(cell);
             addInventoryRow(row, 'local', 'ready', node.endpoint, node.role, node.role === 'Follower' ? node.node_id : '', '本机');
         }
+        filterInventory();
     }
-
 
     function renderRoutingCards(node, routing, memberRelation) {
         $('nodeRoutingCards')?.remove();
@@ -845,18 +700,16 @@
             list.append(box);
         }
         for (const member of node.storage_pool?.members || []) {
-            if (['S3','Auto'].includes(member.member_kind) || member.member_id === 'auto') continue;
+            if (member.member_kind === 'Auto' || member.member_id === 'auto') continue;
             const relation=memberRelation(member), policy=policies.get(member.member_id);
             if (policy) append(member, () => [transportPolicyPanel(member,policy,routing?.ingress,routing?.selection_enabled,member.member_kind==='MasterLocal'?routing?.master_public_origin:relation?.summary?.public_ingress_candidate_origin)]);
         }
     }
     async function refresh() {
-        const generation = ++s3RefreshGeneration;
-        if (s3Controller) s3Controller.abort();
-        s3Controller = null;
+        const generation = ++refreshGeneration;
         const current = refreshQueue.then(async () => {
             const {node, observability, routing} = await loadData();
-            if (generation !== s3RefreshGeneration) return;
+            if (generation !== refreshGeneration) return;
             $('nodeIdentity').textContent = `${node.role} · ${node.app_version} / v${node.protocol}${node.endpoint ? ' · ' + node.endpoint : ''}`;
             visible('nodePromotion', node.role === 'Standalone'); visible('nodePairing', node.role !== 'Standalone');
             visible('nodeImportPair', node.role === 'Master'); visible('nodeReinitialize', node.reinitialize_available === true);
@@ -867,26 +720,6 @@
             const pool = node.storage_pool;
             $('storagePoolSummary').textContent = pool ? `Storage Pool · ${storageText(pool)}` : `${node.role} · 资源策略由 Master 管理`;
             renderRows(node, observability, routing);
-            const master = node.role === 'Master';
-            s3Creation(master, master ? 'loading' : 'ready');
-            if (master) {
-                const controller = new AbortController();
-                s3Controller = controller;
-                api('/api/v1/media/admin/nodes/s3', {signal: controller.signal}).then(data => {
-                    if (generation !== s3RefreshGeneration) return;
-                    const members = Array.isArray(data) ? data : (data.members || data.items || []);
-                    if (!Array.isArray(members)) throw new Error('S3 状态无效');
-                    for (const member of members) {
-                        const category = member.storage_enabled && !member.cleanup_only && member.probe_state === 'ready' ? 'ready' : 'attention';
-                        addInventoryRow(s3Card(member, data.configuration_mode), 's3', category, 'S3', member.name, member.location?.endpoint, member.location?.bucket);
-                    }
-                    s3Creation(true, 'ready');
-                }).catch(() => {
-                    if (generation === s3RefreshGeneration) s3Creation(true, 'unavailable');
-                }).finally(() => {
-                    if (s3Controller === controller) s3Controller = null;
-                });
-            }
         });
         refreshQueue = current.catch(() => {}); return current;
     }

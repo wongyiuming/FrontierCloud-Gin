@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
@@ -24,9 +23,6 @@ import (
 type CatalogOwnerSnapshot struct {
 	Transport string
 	Acquire   CatalogResourceSnapshot
-	// Required for S3: compare each sealed placement with the currently
-	// authenticated member namespace, without exposing provider keys.
-	CheckS3 func(*sealedtree.S3Placement) error
 }
 type CatalogOwnerResolver func(context.Context, string) (CatalogOwnerSnapshot, error)
 
@@ -70,21 +66,11 @@ type catalogScopeChecker interface {
 // a momentary version comparison alone does not provide that guarantee.
 type CatalogFactsVerifier func(context.Context, *sealedtree.TreeLease, []sealedtree.CatalogItem) (CatalogResourceSnapshot, error)
 
-func pEncryption(native *sealedtree.Placement, s3 *sealedtree.S3Placement) *mediacrypto.Metadata {
-	if native != nil {
-		return native.Encryption
-	}
-	if s3 != nil {
-		return s3.Encryption
-	}
-	return nil
-}
-
 // PrepareOpaqueTreeCatalog is an unregistered, bounded pre-admission adapter.
 // It reads only sealed tree facts, releases each shared tree lease after one
 // page and returns a private result plus the final scope check. The caller
 // must commit the exact ingress admission before releasing any result. Empty
-// categories and categories containing only nested media remain unsupported. S3
+// categories and categories containing only nested media remain unsupported.
 // entries require a separately verified current member/namespace snapshot;
 // its actual provider source, rotation and recovery are not yet installed.
 func (s *Service) PrepareOpaqueTreeCatalog(ctx context.Context, tree *sealedtree.SQLStore, kind, directory string, includeHidden bool, resolve CatalogOwnerResolver, verifyFacts CatalogFactsVerifier) ([]Track, *PreparedCatalogFence, error) {
@@ -188,26 +174,18 @@ func (s *Service) prepareOpaqueTreeCatalog(ctx context.Context, tree *sealedtree
 			if item.Entry.Kind == "directory" {
 				continue
 			}
-			p, s3 := item.Placement, item.S3Placement
-			if (p == nil) == (s3 == nil) || p != nil && (p.State != "active" || p.ObjectID != item.Entry.ObjectID) || s3 != nil && s3.ObjectID != item.Entry.ObjectID || kind == "music" && item.Entry.Kind != "audio" || kind == "video" && item.Entry.Kind != "video" {
+			p := item.Placement
+			if p == nil || p.State != "active" || p.ObjectID != item.Entry.ObjectID || kind == "music" && item.Entry.Kind != "audio" || kind == "video" && item.Entry.Kind != "video" {
 				return nil, nil, ErrUnavailable
 			}
-			ownerID, objectID, size, encrypted := "", "", int64(0), pEncryption(p, s3)
-			if p != nil {
-				ownerID, objectID, size = p.OwnerID, p.NativeObjectID, p.Bytes
-			} else {
-				ownerID, objectID, size = s3.MemberID, s3.Proof.ObjectID, s3.Proof.Bytes
-			}
+			ownerID, objectID, size, encrypted := p.OwnerID, p.NativeObjectID, p.Bytes, p.Encryption
 			owner, ok := owners[ownerID]
 			if !ok {
 				owner, err = resolve(ctx, ownerID)
-				if err != nil || owner.Acquire == nil || owner.Transport != "Local" && owner.Transport != "Direct" && owner.Transport != "Relay" && owner.Transport != "S3" {
+				if err != nil || owner.Acquire == nil || owner.Transport != "Local" && owner.Transport != "Direct" && owner.Transport != "Relay" {
 					return nil, nil, ErrUnavailable
 				}
 				owners[ownerID] = owner
-			}
-			if s3 != nil && (owner.Transport != "S3" || owner.CheckS3 == nil || owner.CheckS3(s3) != nil) || p != nil && owner.Transport == "S3" {
-				return nil, nil, ErrUnavailable
 			}
 			name := path.Join(directory, item.Entry.Name)
 			if path.Dir(name) != directory {
@@ -236,19 +214,13 @@ func (s *Service) prepareOpaqueTreeCatalog(ctx context.Context, tree *sealedtree
 				case "default", "explicit":
 					has = true
 				case "none":
-					// A fresh S3 upload has an authenticated no-association
-					// decision, for which the lyric route supplies the builtin.
-					has = s3 != nil && item.Entry.Kind == "audio" && (item.Facts.LyricResolution.Origin == "native" || item.Facts.LyricResolution.Origin == "local")
+					has = false
 				default:
 					return nil, nil, ErrUnavailable
 				}
 			}
 			params := url.Values{"file_path": {name}, "resource_id": {item.Entry.ObjectID}}
-			identityVersion := 0
-			if p != nil {
-				identityVersion = 1
-			}
-			items = append(items, Track{MediaPath: name, Title: strings.TrimSuffix(item.Entry.Name, path.Ext(item.Entry.Name)), Artist: "前沿娱乐", Type: item.Entry.Kind, URL: "/api/v1/media/stream?" + params.Encode(), Cover: "/favicon.ico", MediaID: item.Entry.ObjectID, ResourceID: item.Entry.ObjectID, ObjectID: objectID, Transport: owner.Transport, SizeBytes: size, PlaybackStats: stats, KaraokeID: handle, HasLyrics: &has, Encryption: encrypted, NativeSource: p != nil, SourceIdentityVersion: identityVersion})
+			items = append(items, Track{MediaPath: name, Title: strings.TrimSuffix(item.Entry.Name, path.Ext(item.Entry.Name)), Artist: "前沿娱乐", Type: item.Entry.Kind, URL: "/api/v1/media/stream?" + params.Encode(), Cover: "/favicon.ico", MediaID: item.Entry.ObjectID, ResourceID: item.Entry.ObjectID, ObjectID: objectID, Transport: owner.Transport, SizeBytes: size, PlaybackStats: stats, KaraokeID: handle, HasLyrics: &has, Encryption: encrypted, NativeSource: true, SourceIdentityVersion: 1})
 		}
 		if next == "" {
 			break

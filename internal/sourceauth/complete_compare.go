@@ -275,7 +275,7 @@ func CompareCompleteSourceFacts(source store.MediaSourceSnapshot, complete Compl
 		row := owners[id]
 		// An absent retired node is possible after an explicit tombstone;
 		// if the source still identifies it, it must be a native follower.
-		// An S3 member can never be silently classified as retired Tencent.
+		// A different storage member cannot be silently classified as retired Tencent.
 		if row != nil && (len(row) != 12 || row[2] == nil || *row[2] != "Follower") {
 			return invalid("excluded source member kind")
 		}

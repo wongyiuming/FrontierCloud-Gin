@@ -61,7 +61,7 @@ func (r *Repository) withSelectedMutation(ctx context.Context, tree *sealedtree.
 // admission in this same transaction; no production implementation is wired.
 // A retry uses its stable upload ID to recover the identical operation rather
 // than allocating new blob IDs. Owner bytes and final settlement are separate.
-func (r *Repository) prepareSelectedCoordinated(ctx context.Context, tree *sealedtree.SQLStore, key []byte, entry sealedtree.Entry, placement sealedtree.Placement, facts sealedtree.Facts, free int64, check func(context.Context, queryer, *sealedtree.CoordinatedMutation, sealedtree.SelectedPending) error, commitments ...[]string) (sealedtree.PreparedFile, bool, error) {
+func (r *Repository) prepareSelectedCoordinated(ctx context.Context, tree *sealedtree.SQLStore, key []byte, entry sealedtree.Entry, placement sealedtree.Placement, facts sealedtree.Facts, free int64, check func(context.Context, queryer, *sealedtree.CoordinatedMutation, sealedtree.SelectedPending) error) (sealedtree.PreparedFile, bool, error) {
 	var out sealedtree.PreparedFile
 	if r == nil || ctx == nil || tree == nil || !validCapacityKey(key) || free < 0 || facts.PendingSelectedUpload == nil || check == nil {
 		return out, false, store.ErrNodeState
@@ -73,15 +73,15 @@ func (r *Repository) prepareSelectedCoordinated(ctx context.Context, tree *seale
 	if err != nil {
 		return out, false, fmt.Errorf("selected preflight: %w", err)
 	}
-	return r.prepareSelectedAfterPreflight(ctx, tree, proof, key, entry, placement, facts, free, check, commitments...)
+	return r.prepareSelectedAfterPreflight(ctx, tree, proof, key, entry, placement, facts, free, check)
 }
 
 // prepareSelectedAfterPreflight consumes the process-local proof once inside
 // the final fenced transaction. It is private and is not an upload endpoint.
-func (r *Repository) prepareSelectedAfterPreflight(ctx context.Context, tree *sealedtree.SQLStore, proof *sealedtree.CategoryOwnerPreflight, key []byte, entry sealedtree.Entry, placement sealedtree.Placement, facts sealedtree.Facts, free int64, check func(context.Context, queryer, *sealedtree.CoordinatedMutation, sealedtree.SelectedPending) error, commitments ...[]string) (sealedtree.PreparedFile, bool, error) {
+func (r *Repository) prepareSelectedAfterPreflight(ctx context.Context, tree *sealedtree.SQLStore, proof *sealedtree.CategoryOwnerPreflight, key []byte, entry sealedtree.Entry, placement sealedtree.Placement, facts sealedtree.Facts, free int64, check func(context.Context, queryer, *sealedtree.CoordinatedMutation, sealedtree.SelectedPending) error) (sealedtree.PreparedFile, bool, error) {
 	var out sealedtree.PreparedFile
 	var already bool
-	if r == nil || ctx == nil || tree == nil || proof == nil || !validCapacityKey(key) || free < 0 || facts.PendingSelectedUpload == nil || check == nil || len(commitments) > 1 || facts.PendingSelectedUpload.Policy == "S3" && len(commitments) != 1 || facts.PendingSelectedUpload.Policy != "S3" && len(commitments) != 0 {
+	if r == nil || ctx == nil || tree == nil || proof == nil || !validCapacityKey(key) || free < 0 || facts.PendingSelectedUpload == nil || check == nil {
 		return out, false, store.ErrNodeState
 	}
 	bound, stop, err := proof.BindContext(ctx)
@@ -122,11 +122,6 @@ func (r *Repository) prepareSelectedAfterPreflight(ctx context.Context, tree *se
 			if e = r.selectedCapacityPreparation(c, key, cap, admission.UploadID, entry.ParentID, admission.AdminBinding, admission.Policy, admission.Revision, admission.Origin, historical.PendingBinding)(q, identity); e != nil {
 				return e
 			}
-			if admission.Policy == "S3" {
-				if _, e = r.ensureSelectedS3ReservationTx(c, q, key, historical, pending, false, commitments...); e != nil {
-					return e
-				}
-			}
 			if e = proof.CheckContext(c); e != nil {
 				return e
 			}
@@ -162,21 +157,12 @@ func (r *Repository) prepareSelectedAfterPreflight(ctx context.Context, tree *se
 		if e != nil {
 			return e
 		}
-		prior, e := r.reserveOpaqueCapacityTx(c, q, key, capacity, free, r.selectedCapacityPreparation(c, key, capacity, admission.UploadID, entry.ParentID, admission.AdminBinding, admission.Policy, admission.Revision, admission.Origin, binding), index, enc, sealed, admission.Policy == "S3")
+		prior, e := r.reserveOpaqueCapacityTx(c, q, key, capacity, free, r.selectedCapacityPreparation(c, key, capacity, admission.UploadID, entry.ParentID, admission.AdminBinding, admission.Policy, admission.Revision, admission.Origin, binding), index, enc, sealed)
 		if e != nil {
 			return fmt.Errorf("selected capacity reservation: %w", e)
 		}
 		if prior {
 			return store.ErrNodeState
-		}
-		if admission.Policy == "S3" {
-			selected, found, err := r.recoverSelectedOpaqueCapacityTx(c, q, key, admission.UploadID)
-			if err != nil || !found {
-				return store.ErrNodeState
-			}
-			if _, err = r.ensureSelectedS3ReservationTx(c, q, key, selected, pending, true, commitments...); err != nil {
-				return err
-			}
 		}
 		if e = proof.CheckContext(c); e != nil {
 			return e

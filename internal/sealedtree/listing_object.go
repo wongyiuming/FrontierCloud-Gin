@@ -65,7 +65,7 @@ func (s *SQLStore) readListingObject(ctx context.Context, lease *TreeLease, obje
 		return ListingObject{}, err
 	}
 	facts, factsRevision, err := s.factsFor(ctx, tx, entry, r.ObjectIndex)
-	if err != nil || facts.Revocation != nil || facts.S3Deletion != nil || facts.InternalPlaceholder || facts.PendingSelectedUpload != nil || facts.PendingPlaceholder != nil {
+	if err != nil || facts.Revocation != nil || facts.InternalPlaceholder || facts.PendingSelectedUpload != nil || facts.PendingPlaceholder != nil {
 		return ListingObject{}, ErrInvalid
 	}
 	var pending int

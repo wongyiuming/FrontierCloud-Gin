@@ -521,8 +521,6 @@ func (s *SQLStore) RecoverOpaqueRevocationWithLease(ctx context.Context, lease *
 type PendingRevocation struct {
 	ObjectID  string
 	Intent    RevocationIntent
-	s3        *S3MediaDeletion
-	s3Path    string
 	local     string
 	directory *store.SelectedMediaDeleteTarget
 }
@@ -600,23 +598,10 @@ func (s *SQLStore) ListOpaqueRevocationsWithLease(ctx context.Context, lease *Tr
 	return s.listPendingRevocationsWithLease(ctx, lease, after, limit, pendingFollowerRevocation)
 }
 
-func (s *SQLStore) ListS3MediaDeletionsWithLease(ctx context.Context, lease *TreeLease, after string, limit int) ([]PendingS3MediaDeletion, string, error) {
-	rows, next, err := s.listPendingRevocationsWithLease(ctx, lease, after, limit, pendingS3Deletion)
-	if err != nil {
-		return nil, "", err
-	}
-	pending := make([]PendingS3MediaDeletion, 0, len(rows))
-	for _, row := range rows {
-		pending = append(pending, PendingS3MediaDeletion{ObjectID: row.ObjectID, Path: row.s3Path, Intent: *row.s3})
-	}
-	return pending, next, nil
-}
-
 type pendingRevocationKind int
 
 const (
 	pendingFollowerRevocation pendingRevocationKind = iota
-	pendingS3Deletion
 	pendingMasterLocalDeletion
 	pendingDirectoryDeletion
 )
@@ -694,28 +679,10 @@ func (s *SQLStore) listPendingRevocationsWithLease(ctx context.Context, lease *T
 		if kind == pendingDirectoryDeletion {
 			continue
 		}
-		if intent := facts.S3Deletion; intent != nil {
-			if s.s3MediaDeletionIndex(record.ObjectIndex, *intent) != v.operation {
-				return nil, "", ErrInvalid
-			}
-			if kind != pendingS3Deletion {
-				continue
-			}
-			placement, id, err := s.s3DeletionPlacement(ctx, tx, record, entry)
-			if err != nil || s.verifyS3MediaDeletion(ctx, tx, record, intent, placement, id) != nil {
-				return nil, "", ErrInvalid
-			}
-			path, err := s.pathInTransaction(ctx, tx, entry)
-			if err != nil {
-				return nil, "", ErrInvalid
-			}
-			result = append(result, PendingRevocation{ObjectID: entry.ObjectID, s3: intent, s3Path: path})
-			continue
-		}
 		if facts.Revocation == nil {
 			return nil, "", ErrInvalid
 		}
-		if kind == pendingS3Deletion || facts.Revocation.LocalDelete != (kind == pendingMasterLocalDeletion) {
+		if facts.Revocation.LocalDelete != (kind == pendingMasterLocalDeletion) {
 			// Validate physical owner authority only in its own worker.
 			continue
 		}

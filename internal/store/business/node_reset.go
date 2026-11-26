@@ -3,7 +3,6 @@ package business
 import (
 	"context"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
-	"time"
 )
 
 // Reset rotates only local identity. Encrypted revocation tombstones and cold
@@ -46,25 +45,12 @@ func (r *Repository) ResetIdentity(ctx context.Context, confirmation, expectedRo
 			"SELECT COUNT(*) FROM cluster_storage_members WHERE reserved_bytes<>0",
 			"SELECT COUNT(*) FROM cluster_worker_jobs WHERE state<>'complete'",
 			"SELECT COUNT(*) FROM karaoke_users WHERE status='deleting'",
-			"SELECT COUNT(*) FROM s3_members",
-			"SELECT COUNT(*) FROM s3_objects WHERE state<>'deleted'",
-			"SELECT COUNT(*) FROM s3_uploads WHERE state NOT IN ('published','aborted') OR create_uncertain<>0",
-			"SELECT COUNT(*) FROM s3_probe_journal WHERE state<>'settled'",
 		}
 		if old.Role != "Standalone" {
 			queries = append(queries, "SELECT COUNT(*) FROM karaoke_recordings WHERE state<>'deleted'")
 		}
 		if old.Role == "Follower" {
 			queries = append(queries, "SELECT COUNT(*) FROM media_objects WHERE object_kind IN ('audio','video') OR (object_kind='lyric' AND media_path<>'lyrics/default.lrc')")
-		}
-		var reads int
-		for _, table := range []string{"s3_uploads", "s3_upload_parts", "s3_objects", "s3_probe_journal"} {
-			if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE grant_until>?", time.Now().Unix()).Scan(&reads); err != nil {
-				return err
-			}
-			if reads != 0 {
-				return nodeConflict("S3 grants must settle before identity reset")
-			}
 		}
 		for _, query := range queries {
 			var count int64

@@ -134,7 +134,7 @@ revalidation acknowledgement fall back to normal authenticated source reads.
 
 In the sealed catalog, Admin directory hiding commits the visibility rule
 before success and closes new public key and source authorization for its
-descendants. Previously issued Direct and S3 bearer grants expire on their
+descendants. Previously issued Direct bearer grants expire on their
 original deadlines. Transfers already admitted may continue. Restoring a
 directory clears its explicit rule and supported descendant directory rules
 while keeping any rule above it and preserving placements and ciphertext.

@@ -44,11 +44,6 @@ func (r *Repository) InspectMaintenance(ctx context.Context) (store.MaintenanceS
 		{"accounts", "SELECT COUNT(*) FROM karaoke_users WHERE status NOT IN ('active','banned','deleted')"},
 		{"reserved_storage", "SELECT COUNT(*) FROM cluster_storage_members WHERE reserved_bytes<>0"},
 		{"worker_leases", "SELECT COUNT(*) FROM cluster_worker_jobs WHERE state NOT IN ('queued','complete')"},
-		{"s3_uploads", "SELECT COUNT(*) FROM s3_uploads WHERE state NOT IN ('published','aborted') OR create_uncertain<>0"},
-		{"s3_part_orphans", "SELECT COUNT(*) FROM s3_upload_parts p LEFT JOIN s3_uploads u ON u.upload_id=p.upload_id WHERE u.upload_id IS NULL"},
-		{"s3_probes", "SELECT COUNT(*) FROM s3_probe_journal WHERE state<>'settled'"},
-		{"s3_objects", "SELECT COUNT(*) FROM s3_objects WHERE state NOT IN ('active','deleted')"},
-		{"s3_cleanup_bindings", "SELECT COUNT(*) FROM s3_members WHERE cleanup_only<>0"},
 	} {
 		var count int64
 		if err := tx.QueryRowContext(ctx, check.query).Scan(&count); err != nil {

@@ -259,6 +259,10 @@ func nodeAdminError(c *gin.Context, err error) {
 		c.JSON(409, gin.H{"code": "log_archive_node_in_use", "detail": "该节点仍承载日志或日志迁移任务；请先在日志管理中完成节点移动，期间不能改为中继"})
 		return
 	}
+	if errors.Is(err, node.ErrMasterResourceRouteUnprepared) {
+		c.JSON(409, gin.H{"code": "master_resource_route_unprepared", "detail": "请先为主站设置并验证非入口时的资源访问策略，当前入口未改变"})
+		return
+	}
 	if errors.Is(err, node.ErrIngressEndpointUnprepared) {
 		c.JSON(409, gin.H{"code": "ingress_endpoint_unprepared", "detail": "该节点尚未准备并上报可验证的公共入口端点；请完成节点入口部署并等待心跳确认，当前入口未改变"})
 		return

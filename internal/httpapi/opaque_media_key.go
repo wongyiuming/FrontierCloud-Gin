@@ -19,7 +19,7 @@ func (p *Public) opaqueEncryptedMediaKey(c *gin.Context, binding string, body cr
 	ctx := c.Request.Context()
 	object, placement, err := p.media.OpaquePublicMedia(ctx, p.opaqueTree, body.FilePath, body.ResourceID, body.ObjectID)
 	if err != nil {
-		p.opaqueEncryptedS3MediaKey(c, binding, body)
+		detail(c, http.StatusServiceUnavailable, "资源路径不可用")
 		return
 	}
 	sessionCtx, err := p.crypto.WithDirectSession(ctx, binding, body.SessionID)

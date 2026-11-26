@@ -53,6 +53,10 @@ func TestOpaqueTreeSelectionRequiresV5OwnerRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := md.Database().Exec(`INSERT INTO cluster_storage_members(member_id,relationship_id,member_kind,transport,storage_enabled,allocated_bytes,used_bytes,reserved_bytes,physical_free_bytes,health,writable,updated_at)
+		VALUES (?,NULL,'MasterLocal','Local',1,0,0,0,0,'online',1,1)`, before.NodeID); err != nil {
+		t.Fatal(err)
+	}
 	relation, err := master.repo.Relationship(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -228,9 +232,30 @@ func TestOpaqueTreeSelectionRequiresV5OwnerRead(t *testing.T) {
 		t.Fatal("selection reused the earlier successful candidate check")
 	}
 	broken.Store(false)
+	if _, err := master.SelectPublicIngress(ctx, relation.PeerID, before.Generation, store.NodeAudit{}); !errors.Is(err, ErrMasterResourceRouteUnprepared) {
+		t.Fatal("selection accepted a candidate without a Master resource route", err)
+	}
+	if current, err := routing.PublicIngress(ctx); err != nil || current != before {
+		t.Fatal("missing Master resource route changed ingress", err)
+	}
+	if _, err := routing.ConfirmNativeTransport(ctx, before.NodeID, "Relay", 0, store.NodeAudit{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := master.ConfigureMasterResourceReadiness("", func(_ context.Context, ingress store.PublicIngress, mode, origin string) error {
+		if ingress.NodeID != relation.PeerID || ingress.PublicOrigin != "https://candidate.test" || mode != "Relay" || origin != "" {
+			return errors.New("unexpected Master resource route")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	master.ConfigureMasterRelayObservation(func(context.Context, store.PublicIngress) error { return nil })
 	selected, err := master.SelectPublicIngress(ctx, relation.PeerID, before.Generation, store.NodeAudit{})
 	if err != nil || selected.NodeID != relation.PeerID || selected.Generation != before.Generation+1 || reads.Load() < 2 {
 		t.Fatal("valid v5 owner proof not selected", err)
+	}
+	if policy, err := master.MasterNativePolicy(ctx); err != nil || policy.State != "applied" || policy.AppliedTransport != "Relay" {
+		t.Fatal("Master resource route was not available after cutover", policy, err)
 	}
 	restarted := NewService(master.repo, master.identity, master.transport)
 	restarted.ConfigureVolumes(md.Pool(), &testVolume{}, recordingRoot(t))

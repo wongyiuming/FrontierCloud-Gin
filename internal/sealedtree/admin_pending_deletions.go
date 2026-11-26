@@ -127,14 +127,6 @@ func (s *SQLStore) adminPendingDeletion(ctx context.Context, tx treeQuery, paren
 	if err != nil || selectedMediaDeletionKind(name) != entry.Kind {
 		return empty, false, ErrInvalid
 	}
-	if intent := facts.S3Deletion; intent != nil {
-		placement, id, err := s.s3DeletionPlacement(ctx, tx, record, entry)
-		if err != nil || s.verifyS3MediaDeletion(ctx, tx, record, intent, placement, id) != nil {
-			return empty, false, ErrInvalid
-		}
-		item.S3Placement = &placement
-		return item, true, nil
-	}
 	intent := facts.Revocation
 	if intent == nil || !intent.SelectedDelete || intent.Action != "delete" || entry.Kind == "lyric" && !intent.LocalDelete {
 		return empty, false, ErrInvalid

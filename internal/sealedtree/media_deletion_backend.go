@@ -15,7 +15,6 @@ type MediaDeletionBackend string
 const (
 	MediaDeletionFollower    MediaDeletionBackend = "Follower"
 	MediaDeletionMasterLocal MediaDeletionBackend = "MasterLocal"
-	MediaDeletionS3          MediaDeletionBackend = "S3"
 )
 
 func selectedMediaDeletionKind(name string) string {
@@ -77,20 +76,6 @@ func (m *CoordinatedMutation) ClassifyMediaDeletionTx(ctx context.Context, tx tr
 	if current, err := s.pathInTransaction(ctx, tx, entry); err != nil || current != target.Path {
 		return "", ErrConflict
 	}
-	isS3, err := s.checkIndexedS3(ctx, tx, entry, record.ObjectIndex)
-	if err != nil {
-		return "", err
-	}
-	if isS3 {
-		if kind == "lyric" {
-			return "", ErrConflict
-		}
-		view, _, _, _, _, _, err := s.readS3MediaDeletion(ctx, tx, target.ResourceID)
-		if err != nil || target.OperationID != "" && target.OperationID != view.Pending.OperationID {
-			return "", ErrConflict
-		}
-		return MediaDeletionS3, nil
-	}
 	return s.classifyNativeMediaDeletion(ctx, tx, target, entry, record)
 }
 
@@ -115,7 +100,7 @@ func (s *SQLStore) classifyNativeMediaDeletion(ctx context.Context, tx treeQuery
 		return "", ErrConflict
 	}
 	facts, _, err := s.factsFor(ctx, tx, entry, record.ObjectIndex)
-	if err != nil || facts.InternalPlaceholder || facts.PendingPlaceholder != nil || facts.PendingSelectedUpload != nil || facts.S3Deletion != nil {
+	if err != nil || facts.InternalPlaceholder || facts.PendingPlaceholder != nil || facts.PendingSelectedUpload != nil {
 		return "", ErrConflict
 	}
 	if target.OperationID != "" && target.OperationID != operation {
@@ -148,13 +133,6 @@ func (s *SQLStore) classifyCompletedMediaDeletion(ctx context.Context, tx treeQu
 				return "", err
 			} else if done {
 				return MediaDeletionFollower, nil
-			}
-		}
-		if target.OperationID != "" {
-			if done, err := s.s3DeletionRecordedTx(ctx, tx, target.ResourceID, "s3-media-deleted-v1", target.OperationID, target.Path); err != nil {
-				return "", err
-			} else if done {
-				return MediaDeletionS3, nil
 			}
 		}
 	}

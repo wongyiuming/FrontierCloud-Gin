@@ -44,10 +44,6 @@ func (v legacyTreeReader) ReadListingObjectByAlias(ctx context.Context, s *seale
 	return s.ReadListingObjectByAliasWithLease(ctx, v.lease, alias, includeHidden)
 }
 
-func (v legacyTreeReader) ReadS3ListingObject(ctx context.Context, s *sealedtree.SQLStore, id string, includeHidden bool) (sealedtree.S3ListingObject, error) {
-	return s.ReadS3ListingObjectWithLease(ctx, v.lease, id, includeHidden)
-}
-
 func ingressTreeAuthority(ctx context.Context) (ingressTreeReader, bool) {
 	p, ok := store.IngressPrerequisiteFromContext(ctx)
 	if !ok {

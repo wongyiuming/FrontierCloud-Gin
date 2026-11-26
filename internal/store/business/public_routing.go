@@ -383,9 +383,8 @@ func (r *Repository) nativeTransport(ctx context.Context, q queryer, identity st
 			result.PeerApplicationStatus = "failed"
 		}
 	}
-	// While Master is ingress, the established route still uses relationship
-	// mode. At a peer ingress, non-local native plans use only the explicitly
-	// applied policy; a pending change cannot silently inherit the old route.
+	// The current ingress serves its own resources locally. Other owners use
+	// the acknowledged transport, independently of the original pairing mode.
 	if memberID == identity.ID && ingress.NodeID != identity.ID {
 		// Master has no legacy non-ingress route. Its runtime verifier must
 		// supply an applied policy; do not infer one from its former Local mode.
@@ -393,12 +392,10 @@ func (r *Repository) nativeTransport(ctx context.Context, q queryer, identity st
 		return result, nil
 	}
 	effective := result.LegacyTransport
-	if ingress.NodeID != identity.ID && memberID != ingress.NodeID {
-		if result.State != "applied" {
-			result.EffectiveTransport = ""
-			return result, nil
-		}
+	if result.State == "applied" {
 		effective = result.AppliedTransport
+	} else if ingress.NodeID != identity.ID && memberID != ingress.NodeID {
+		return result, nil
 	}
 	result.EffectiveTransport, err = store.EffectiveNativeTransport(ingress.NodeID, memberID, effective)
 	return result, err

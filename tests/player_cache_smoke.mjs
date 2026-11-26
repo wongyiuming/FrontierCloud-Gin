@@ -190,13 +190,13 @@ for (const failure of ['network', 'status', 'truncated']) {
     assert.deepEqual(faults, ['music/b.mp3'], 'manual selection clears native source faults');
 }
 
-for (const mode of ['native', 'encrypted', 's3']) {
+for (const mode of ['native', 'encrypted']) {
     const p = playerContext(async () => { throw new Error('unexpected metadata or artwork request'); });
     let reads = 0;
     p.context.window.FrontierMusicMetadata = {metadata() { reads++; throw new Error('player must not read tags'); }, thumbnail() { reads++; }};
     p.context.window.FrontierMediaCrypto = {prepareCatalog: async () => {}, resetFault() {}};
     p.context.mode = mode;
-    p.run(`currentMediaList = ['晴天', '漂流睡房', '罅隙'].map((title, i) => ({media_id:String(i), media_path:'music/artist/'+title+'.mp3', type:'audio', url:'/track-'+i, title, artist:'前沿娱乐', cover:'/api/v1/media/cover?unwanted', native_metadata:mode==='native', encryption:mode==='encrypted'?{version:1}:undefined, transport:mode==='s3'?'S3':'Local'}));
+    p.run(`currentMediaList = ['晴天', '漂流睡房', '罅隙'].map((title, i) => ({media_id:String(i), media_path:'music/artist/'+title+'.mp3', type:'audio', url:'/track-'+i, title, artist:'前沿娱乐', cover:'/api/v1/media/cover?unwanted', native_metadata:mode==='native', encryption:mode==='encrypted'?{version:1}:undefined, transport:'Local'}));
         art.events = {}; art.on = (name, listener) => { art.events[name] = listener; };
         bindPlayerBusinessEvents(); cryptoPreparedCatalogs.add(currentMediaList); applyMediaCatalog(currentMediaList);`);
     await flush();

@@ -30,7 +30,7 @@ not a claim that every historical patch has been audited or the release is ready
 
 ### 15 corrected defects
 
-1. An S3 status failure no longer empties the native node-management module.
+1. The node-management module loads the native inventory independently.
 2. Business recovery-point backup can complete instead of repeatedly failing.
 3. Admin directory download no longer fails with resource unavailable.
 4. Lyrics can be selected before selecting a song, preserving the intended flow.
@@ -58,11 +58,11 @@ logos, lyrics, directory ZIP CRC, disclosure/polling, and five karaoke viewport 
   mitigation; complete sealed-tree retirement inventory is not restored.
 - Sealed-tree native resource migration is not connected to the GUI/runtime.
 - cc Relay-to-Direct deployment/application readiness remains incomplete.
-- S3 remains deferred and unavailable; it is not counted as a working addition.
+- S3 support was removed from the project.
 - Real microphone recording/upload and full disaster-restore drills are not
   certified by a working Start button or a healthy backup badge.
 - Log-node management is newly resumed development, not a staging capability.
-- Long-stall timeout recovery and S3 migration were canceled; do not count them.
+- Long-stall timeout recovery was canceled.
 - IPv6 `.env` bind settings already exist in baseline main and are not counted
   as a new capability merely because they were discussed in this chat.
 - Historical parser, hidden-video and resource-label patches need their own

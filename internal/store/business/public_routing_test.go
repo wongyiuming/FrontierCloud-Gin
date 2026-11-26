@@ -143,8 +143,8 @@ func TestPeerIngressEffectiveTransportUsesAppliedPolicy(t *testing.T) {
 	if err := apply.RecordNativeTransportApplication(ctx, otherRelation, 1, "Relay"); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := routing.NativeTransport(ctx, otherID); err != nil || p.EffectiveTransport != "Direct" {
-		t.Fatal("Master ingress legacy route", p, err)
+	if p, err := routing.NativeTransport(ctx, otherID); err != nil || p.EffectiveTransport != "Relay" || p.LegacyTransport != "Direct" {
+		t.Fatal("Master ingress did not use acknowledged Relay", p, err)
 	}
 	now := time.Now().Unix()
 	if err := db.Nodes().RecordHeartbeat(ctx, routingRelation, true, 1, map[string]any{"public_ingress_candidate_origin": "https://candidate.test", "capabilities": []string{"public-ingress-proxy-v1"}}, now); err != nil {
@@ -380,11 +380,7 @@ func TestPublicRoutingRejectsInvalidOwnersAndNonMaster(t *testing.T) {
 	db := database(t)
 	repo, raw := routingFixture(t, db)
 	ctx := context.Background()
-	s3ID := strings.Repeat("d", 32)
-	if _, err := raw.Exec("INSERT INTO cluster_storage_members(member_id,relationship_id,member_kind,transport,storage_enabled,allocated_bytes,used_bytes,reserved_bytes,physical_free_bytes,health,writable,updated_at) VALUES (?,NULL,'S3','S3',0,0,0,0,0,'offline',0,1)", s3ID); err != nil {
-		t.Fatal(err)
-	}
-	for _, owner := range []string{s3ID, strings.Repeat("e", 32), "invalid"} {
+	for _, owner := range []string{strings.Repeat("e", 32), "invalid"} {
 		if _, err := repo.NativeTransport(ctx, owner); !errors.Is(err, store.ErrNodeState) {
 			t.Fatal("invalid native owner accepted", owner, err)
 		}
@@ -392,7 +388,7 @@ func TestPublicRoutingRejectsInvalidOwnersAndNonMaster(t *testing.T) {
 			t.Fatal("invalid owner policy accepted", owner, err)
 		}
 	}
-	for _, mode := range []string{"", "Local", "direct", "S3"} {
+	for _, mode := range []string{"", "Local", "direct", "unknown"} {
 		if _, err := repo.ConfirmNativeTransport(ctx, routingMaster, mode, 0, store.NodeAudit{}); !errors.Is(err, store.ErrNodeState) {
 			t.Fatal("invalid configured transport accepted", mode, err)
 		}

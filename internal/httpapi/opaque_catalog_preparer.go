@@ -138,7 +138,7 @@ func (w *boundedCatalogWriter) Write(p []byte) (int, error) {
 
 // OpaqueCatalogPreparer uses the real Gin catalog handler in a private,
 // bounded pre-admission context. It must remain uninstalled until the complete
-// encrypted tree, category/S3 paths, member fences and recovery are ready.
+// encrypted tree, category paths, member fences and recovery are ready.
 type OpaqueCatalogPreparer struct {
 	Router      http.Handler
 	Resolve     media.CatalogOwnerResolver

@@ -1003,7 +1003,7 @@ func (s *SQLStore) check(ctx context.Context, visit func(RecoveryMediaPlacement)
 				return 0, ErrInvalid
 			}
 			var revocationRows int
-			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sealed_tree_revocations WHERE object_index=?`, r.ObjectIndex).Scan(&revocationRows); err != nil || revocationRows > 1 || (revocationRows != 0) != (factErr == nil && (facts.Revocation != nil || facts.S3Deletion != nil || facts.DirectoryDeletion != nil)) {
+			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sealed_tree_revocations WHERE object_index=?`, r.ObjectIndex).Scan(&revocationRows); err != nil || revocationRows > 1 || (revocationRows != 0) != (factErr == nil && (facts.Revocation != nil || facts.DirectoryDeletion != nil)) {
 				return 0, ErrInvalid
 			}
 			var expected RecoveryMediaPlacement
@@ -1018,36 +1018,14 @@ func (s *SQLStore) check(ctx context.Context, visit func(RecoveryMediaPlacement)
 					return 0, ErrInvalid
 				}
 			} else {
-				s3, placeErr := s.checkIndexedS3(ctx, tx, entry, r.ObjectIndex)
-				if placeErr != nil {
+				placement, placeErr := s.placementFor(ctx, tx, entry, r.ObjectIndex)
+				if placeErr != nil || (factErr == nil && facts.Revocation != nil && s.verifyRevocation(ctx, tx, facts.Revocation, placement) != nil) {
 					return 0, ErrInvalid
 				}
-				if s3 {
-					if factErr != nil || facts.Revocation != nil {
-						return 0, ErrInvalid
-					}
-					if intent := facts.S3Deletion; intent != nil {
-						placement, id, err := s.s3DeletionPlacement(ctx, tx, r, entry)
-						if err != nil || s.verifyS3MediaDeletion(ctx, tx, r, intent, placement, id) != nil {
-							return 0, ErrInvalid
-						}
-					}
-					if visit != nil {
-						expected, err = s.recoveryS3Media(ctx, tx, entry, r.ObjectIndex, facts)
-						if err != nil {
-							return 0, err
-						}
-					}
-				} else {
-					placement, placeErr := s.placementFor(ctx, tx, entry, r.ObjectIndex)
-					if placeErr != nil || facts.S3Deletion != nil || (factErr == nil && facts.Revocation != nil && s.verifyRevocation(ctx, tx, facts.Revocation, placement) != nil) {
-						return 0, ErrInvalid
-					}
-					if visit != nil {
-						expected, err = s.recoveryNativeMedia(ctx, tx, entry, placement, facts)
-						if err != nil {
-							return 0, err
-						}
+				if visit != nil {
+					expected, err = s.recoveryNativeMedia(ctx, tx, entry, placement, facts)
+					if err != nil {
+						return 0, err
 					}
 				}
 			}

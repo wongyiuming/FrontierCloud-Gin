@@ -260,7 +260,7 @@ type VerifierConfig struct {
 	Authenticator NodeAuthenticator
 	Current       CurrentIngress
 	// Optional, trusted startup-only read-only catalog implementation. Leave
-	// unset until encrypted-tree writes, recovery, S3 and policy gates are met.
+	// unset until encrypted-tree writes, recovery and policy gates are met.
 	CatalogPreparer CatalogPreparer
 	// EdgeResolver is optional. When set, a configured trusted proxy may
 	// attest HTTPS after terminating TLS; arbitrary forwarding headers cannot.
@@ -276,7 +276,7 @@ type Verifier struct {
 	current CurrentIngress
 	edge    *network.Resolver
 	// Disabled until a trusted encrypted-tree catalog preparer is explicitly
-	// wired with the complete mutation, S3 and recovery contracts.
+	// wired with the complete mutation and recovery contracts.
 	catalogPreparer CatalogPreparer
 	// Production leaves this disabled until recording upload and recovery are
 	// fully integrated, so a ticket cannot strand a reservation.

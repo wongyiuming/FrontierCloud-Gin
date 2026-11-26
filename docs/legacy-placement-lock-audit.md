@@ -12,7 +12,7 @@ is owner control, tree fence, ingress fence and media volume; release is in
 reverse. A writer with an exclusive owner lock may serialize cooperating
 readers before taking a volume lock, but that alone does not update the sealed
 tree or make a plaintext publication safe. Never hold these global locks over
-remote HTTP, S3 calls, or an unbounded body read. The table records observed
+remote HTTP or an unbounded body read. The table records observed
 legacy call order, not a claim that all call sites have been fenced.
 
 | Path | Observed acquisition and write | Required boundary before activation |
@@ -23,7 +23,6 @@ legacy call order, not a claim that all call sites have been fenced.
 | Remote native upload completion | `UploadMasterBytes` and `FinalizeMasterUpload` hold an upload-session lease across remote upload/stat and then call `FinalizeUpload`; `reconcileExpiredUpload` performs remote stat/absence work before `FinalizeRecoveredUpload`. | Retain the intent and session serialization, perform network work without global owner/tree/ingress locks, then reacquire in the agreed order and atomically recheck exact receipt, owner, reservation and revision before publication or recovery. |
 | Global deletion | `DeleteGlobal` calls `PrepareGlobalDelete` under a media shared lease. MasterLocal deletion calls `PrepareMasterDelete` and `CommitMasterDelete` while media is exclusive. Remote retry holds an operation/object lease across HTTPS and `CompleteGlobalDelete`. | Do not turn these SQL calls into ingress writes under an already-held volume. Persist a revocation intent, perform peer work without global locks, then acquire the required fences in order and recheck the exact owner acknowledgement, version, authorization and accounting before each durable transition. |
 | Global rename | `prepareGlobalRename` holds media exclusive while preparing SQL. Retry holds an operation lease across owner requests; local movement uses a media exclusive lease that is released before `CompleteGlobalRename`. | Coordinate each durable phase with the same tree/owner generation and short ordered fences; do not hold global locks during remote work. Recovery must prove which operation owns the observed state. |
-| S3 completion, deletion and recovery | `media.S3CompleteUpload` and recovery hold the S3 admission lease; `s3media` holds per-upload or per-object operation leases around provider calls and repository start/finish transitions. | Keep existing provider keys and objects intact. Separate intent/CAS, provider I/O and proof-verified completion; use current authenticated member/vault configuration and ordered short fences. S3/native migration is not reintroduced. |
 
 Do not mechanically change these repository transactions to `ingressWrite`:
 where a caller already owns the media volume this can deadlock against a reader
@@ -57,12 +56,6 @@ not installed.
   owner revocation or proven drain of every previously issued grant, plus a
   single atomic installation of all public, Master and Follower handlers, is
   required before activation. A TTL or configuring one handler is not proof.
-* S3 control, upload grants, source grants and background reconciliation check
-  the marker before provider requests. Existing S3 must remain available with
-  the tree disabled. A sealed S3 placement, current configuration lease, owner
-  proof, existing object/version inventory and backup/restore, and authorized
-  direct reads are mandatory before the new tree may activate; this temporary
-  legacy refusal does not meet the S3 compatibility requirement.
 * Legacy local/owned rename and delete, global retry, and native migration
   receiver, publication, cleanup and unpublish check the local marker before
   physical changes. Unknown journals, anchors, targets and reservations are

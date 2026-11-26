@@ -26,7 +26,7 @@ func (f *legacyAdminFixture) ResumeLegacyReads(context.Context, string) (string,
 }
 
 func TestLegacyReadAdminRequiresSessionCSRFAndRejectsCallerRandomness(t *testing.T) {
-	f := newS3HTTP(t, "Master")
+	f := newAdminHTTP(t, "Master")
 	coordinator := &legacyAdminFixture{}
 	if err := registerLegacyReadAdmin(f.router, f.admin, coordinator); err != nil {
 		t.Fatal(err)

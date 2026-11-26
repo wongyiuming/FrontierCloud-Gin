@@ -23,9 +23,7 @@ type listTransportMismatch struct{ store.PoolRepository }
 func (p listTransportMismatch) Resources(ctx context.Context, path string, exact bool) ([]store.GlobalMedia, error) {
 	rows, err := p.PoolRepository.Resources(ctx, path, exact)
 	for i := range rows {
-		if rows[i].Transport != "S3" {
-			rows[i].Transport = "Relay"
-		}
+		rows[i].Transport = "Relay"
 	}
 	return rows, err
 }

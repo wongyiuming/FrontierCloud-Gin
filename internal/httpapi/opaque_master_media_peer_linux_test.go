@@ -192,7 +192,6 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	videoObject := store.MediaObject{ID: videoID, Path: "vido/clips/sample.mp4", Kind: "video", Encryption: &videoMeta}
-	s3Track, providerObject := addOpaqueS3LyricTrack(ctx, t, tree, folderID)
 	var lyricMeta mediacrypto.Metadata
 	var lyricCipher []byte
 	lyricFolder, lyricID := strings.Repeat("9", 64), strings.Repeat("7", 64)
@@ -239,7 +238,7 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 		must(err)
 		lyricCipher = lyricAEAD.Seal(nil, lyricNonce, lyricPlain, lyricMeta.ChunkAAD(0))
 		lyricSum := sha256.Sum256(lyricCipher)
-		lyricEntry := sealedtree.Entry{ParentID: lyricFolder, ObjectID: lyricID, Kind: "lyric", Name: "s3.lrc"}
+		lyricEntry := sealedtree.Entry{ParentID: lyricFolder, ObjectID: lyricID, Kind: "lyric", Name: "linked.lrc"}
 		lyricPlacement := sealedtree.Placement{ObjectID: lyricID, NativeObjectID: lyricID, OwnerID: identity.ID,
 			Bytes: int64(len(lyricCipher)), SHA256: hex.EncodeToString(lyricSum[:]), State: "active", Encryption: &lyricMeta}
 		prepared, err := tree.PrepareFileWithFreshLocators(ctx, lyricEntry, lyricPlacement, sealedtree.Facts{ObjectID: lyricID})
@@ -251,9 +250,6 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 		must(os.MkdirAll(filepath.Dir(lyricFile), 0700))
 		must(os.WriteFile(lyricFile, lyricCipher, 0600))
 		setLinkedLyric(id, lyricID)
-		if s3Track != "" {
-			setLinkedLyric(s3Track, lyricID)
-		}
 	}
 	ingress := store.PublicIngress{NodeID: strings.Repeat("a", 32), PublicOrigin: "https://entry.test", Generation: 5}
 	routing := &opaquePeerRouting{masterDirectHTTPRouting: &masterDirectHTTPRouting{selectedIngressRepository: selectedIngressRepository{NodeRepository: db.Nodes(), PublicRoutingRepository: db.Nodes().(store.PublicRoutingRepository), selected: ingress}, policy: store.NativeTransportPolicy{MemberID: identity.ID, ConfiguredTransport: "Direct", AppliedTransport: "Direct", State: "applied", Revision: 2}}}
@@ -552,7 +548,7 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 	setDisplayHidden(videoDir, true)
 	readLinkedLyric := func(track, mode, header string, allowed bool) keyResponse {
 		t.Helper()
-		w := publicCall("/api/v1/media/crypto/key", gin.H{"session_id": httpSession.SessionID, "file_path": "lyrics/s3.lrc",
+		w := publicCall("/api/v1/media/crypto/key", gin.H{"session_id": httpSession.SessionID, "file_path": "lyrics/linked.lrc",
 			"resource_id": lyricID, "object_id": lyricID, "track_resource_id": track}, cookie)
 		var result keyResponse
 		if !allowed {
@@ -563,17 +559,13 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 		}
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Encryption != lyricMeta ||
 			result.SourceTransport != mode || result.SourceOwnerID != identity.ID || result.SourceObjectID == lyricID ||
-			result.SourceObjectID == providerObject || result.SourceHeaders[header] == "" || strings.Contains(result.SourceURL, track) {
+			result.SourceHeaders[header] == "" || strings.Contains(result.SourceURL, track) {
 			t.Fatalf("linked lyric key through %s: %d %s", mode, w.Code, w.Body.String())
 		}
 		if w := request(result.SourceURL, ingress.PublicOrigin, result.SourceHeaders[header]); w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), lyricCipher[1:5]) {
 			t.Fatalf("linked lyric ciphertext Range through %s: %d %s", mode, w.Code, w.Body.String())
 		}
 		return result
-	}
-	if s3Track != "" {
-		readLinkedLyric(providerObject, "Direct", "X-Media-Capability", false)
-		readLinkedLyric(s3Track, "Direct", "X-Media-Capability", true)
 	}
 	setDisplayHidden(id, true)
 	readLinkedLyric(id, "Direct", "X-Media-Capability", true)
@@ -623,13 +615,6 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 		t.Fatal("video Relay range", w.Code)
 	}
 	keyRelay := playHiddenVideo("Relay", "X-Media-Relay")
-	if s3Track != "" {
-		grant := readLinkedLyric(s3Track, "Relay", "X-Media-Relay", true)
-		setLinkedLyric(s3Track, "")
-		if w := request(grant.SourceURL, ingress.PublicOrigin, grant.SourceHeaders["X-Media-Relay"]); w.Code != http.StatusForbidden {
-			t.Fatalf("stale S3 lyric association still authorized bytes: %d", w.Code)
-		}
-	}
 	setDisplayHidden(folderID, true)
 	hiddenLyric := readLinkedLyric(id, "Relay", "X-Media-Relay", true)
 	setLinkedLyric(id, "")

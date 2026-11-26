@@ -43,11 +43,14 @@ func (s *Service) PrepareMasterResourcePolicy(ctx context.Context) error {
 	if s == nil {
 		return store.ErrNodeState
 	}
+	started := time.Now()
 	prepared := false
 	defer func() {
 		if !prepared {
 			s.masterPolicyMu.Lock()
-			s.masterPolicy = masterResourceApplication{}
+			if !s.masterPolicy.verifiedAt.After(started) {
+				s.masterPolicy = masterResourceApplication{}
+			}
 			s.masterPolicyMu.Unlock()
 		}
 	}()
@@ -84,11 +87,19 @@ func (s *Service) PrepareMasterResourcePolicy(ctx context.Context) error {
 	if err := lease.Commit(); err != nil {
 		return err
 	}
-	s.masterPolicyMu.Lock()
-	s.masterPolicy = masterResourceApplication{ingress: ingress, revision: policy.Revision, transport: policy.ConfiguredTransport, origin: origin, verifiedAt: time.Now()}
-	s.masterPolicyMu.Unlock()
+	// The ingress lease serialized this probe with a cutover. A newer
+	// cutover proof may have published while the lease was being released.
+	s.setMasterResourceApplication(masterResourceApplication{ingress: ingress, revision: policy.Revision, transport: policy.ConfiguredTransport, origin: origin, verifiedAt: started})
 	prepared = true
 	return nil
+}
+
+func (s *Service) setMasterResourceApplication(proof masterResourceApplication) {
+	s.masterPolicyMu.Lock()
+	defer s.masterPolicyMu.Unlock()
+	if !s.masterPolicy.verifiedAt.After(proof.verifiedAt) {
+		s.masterPolicy = proof
+	}
 }
 
 // MasterNativePolicy reports a runtime-verified application only for the same

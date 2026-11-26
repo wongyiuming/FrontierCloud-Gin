@@ -37,7 +37,7 @@ func (s *SQLStore) ListDirectoryWithLease(ctx context.Context, lease *TreeLease,
 
 // ListCatalogPageWithLease returns authenticated Master-only tree metadata in
 // bounded pages; callers must not serialize placements or treat this as a byte
-// grant. Native file placements are required; S3 is not yet implemented.
+// grant. Native file placements are required.
 func (s *SQLStore) ListCatalogPageWithLease(ctx context.Context, lease *TreeLease, parentID, after string, limit int, includeHidden bool) ([]CatalogItem, string, error) {
 	if !s.valid() || ctx == nil || lease == nil || !hexID(parentID) || limit < 1 || limit > 256 || len(after) > 512 {
 		return nil, "", ErrInvalid
@@ -149,10 +149,10 @@ func (s *SQLStore) visibleListEntry(ctx context.Context, tx treeQuery, parentID 
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return Entry{}, false, ErrInvalid
 	}
-	if (e == nil) != (facts.Revocation != nil || facts.S3Deletion != nil || facts.DirectoryDeletion != nil) {
+	if (e == nil) != (facts.Revocation != nil || facts.DirectoryDeletion != nil) {
 		return Entry{}, false, ErrInvalid
 	}
-	if facts.Revocation != nil || facts.S3Deletion != nil || facts.DirectoryDeletion != nil {
+	if facts.Revocation != nil || facts.DirectoryDeletion != nil {
 		return Entry{}, false, ErrRevocationPending
 	}
 	return entry, listingVisible(&facts), nil

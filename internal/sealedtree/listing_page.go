@@ -13,7 +13,7 @@ type listingPageRow struct {
 }
 
 // CatalogItem is sensitive Master-only metadata. Placement is present for
-// native files, S3Placement for S3 files; both are absent for directories.
+// files and is absent for directories.
 // A listing is never an authorization to read either kind of object.
 type CatalogItem struct {
 	Entry             Entry
@@ -21,7 +21,6 @@ type CatalogItem struct {
 	Facts             Facts
 	FactsRevision     int64
 	Placement         *Placement
-	S3Placement       *S3Placement
 	PlacementRevision int64
 }
 
@@ -116,7 +115,7 @@ func (s *SQLStore) readCatalogPage(ctx context.Context, tx treeQuery, parent str
 		}
 		facts, e := s.tree.openFactsWithScratch(f, factsScratch)
 		visible := listingVisible(&facts)
-		if e != nil || !factsCompatible(entry, facts) || facts.InternalPlaceholder || facts.S3Deletion != nil || (pending == 1) != (facts.Revocation != nil) || facts.Revocation != nil || (!includeHidden && !visible) || item.group != s.listingGroup(parent, visible) {
+		if e != nil || !factsCompatible(entry, facts) || facts.InternalPlaceholder || (pending == 1) != (facts.Revocation != nil) || facts.Revocation != nil || (!includeHidden && !visible) || item.group != s.listingGroup(parent, visible) {
 			return nil, ErrInvalid
 		}
 		ids[nameID], ids[factsID] = true, true
@@ -128,24 +127,6 @@ func (s *SQLStore) readCatalogPage(ctx context.Context, tx treeQuery, parent str
 		} else {
 			if !pObject.Valid || !pBlob.Valid || !pRevision.Valid || !pID.Valid || pObject.String != r.ObjectIndex || pReserved != 1 || blobReserved != 1 || ids[pID.String] {
 				return nil, ErrInvalid
-			}
-			if len(pSealed) == 1+recordSaltBytes+nonceBytes+s3PlacementPayloadBytes+16 {
-				if aliasPresent != 0 {
-					return nil, ErrInvalid
-				}
-				s3record := S3PlacementRecord{ObjectIndex: pObject.String, Revision: pRevision.Int64, Sealed: pSealed}
-				actualID, e := S3PlacementEncryptionID(s3record)
-				if e != nil || !hmac.Equal([]byte(pID.String), []byte(actualID)) {
-					return nil, ErrInvalid
-				}
-				s3placement, e := s.openIndexedS3Placement(ctx, tx, entry.ObjectID, pBlob.String, pObject.String, pRevision.Int64, pSealed)
-				if e != nil {
-					return nil, ErrInvalid
-				}
-				ids[pID.String] = true
-				result.S3Placement, result.PlacementRevision = &s3placement, pRevision.Int64
-				decoded[r.ObjectIndex] = result
-				continue
 			}
 			placementRecord := PlacementRecord{ObjectIndex: pObject.String, BlobIndex: pBlob.String, Revision: pRevision.Int64, Sealed: pSealed}
 			actualID, e := PlacementEncryptionID(placementRecord)

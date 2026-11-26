@@ -27,7 +27,7 @@ func (f *recoveryHTTPTestControl) Restore(_ context.Context, id string, generati
 	return store.PublicIngress{NodeID: id, Generation: 4}, nil
 }
 func TestIngressRecoveryUsesActualAdminAuthentication(t *testing.T) {
-	f := newS3HTTP(t, "Master")
+	f := newAdminHTTP(t, "Master")
 	f.admin.settings.AdminOrigin = "https://master.example"
 	control := &recoveryHTTPTestControl{}
 	RegisterIngressRecovery(f.router, f.admin, control)

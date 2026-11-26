@@ -178,7 +178,7 @@
         signal?.throwIfAborted();
         // A protected native source must use its policy-bound browser
         // capability for cover bytes, including plaintext files.
-        if (entry.native_source !== true && entry.native_metadata === true && !entry.encryption && entry.transport !== 'S3') return nativeMetadata(entry, signal);
+        if (entry.native_source !== true && entry.native_metadata === true && !entry.encryption) return nativeMetadata(entry, signal);
         if (!window.FrontierMediaCrypto || !window.FrontierCryptoCommon) throw new Error('浏览器解密组件未加载');
         if (entry.encryption) window.FrontierCryptoCommon.validate(entry.encryption);
         const size = entry.encryption?.plaintext_size ?? entry.size_bytes ?? entry.size;
@@ -208,10 +208,10 @@
         return result;
     }
     function metadata(entry, {priority = false, signal} = {}) {
-        if ((!entry?.encryption && entry?.native_source !== true && entry?.native_metadata !== true && entry?.transport !== 'S3') || !/\.mp3$/i.test(entry.media_path || entry.path || '')) return Promise.resolve({});
+        if ((!entry?.encryption && entry?.native_source !== true && entry?.native_metadata !== true) || !/\.mp3$/i.test(entry.media_path || entry.path || '')) return Promise.resolve({});
         // Native catalog entries must reauthorize after each catalog refresh.
         // Encrypted identities retain descriptor-bound reuse after replacement.
-        const key = entry.native_source === true || entry.native_metadata === true && !entry.encryption && entry.transport !== 'S3' ? entry
+        const key = entry.native_source === true || entry.native_metadata === true && !entry.encryption ? entry
             : JSON.stringify([entry.media_path || entry.path, entry.object_id || entry.resource_id || entry.media_id, entry.encryption]);
         if (!cache.has(key)) {
             if (cache.size >= 128) cache.delete(cache.keys().next().value);

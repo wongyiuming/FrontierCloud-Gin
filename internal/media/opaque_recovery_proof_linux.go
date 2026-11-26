@@ -54,8 +54,7 @@ func (s *Service) VisitRecoveryOpaqueProof(ctx context.Context, owner store.Owne
 func (s *Service) visitRecoveryOpaqueProof(ctx context.Context, owner store.OwnerControlLease, expected sealedtree.RecoveryMediaPlacement, binding *OpaqueOwnerBinding, visit func(RecoveryOpaqueProof) error, volumeCheck func() error) error {
 	if s == nil || s.root == nil || !recoveryValuePresent(s.nodes) || !recoveryValuePresent(s.repository) || s.identity == nil || ctx == nil || visit == nil || !recoveryValuePresent(owner) ||
 		!((expected.Kind == "recording" && operationID.MatchString(expected.ObjectID)) || (expected.Kind != "recording" && ownedObjectID.MatchString(expected.ObjectID))) || !ownedObjectID.MatchString(expected.BlobID) || !ownedObjectID.MatchString(expected.NativeSHA256) ||
-		expected.Bytes < 0 || expected.Bytes > 10*store.GiB || (expected.Kind != "audio" && expected.Kind != "video" && expected.Kind != "lyric" && expected.Kind != "recording") ||
-		expected.S3CompositeSHA256 != "" || expected.S3ETag != "" || expected.S3VersionID != "" || expected.S3ObjectRevision != 0 {
+		expected.Bytes < 0 || expected.Bytes > 10*store.GiB || (expected.Kind != "audio" && expected.Kind != "video" && expected.Kind != "lyric" && expected.Kind != "recording") {
 		return store.ErrNodeState
 	}
 	if binding != nil {

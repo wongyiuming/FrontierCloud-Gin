@@ -75,16 +75,8 @@ func (a *Admin) reserveUpload(c *gin.Context) {
 		detail(c, 413, "文件超过单文件上传限制")
 		return
 	}
-	if body.Site == "s3" && body.Bytes > 10*1024*1024*1024 {
-		detail(c, 413, "S3 单个对象最多允许 10 GiB")
-		return
-	}
 	result, err := a.public.media.ReserveSelectedMasterUpload(c.Request.Context(), body.Filename, body.Target, body.Relative, memberID, body.Bytes, a.settings.AdminMaxFilenameLength, a.mutationAudit(c, "upload-reserved", []string{body.Filename}), meta)
 	if err != nil {
-		if body.Site == "s3" {
-			s3HTTPError(c, err)
-			return
-		}
 		uploadError(c, err)
 		return
 	}

@@ -72,7 +72,7 @@ func TestNativeTransportHeartbeatRequiresBothReadinessAndRevision(t *testing.T) 
 	}
 	follower.ConfigureNativeTransportReadiness(ready)
 	tick()
-	if p := policy(); p.State != "applied" || p.PeerApplicationStatus != "applied" || p.AppliedTransport != "Relay" || p.LegacyTransport != "Direct" || p.EffectiveTransport != "Direct" {
+	if p := policy(); p.State != "applied" || p.PeerApplicationStatus != "applied" || p.AppliedTransport != "Relay" || p.LegacyTransport != "Direct" || p.EffectiveTransport != "Relay" {
 		t.Fatal(p)
 	}
 	rel, _ = master.repo.Relationship(ctx, id)
@@ -85,6 +85,20 @@ func TestNativeTransportHeartbeatRequiresBothReadinessAndRevision(t *testing.T) 
 	tick()
 	if p := policy(); p.State != "blocked" || p.AppliedTransport != "Relay" {
 		t.Fatal("Direct unexpectedly applied", p)
+	}
+	if err = follower.ConfigureFollowerResourceOrigin("https://resource.test"); err != nil {
+		t.Fatal(err)
+	}
+	master.transport = &resourceOriginControl{localControl: transport, resource: follower}
+	for range 3 {
+		tick()
+		if policy().State == "applied" {
+			break
+		}
+	}
+	if p := policy(); p.State != "applied" || p.PeerApplicationStatus != "applied" ||
+		p.AppliedTransport != "Direct" || p.EffectiveTransport != "Direct" || p.AppliedOrigin != "https://resource.test" {
+		t.Fatal("Relay to Direct did not apply the verified resource endpoint", p)
 	}
 	followerRel, err := follower.repo.Relationship(ctx, id)
 	if err != nil {

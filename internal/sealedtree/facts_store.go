@@ -78,7 +78,7 @@ func (s *SQLStore) GetFacts(ctx context.Context, objectID string) (Facts, int64,
 // permanently reserved encryption identity. It does not itself authorize the
 // mutation or update product audit/quota; never use it to bypass those checks.
 func (s *SQLStore) SetFacts(ctx context.Context, facts Facts, expectedRevision int64) (int64, error) {
-	if !s.valid() || facts.ObjectID == s.rootID || facts.Revocation != nil || facts.S3Deletion != nil || facts.DirectoryDeletion != nil || expectedRevision < 0 || expectedRevision == math.MaxInt64 {
+	if !s.valid() || facts.ObjectID == s.rootID || facts.Revocation != nil || facts.DirectoryDeletion != nil || expectedRevision < 0 || expectedRevision == math.MaxInt64 {
 		return 0, ErrInvalid
 	}
 	release, err := s.acquireMutation(ctx)
@@ -125,7 +125,7 @@ func (s *SQLStore) SetFacts(ctx context.Context, facts Facts, expectedRevision i
 	if oldErr == nil && (oldFacts.LyricResolution != nil || facts.LyricResolution != nil) && (!reflect.DeepEqual(oldFacts.LyricResolution, facts.LyricResolution) || !reflect.DeepEqual(oldFacts.Lyric, facts.Lyric) || !reflect.DeepEqual(oldFacts.InternalDefaultLyric, facts.InternalDefaultLyric)) || errors.Is(oldErr, sql.ErrNoRows) && facts.LyricResolution != nil {
 		return 0, ErrConflict
 	}
-	if oldErr == nil && (oldFacts.Revocation != nil || oldFacts.S3Deletion != nil || oldFacts.DirectoryDeletion != nil) {
+	if oldErr == nil && (oldFacts.Revocation != nil || oldFacts.DirectoryDeletion != nil) {
 		return 0, ErrConflict
 	}
 	// A signed owner tombstone cannot be manufactured, discarded, or used to

@@ -139,7 +139,7 @@ func (s *SQLStore) walkDirectoryDelete(ctx context.Context, tx treeQuery, root d
 					}
 					return errDirectoryDeleteLeafPending
 				}
-				if facts.Revocation != nil || facts.S3Deletion != nil {
+				if facts.Revocation != nil {
 					return ErrRevocationPending
 				}
 				if err = visit(child); err != nil {
@@ -175,13 +175,6 @@ func (s *SQLStore) verifyQueuedDirectoryLeaf(ctx context.Context, tx treeQuery, 
 }
 
 func (s *SQLStore) verifyDirectoryLeafIntent(ctx context.Context, tx treeQuery, leaf directoryDeleteChild) error {
-	if intent := leaf.facts.S3Deletion; intent != nil {
-		placement, id, err := s.s3DeletionPlacement(ctx, tx, leaf.record, leaf.entry)
-		if err != nil || s.verifyS3MediaDeletion(ctx, tx, leaf.record, intent, placement, id) != nil {
-			return ErrConflict
-		}
-		return nil
-	}
 	intent := leaf.facts.Revocation
 	if intent == nil || !intent.SelectedDelete || intent.Action != "delete" {
 		return ErrConflict

@@ -154,9 +154,6 @@ func testSealedMasterServesLocalCatalog(t *testing.T, fresh bool) {
 	for {
 		raw, _ := os.ReadFile(log.Name())
 		if bytes.Contains(raw, []byte("FrontierCloud Go runtime started")) {
-			if !bytes.Contains(raw, []byte("sealed S3 control installed; provider probes remain required")) {
-				t.Fatalf("fresh Master did not install authenticated S3 control\n%s", raw)
-			}
 			break
 		}
 		select {
@@ -224,9 +221,6 @@ func testSealedMasterServesLocalCatalog(t *testing.T, fresh bool) {
 	for {
 		raw, _ := os.ReadFile(secondLog.Name())
 		if bytes.Contains(raw, []byte("FrontierCloud Go runtime started")) {
-			if !bytes.Contains(raw, []byte("sealed S3 control installed; provider probes remain required")) {
-				t.Fatalf("restarted Master did not reopen S3 control\n%s", raw)
-			}
 			break
 		}
 		select {
@@ -265,100 +259,6 @@ func testSealedMasterServesLocalCatalog(t *testing.T, fresh bool) {
 		}
 	case <-time.After(12 * time.Second):
 		t.Fatal("restarted Master did not stop")
-	}
-	// A missing control or failed authenticated journal audit must not expose
-	// S3 or disable the native catalog.
-	checkS3Unavailable := func(reason string) {
-		t.Helper()
-		log, e := os.CreateTemp(dir, "master-s3-unavailable-*.log")
-		if e != nil {
-			t.Fatal(e)
-		}
-		defer log.Close()
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSealedMasterServesLocalCatalog$", "-test.count=1")
-		cmd.Stdout, cmd.Stderr = log, log
-		if e = cmd.Start(); e != nil {
-			t.Fatal(e)
-		}
-		done := make(chan struct{})
-		var exitErr error
-		go func() { exitErr = cmd.Wait(); close(done) }()
-		defer func() { _ = cmd.Process.Kill(); <-done }()
-		deadline := time.Now().Add(15 * time.Second)
-		for {
-			raw, _ := os.ReadFile(log.Name())
-			if bytes.Contains(raw, []byte("FrontierCloud Go runtime started")) {
-				if !bytes.Contains(raw, []byte("sealed S3 unavailable")) || !bytes.Contains(raw, []byte(reason)) || bytes.Contains(raw, []byte("sealed S3 control installed")) {
-					t.Fatalf("S3 %s did not fail closed\n%s", reason, raw)
-				}
-				break
-			}
-			select {
-			case <-done:
-				t.Fatalf("Master with S3 %s exited: %v\n%s", reason, exitErr, raw)
-			default:
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("Master with S3 %s did not listen\n%s", reason, raw)
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
-		r, e := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/api/v1/media/catalog/categories?media_type=music", nil)
-		if e != nil {
-			t.Fatal(e)
-		}
-		r.Host = "master.test"
-		r.Header.Set("X-Forwarded-Proto", "https")
-		r.Header.Set("X-Real-IP", "192.0.2.42")
-		response, e := (&http.Client{Timeout: 3 * time.Second}).Do(r)
-		if e != nil {
-			t.Fatal(e)
-		}
-		body, e := io.ReadAll(io.LimitReader(response.Body, 4096))
-		response.Body.Close()
-		if e != nil || response.StatusCode != http.StatusOK || !json.Valid(body) {
-			t.Fatalf("native catalog with S3 %s: %d %s %v", reason, response.StatusCode, body, e)
-		}
-		if e = cmd.Process.Signal(syscall.SIGTERM); e != nil {
-			t.Fatal(e)
-		}
-		select {
-		case <-done:
-			if exitErr != nil {
-				t.Fatal(exitErr)
-			}
-		case <-time.After(12 * time.Second):
-			t.Fatal("Master with S3 unavailable did not stop")
-		}
-	}
-	controlDir := filepath.Join(data, ".selected-s3-control")
-	savedControl := controlDir + ".fixture-saved"
-	if err = os.Rename(controlDir, savedControl); err != nil {
-		t.Fatal(err)
-	}
-	checkS3Unavailable("control_unavailable")
-	if err = os.Rename(savedControl, controlDir); err != nil {
-		t.Fatal(err)
-	}
-	// An unauthenticated persistent journal is never treated as empty, even
-	// though the same database continues serving native encrypted media.
-	journalDB, err := sqlitestore.OpenExisting(ctx, c.SQLitePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	badIndex := strings.Repeat("f", 64)
-	_, insertErr := journalDB.Database().ExecContext(ctx, `INSERT INTO selected_upload_intents(operation_index,upload_index,member_index,parent_index,blob_index,encryption_id,sealed) VALUES(?,?,?,?,?,?,?)`, badIndex, badIndex, badIndex, badIndex, badIndex, badIndex, []byte{1})
-	if err = errors.Join(insertErr, journalDB.Close()); err != nil {
-		t.Fatal(err)
-	}
-	checkS3Unavailable("audit_failed")
-	journalDB, err = sqlitestore.OpenExisting(ctx, c.SQLitePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, deleteErr := journalDB.Database().ExecContext(ctx, `DELETE FROM selected_upload_intents WHERE operation_index=?`, badIndex)
-	if err = errors.Join(deleteErr, journalDB.Close()); err != nil {
-		t.Fatal(err)
 	}
 	// A persisted peer without its paired relationship is never rewritten to
 	// Master or admitted by the bootstrap path. This is a synthetic database.

@@ -14,9 +14,7 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/media"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/s3media"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
 const selectedDownloadBytesPath = "/api/v1/media/admin/download/bytes"
@@ -100,7 +98,6 @@ func (a *Admin) selectedDownloadKey(c *gin.Context, body cryptoKeyBody) {
 	}
 	var item media.OpaqueAdminDownloadEntry
 	var envelope mediacrypto.KeyEnvelope
-	var source s3media.SourceGrant
 	var native media.OpaqueSourceDetails
 	var nativeExpiry int64
 	err = a.selectedUpload.WithAdminDownload(ctx, session(c).Hash, func(tree *sealedtree.SQLStore, lease *sealedtree.TreeLease) error {
@@ -113,10 +110,6 @@ func (a *Admin) selectedDownloadKey(c *gin.Context, body cryptoKeyBody) {
 			return sealedtree.ErrConflict
 		}
 		envelope, err = a.public.crypto.Wrap(binding, body.SessionID, item.Encryption)
-		if err == nil && item.Transport == "S3" {
-			deadline := min(envelope.ExpiresAt, time.Now().Unix()+store.S3GrantSeconds)
-			source, err = a.public.media.OpaqueAdminS3ReadSource(ctx, tree, lease, item, a.settings.AdminOrigin, deadline)
-		}
 		if err == nil && (item.Transport == "Direct" || item.Transport == "Relay") {
 			native, nativeExpiry, err = a.public.media.OpaqueAdminFollowerDownloadGrant(ctx, item)
 		}
@@ -124,16 +117,6 @@ func (a *Admin) selectedDownloadKey(c *gin.Context, body cryptoKeyBody) {
 	})
 	if err != nil {
 		selectedDownloadError(c, err)
-		return
-	}
-	if item.Transport == "S3" {
-		response, ok := s3SourceJSON(c, item.Path, source)
-		if !ok {
-			return
-		}
-		response["resource_id"], response["download_snapshot"] = item.ResourceID, item.Snapshot
-		response["encryption"], response["key_envelope"] = item.Encryption, envelope
-		c.JSON(http.StatusOK, response)
 		return
 	}
 	if item.Transport == "Direct" {

@@ -197,7 +197,7 @@ func (r *Repository) reserveOpaqueCapacity(ctx context.Context, key []byte, inte
 	var already bool
 	err = r.ingressWrite(ctx, func(q queryer) error {
 		var inner error
-		already, inner = r.reserveOpaqueCapacityTx(ctx, q, key, intent, localPhysicalFree, prepare, index, encID, sealed, false)
+		already, inner = r.reserveOpaqueCapacityTx(ctx, q, key, intent, localPhysicalFree, prepare, index, encID, sealed)
 		return inner
 	})
 	return already, err
@@ -206,7 +206,7 @@ func (r *Repository) reserveOpaqueCapacity(ctx context.Context, key []byte, inte
 // reserveOpaqueCapacityTx mutates only the transaction provided by the trusted
 // repository coordinator. It does not start/commit a transaction or authorize
 // a request; all Owner and ingress fences remain the caller's responsibility.
-func (r *Repository) reserveOpaqueCapacityTx(ctx context.Context, q queryer, key []byte, intent OpaqueCapacityIntent, localPhysicalFree int64, prepare func(queryer, store.NodeIdentity) error, index, encID string, sealed []byte, allowSelectedS3 bool) (bool, error) {
+func (r *Repository) reserveOpaqueCapacityTx(ctx context.Context, q queryer, key []byte, intent OpaqueCapacityIntent, localPhysicalFree int64, prepare func(queryer, store.NodeIdentity) error, index, encID string, sealed []byte) (bool, error) {
 	var already bool
 	err := func() error {
 		already = false
@@ -258,14 +258,10 @@ func (r *Repository) reserveOpaqueCapacityTx(ctx context.Context, q queryer, key
 			return err
 		}
 		member, err := scanMember(q.QueryRowContext(ctx, "SELECT "+memberColumns+" FROM cluster_storage_members WHERE member_id=?"+r.lock(), intent.MemberID))
-		if err != nil || member.Kind != "MasterLocal" && member.Kind != "Follower" && !(allowSelectedS3 && prepare != nil && member.Kind == "S3" && member.Transport == "S3") {
+		if err != nil || member.Kind != "MasterLocal" && member.Kind != "Follower" {
 			return store.ErrStorageCapacity
 		}
-		if member.Kind == "S3" {
-			if member.ID == identity.ID || member.RelationshipID != nil {
-				return store.ErrNodeState
-			}
-		} else if member.ID == identity.ID {
+		if member.ID == identity.ID {
 			if member.Kind != "MasterLocal" || member.RelationshipID != nil {
 				return store.ErrNodeState
 			}
@@ -283,7 +279,7 @@ func (r *Repository) reserveOpaqueCapacityTx(ctx context.Context, q queryer, key
 		if member.Allocation < 0 || member.Used < 0 || member.Reserved < 0 || member.PhysicalFree < 0 || member.Used > member.Allocation || member.Reserved > member.Allocation-member.Used {
 			return store.ErrStorageCapacity
 		}
-		if member.Enabled == 0 || member.Writable == 0 || member.Health != "online" || (member.Kind != "S3" && (member.PhysicalFree < store.PhysicalReserve || member.Reserved > member.PhysicalFree-store.PhysicalReserve)) || capacity(member) < intent.Bytes {
+		if member.Enabled == 0 || member.Writable == 0 || member.Health != "online" || (member.PhysicalFree < store.PhysicalReserve || member.Reserved > member.PhysicalFree-store.PhysicalReserve) || capacity(member) < intent.Bytes {
 			return store.ErrStorageCapacity
 		}
 		account, previousID, exists, err := r.readOpaqueCapacityAccount(ctx, q, key, member.ID, r.lock())

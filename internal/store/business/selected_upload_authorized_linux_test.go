@@ -174,10 +174,10 @@ func TestSelectedRealPreparationAndHistoricalReservation(t *testing.T) {
 	placement := sealedtree.Placement{ObjectID: entry.ObjectID, NativeObjectID: entry.ObjectID, OwnerID: owner, Bytes: meta.CiphertextSize, SHA256: strings.Repeat("d", 64), Encryption: &meta}
 	facts := sealedtree.Facts{ObjectID: entry.ObjectID, PendingSelectedUpload: &sealedtree.SelectedUploadFact{UploadID: strings.Repeat("4", 32), AdminBinding: session, Policy: "Direct", Revision: 1, Origin: "https://owner.test"}}
 	parentPath := []string{"music", "category"}
-	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, strings.Repeat("6", 64), token, parentPath, entry, placement, facts, 10*store.GiB, nil); err == nil {
+	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, strings.Repeat("6", 64), token, parentPath, entry, placement, facts, 10*store.GiB); err == nil {
 		t.Fatal("other Admin session accepted")
 	}
-	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token+"x", parentPath, entry, placement, facts, 10*store.GiB, nil); err == nil {
+	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token+"x", parentPath, entry, placement, facts, 10*store.GiB); err == nil {
 		t.Fatal("forged preparation accepted")
 	}
 	unreserved, err := mediacrypto.NewMetadata(7)
@@ -190,28 +190,28 @@ func TestSelectedRealPreparationAndHistoricalReservation(t *testing.T) {
 	}
 	unreservedPlacement := placement
 	unreservedPlacement.Encryption = &unreserved
-	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, session, unreservedToken, parentPath, entry, unreservedPlacement, facts, 10*store.GiB, nil); err == nil {
+	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, session, unreservedToken, parentPath, entry, unreservedPlacement, facts, 10*store.GiB); err == nil {
 		t.Fatal("unreserved file ID accepted")
 	}
 	var count int
 	if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sealed_tree_pending_files").Scan(&count); err != nil || count != 0 {
 		t.Fatal("rejected preparation leaked pending", count, err)
 	}
-	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token, []string{"music", "other"}, entry, placement, facts, 10*store.GiB, nil); err == nil {
+	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token, []string{"music", "other"}, entry, placement, facts, 10*store.GiB); err == nil {
 		t.Fatal("changed target directory accepted")
 	}
-	prepared, already, err := r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token, parentPath, entry, placement, facts, 10*store.GiB, nil)
+	prepared, already, err := r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token, parentPath, entry, placement, facts, 10*store.GiB)
 	if err != nil || already {
 		t.Fatal("actual preparation", already, err)
 	}
-	retry, already, err := r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token, parentPath, entry, placement, facts, 10*store.GiB, nil)
+	retry, already, err := r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token, parentPath, entry, placement, facts, 10*store.GiB)
 	if err != nil || !already || retry != prepared {
 		t.Fatal("actual preparation retry", already, err)
 	}
 	if err = manager.ResetTransientPreparations(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token, parentPath, entry, placement, facts, 10*store.GiB, nil); err == nil {
+	if _, _, err = r.prepareAuthorizedSelected(ctx, ts, key, manager, session, token, parentPath, entry, placement, facts, 10*store.GiB); err == nil {
 		t.Fatal("old manager token accepted")
 	}
 	// The fixture gate below is a test substitute; it does not prove that a

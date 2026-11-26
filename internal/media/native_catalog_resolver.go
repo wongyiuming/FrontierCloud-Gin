@@ -121,7 +121,7 @@ func (l *nativeCatalogLease) Release() {
 
 // NativeCatalogOwnerResolver captures a real native member under Owner then
 // ingress shared fences. Final checks only borrow the admission's Owner lease;
-// they never acquire locks in reverse order. S3 and missing policies fail
+// they never acquire locks in reverse order. Missing policies fail
 // closed. This primitive does not install the catalog or enable ingress.
 func (s *Service) NativeCatalogOwnerResolver() (CatalogOwnerResolver, error) {
 	if s == nil || s.nodes == nil || s.pool == nil {

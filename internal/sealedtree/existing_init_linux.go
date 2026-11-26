@@ -248,11 +248,6 @@ func initializeSQLiteOffline(ctx context.Context, c config.Config, gate *mainten
 			`SELECT COUNT(*) FROM karaoke_users WHERE status NOT IN ('active','banned','deleted')`,
 			`SELECT COUNT(*) FROM cluster_storage_members WHERE reserved_bytes<>0`,
 			`SELECT COUNT(*) FROM cluster_worker_jobs WHERE state NOT IN ('queued','complete')`,
-			`SELECT COUNT(*) FROM s3_uploads WHERE state NOT IN ('published','aborted') OR create_uncertain<>0`,
-			`SELECT COUNT(*) FROM s3_upload_parts p LEFT JOIN s3_uploads u ON u.upload_id=p.upload_id WHERE u.upload_id IS NULL`,
-			`SELECT COUNT(*) FROM s3_probe_journal WHERE state<>'settled'`,
-			`SELECT COUNT(*) FROM s3_objects WHERE state NOT IN ('active','deleted')`,
-			`SELECT COUNT(*) FROM s3_members WHERE cleanup_only<>0`,
 		} {
 			var pending int64
 			if err = conn.QueryRowContext(held, query).Scan(&pending); err != nil || pending != 0 {

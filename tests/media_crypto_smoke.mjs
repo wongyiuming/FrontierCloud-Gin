@@ -248,13 +248,6 @@ for (const [name, header] of [
     await validUpload.cleanup();
 }
 const bytes = Uint8Array.from({length: 2 * 1048576 + 97}, (_, index) => index % 251);
-const retained = await page.FrontierMediaCrypto.encryptFile(inputFile(new Uint8Array([1, 2, 3]), 'retained.mp3'));
-retained.retain();
-assert.equal((await page.FrontierMediaCrypto.readRetainedUpload(retained.retainedName)).size, retained.file.size);
-assert.equal(retained.key, undefined, 'retained ciphertext descriptor contains no file key');
-await assert.rejects(page.FrontierMediaCrypto.readRetainedUpload('../unrelated'), /恢复记录/);
-await page.FrontierMediaCrypto.forgetRetainedUpload(retained.retainedName);
-assert.equal(temporary.size, 0, 'explicit cleanup removes only the retained ciphertext file');
 const first = await prepare(bytes, 'music/a.mp3', 'https://direct.example/cipher/a');
 const secondBytes = new TextEncoder().encode('second encrypted resource');
 const second = await prepare(secondBytes, 'music/b.mp3', 'https://cloud.example/relay/b');
@@ -384,12 +377,6 @@ function createWorker() {
                 assert.equal(init.mode, 'cors');
                 assert.equal(init.redirect, 'error');
                 assert.equal(headers.get('X-Media-Capability'), record.sourceHeaders['X-Media-Capability']);
-                assert.equal(headers.get('X-Fc-Download-Session'), null);
-            } else if (record.adminS3) {
-                assert.equal(init.credentials, 'omit');
-                assert.equal(init.mode, 'cors');
-                assert.equal(init.redirect, 'error');
-                assert.equal(headers.get('If-Match'), `"${record.etagOverride}"`);
                 assert.equal(headers.get('X-Fc-Download-Session'), null);
             } else if (record.adminDownload) {
                 assert.equal(init.credentials, 'same-origin');
@@ -671,11 +658,6 @@ await page.FrontierMediaCrypto.downloadPlan([{path: 'music/b.mp3', encryption: s
 assert(!Object.hasOwn(downloadAnchors.at(-1), 'download'),
     'single encrypted attachment also reaches the worker through navigation');
 assert.match(downloadAnchors.at(-1).href, /[?&]download=1/);
-await page.FrontierMediaCrypto.downloadPlan([{path: 'music/s3-plain.mp3', transport: 'S3', object_id: 'immutable-object'}]);
-assert(!Object.hasOwn(downloadAnchors.at(-1), 'download'),
-    'S3 plaintext attachments must navigate through the worker; Chromium download attribute bypasses its fetch handler');
-assert.match(downloadAnchors.at(-1).href, /[?&]download=1/);
-assert.match(downloadAnchors.at(-1).href, /[?&]object=immutable-object/);
 await page.FrontierMediaCrypto.downloadPlan([{path: 'lyrics/plain.lrc', url: '/plain-lyric', filename: 'plain.lrc'}]);
 assert.equal(downloadAnchors.at(-1).download, 'plain.lrc', 'normal backend downloads retain their filename attribute');
 
@@ -726,24 +708,6 @@ assert.equal(new DataView(exactZip.buffer).getUint32(0, true), 0x04034b50);
 assert(Buffer.from(exactZip).includes(Buffer.from(exactDownloadBytes)));
 exactDownloadRecord.etagOverride = '0'.repeat(64);
 await assert.rejects((await workerFetch(exactDownloadURL)).arrayBuffer(), /密文身份不一致/);
-
-const s3Download = {resource_id: '2'.repeat(64), download_snapshot: '3'.repeat(64)};
-const s3DownloadObject = '4'.repeat(64);
-const s3DownloadSource = 'https://objects.example/encrypted/opaque-key?sig=fixture';
-const s3DownloadPath = 'music/artist/private S3 download.mp3';
-const s3DownloadBytes = new TextEncoder().encode('sealed S3 download bytes');
-const s3DownloadRecord = await prepare(s3DownloadBytes, s3DownloadPath, s3DownloadSource);
-s3DownloadRecord.adminDownload = s3Download;
-s3DownloadRecord.adminS3 = true;
-s3DownloadRecord.etagOverride = 'immutable-s3-etag';
-s3DownloadRecord.keyResponseOverride = {transport: 'S3', object_id: s3DownloadObject, expires_in: 120,
-    size_bytes: s3DownloadRecord.meta.ciphertext_size, source_headers: {'If-Match': '"immutable-s3-etag"'}};
-await page.FrontierMediaCrypto.downloadPlan([{path: s3DownloadPath, filename: 'private S3 download.mp3',
-    encryption: s3DownloadRecord.meta, transport: 'S3', object_id: s3DownloadObject, ...s3Download}]);
-const s3DownloadURL = downloadAnchors.at(-1).href;
-assert(!decodeURIComponent(s3DownloadURL).includes(s3DownloadPath));
-assert.deepEqual(new Uint8Array(await (await workerFetch(s3DownloadURL)).arrayBuffer()), s3DownloadBytes);
-assert.equal(cipherRequests.at(-1).url, s3DownloadSource, 'S3 Admin bytes are fetched directly from the signed provider source');
 
 const adminDirectDownload = {resource_id: '5'.repeat(64), download_snapshot: '6'.repeat(64)};
 const directDownloadObject = '7'.repeat(64);

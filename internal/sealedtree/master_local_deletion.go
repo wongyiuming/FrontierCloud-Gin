@@ -76,7 +76,7 @@ func (s *SQLStore) masterLocalMediaDeletionView(ctx context.Context, tx treeQuer
 		return out, ErrConflict
 	}
 	facts, revision, err := s.factsFor(ctx, tx, entry, index)
-	if err != nil || revision < 1 || facts.InternalPlaceholder || facts.PendingSelectedUpload != nil || facts.HiddenProof != nil || facts.S3Deletion != nil {
+	if err != nil || revision < 1 || facts.InternalPlaceholder || facts.PendingSelectedUpload != nil || facts.HiddenProof != nil {
 		return out, ErrConflict
 	}
 	return masterLocalDeletionView{entry: entry, record: record, facts: facts, revision: revision, placement: placement}, nil

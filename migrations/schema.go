@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-const Generation = 14
+const Generation = 15
 
-//go:embed mysql/0014-schema.json sqlite/0014-schema.json
+//go:embed mysql/0015-schema.json sqlite/0015-schema.json
 var assets embed.FS
 
 func Statements(backend string) ([]string, error) {
@@ -42,7 +42,7 @@ func SelectedUploadIntentStatements(backend string) ([]string, error) {
 	}
 	var result []string
 	for _, statement := range all {
-		if strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS selected_upload_intents") || strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS selected_upload_parent_scopes") || strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS selected_upload_cancellations") || strings.HasPrefix(statement, "CREATE UNIQUE INDEX IF NOT EXISTS uq_selected_upload_") || strings.HasPrefix(statement, "CREATE INDEX IF NOT EXISTS idx_selected_upload_") || IsSelectedS3Statement(statement) || isRecordingAudioStatement(statement) {
+		if strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS selected_upload_intents") || strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS selected_upload_parent_scopes") || strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS selected_upload_cancellations") || strings.HasPrefix(statement, "CREATE UNIQUE INDEX IF NOT EXISTS uq_selected_upload_") || strings.HasPrefix(statement, "CREATE INDEX IF NOT EXISTS idx_selected_upload_") || isRecordingAudioStatement(statement) {
 			result = append(result, statement)
 		}
 	}
@@ -62,27 +62,6 @@ func RecordingAudioStatements(backend string) ([]string, error) {
 	var result []string
 	for _, statement := range all {
 		if isRecordingAudioStatement(statement) {
-			result = append(result, statement)
-		}
-	}
-	return result, nil
-}
-
-// IsSelectedS3Statement identifies the S3 multipart journals within generation 12.
-func IsSelectedS3Statement(statement string) bool {
-	return strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS selected_s3_") ||
-		strings.HasPrefix(statement, "CREATE UNIQUE INDEX IF NOT EXISTS uq_selected_s3_") ||
-		strings.HasPrefix(statement, "CREATE INDEX IF NOT EXISTS idx_selected_s3_")
-}
-
-func SelectedS3Statements(backend string) ([]string, error) {
-	all, err := SelectedUploadIntentStatements(backend)
-	if err != nil {
-		return nil, err
-	}
-	var result []string
-	for _, statement := range all {
-		if IsSelectedS3Statement(statement) {
 			result = append(result, statement)
 		}
 	}

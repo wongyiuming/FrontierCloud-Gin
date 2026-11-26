@@ -33,7 +33,7 @@ does not change policies or ownership. Direct failure must not trigger Relay,
 an ingress switch or Master failover. A Master with no non-ingress policy
 requires an explicit administrator choice; Local does not imply Direct or Relay.
 Historical follower mode remains an observed compatibility value pending manual
-confirmation. S3 retains its separate adapter contract.
+confirmation.
 
 The existing storage-member `MasterLocal`/`Local` fields describe historical
 placement and are not the new ingress-relative access classification. Do not
@@ -49,19 +49,18 @@ storage nodes own only the resource state required to serve their assigned data 
 
 ## 3. Storage model
 
-The Master exposes one logical storage pool containing Master Local, enabled storage nodes, and optional Master-owned S3 adapters.
+The Master exposes one logical storage pool containing Master Local and enabled native storage nodes. S3 support is excluded from the project.
 
 - One logical media path identifies one complete media object.
 - One complete object belongs to exactly one storage member at a time.
-- Placement is transparent to playback/download: Local, Direct, Relay, and S3 do not create different business objects. Local is an effective access classification relative to ingress, not an administrator-selected native policy.
+- Placement is transparent to playback/download: Local, Direct and Relay do not create different business objects. Local is an effective access classification relative to ingress, not an administrator-selected native policy.
 - Storage allocation is FrontierCloud logical capacity. Physical disk capacity is observed separately.
 - Admin Storage wording is intentionally split into `physical used / all` and `used / allocated`; do not conflate filesystem free space with FrontierCloud quota.
 
 ### Upload destination
 
-Admin media upload must explicitly select the destination storage member. For a
-native member the UI displays its configured, authenticated node address and
-identity; an S3 member is distinguished by its configured endpoint and bucket.
+Admin media upload must explicitly select the destination storage member. The
+UI displays the member’s configured, authenticated node address and identity.
 The selector starts empty. A display address is not an authority to send bytes:
 the request identifies the selected member by its stable ID and the server
 validates the current relationship, configuration and applicable transport.
@@ -73,7 +72,7 @@ transaction and upload/finalize/cancel lifecycle for that exact member. The new
 encrypted-tree upload and recovery paths are still being connected and must
 not be described as complete based on this non-tree path.
 Direct uploads use the authenticated owner's configured upload endpoint; Relay
-and Local follow their applicable serving paths, and S3 retains its own adapter.
+and Local follow their applicable serving paths.
 Selecting a Relay member's displayed address does not turn it into a browser
 Direct endpoint. Never accept an arbitrary browser-supplied URL as the target.
 
@@ -89,39 +88,7 @@ recovery remain bound to the original member and object identity.
 
 Historical media requires **no migration** for this feature. Existing `storage_member_id`, `member_kind`, and `transport` remain the source of truth for the existing placement/site-type model; they are not a substitute for the independent native transport policy and ingress-relative effective access. A missing transport in a local/Standalone media tree is treated as primary/local for that existing presentation. Changing this presentation must not rewrite historical ownership.
 
-S3 participates in the same immediate-parent affinity, serialized reservation,
-logical allocation and browser encryption rules. It is an adapter rather than a
-native node: it has no pairing identity, relationship credential, heartbeat,
-filesystem capacity observation, Compute or business-Backup capability. Unknown
-provider capacity and traffic must remain explicitly unknown. S3 managed media
-is restricted to music/video; native recording and retirement operations
-must reject it rather than falling through to local files or peer RPC.
-
-The Master seals explicit S3 credentials in its existing private vault and owns
-the catalog, immutable provider keys, upload intent and object version/ETag
-proofs. Ordinary media bytes, including plaintext when explicitly selected,
-travel directly between browser and provider. Short-lived signed URLs and their
-required headers are bearer authority: do not log or persist them, drop their
-signed If-Match headers, relay ordinary media through the Master, or obtain
-credentials from an ambient cloud/host identity. A folder rename changes only
-the managed logical path; it never renames provider keys.
-
-Provider writes require durable intent before network mutation. Timeout, an
-empty multipart list or elapsed time alone is not proof that an uncertain
-Create failed. Pending cancellation/deletion retains quota and path fences
-until exact owned upload/object absence is established and issued grants have
-settled. Bound each object to at most 10 GiB, 8 MiB parts, two unconfirmed grants,
-a 30-minute idle and 24-hour absolute upload deadline, and at most five-minute
-bearers. Do not claim a multipart ETag/composite checksum is a complete-file
-SHA256 or treat provider SSE as browser encryption.
-
-Changing location is forbidden while data or unresolved intent remains. A
-same-location credential handoff must disable admission, settle old grants,
-clean unresolved uploads, and pass a fresh capability probe before resuming.
-It must preserve existing object IDs, keys, versions, ETags, ownership and quota.
-See the [S3 adapter contract](docs/s3-storage.md).
-
-Site-type colors in Admin are observation aids only: local/primary uses a muted green marker, Direct a muted amber marker, Relay a muted red marker, and S3 a muted blue marker. They must remain low-saturation badges rather than full-row alert colors.
+Site-type colors in Admin are observation aids only: local/primary uses a muted green marker, Direct a muted amber marker and Relay a muted red marker. They must remain low-saturation badges rather than full-row alert colors.
 
 Compute Worker is **retired**. Worker slots, leased compute scheduling, worker UI, or product-level Compute configuration must not be reintroduced accidentally through compatibility code.
 
@@ -130,7 +97,7 @@ Compute Worker is **retired**. Worker slots, leased compute scheduling, worker U
 ### Browser encryption boundary
 
 New managed resources use one encrypted format on every storage owner,
-including the Master. The active ingress and Local, Direct, Relay or S3
+including the Master. The active ingress and Local, Direct or Relay
 transport may change how bytes travel. They never change the encryption,
 catalog or object format. Keep the logical tree encrypted at rest and use
 random physical object names throughout upload and publication. The upload
@@ -558,7 +525,7 @@ Master public HTTP(S) is IPv4 by default. The opt-in dual-stack deployment
 publishes TCP 80 and 443 through the same Nginx edge and a separate IPv6-capable
 bridge. IPv6 reaches that edge natively so client-IP policy sees the original
 address. Web and its peers retain the IPv4 application network and existing
-control endpoints. Storage appliances, S3, and STUN retain their own bindings
+control endpoints. Storage appliances and STUN retain their own bindings
 and routing. Both families serve the same TLS identity and ACME lifecycle.
 
 Only immutable-main workflow code, after successful current-main source CI and

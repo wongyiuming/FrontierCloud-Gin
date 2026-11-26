@@ -161,7 +161,7 @@ func (s *SQLStore) ContinueListingRebuild(ctx context.Context, limit int) (bool,
 			return false, ErrInvalid
 		}
 		facts, _, e := s.factsFor(ctx, tx, entry, r.ObjectIndex)
-		if e != nil || facts.Revocation != nil || facts.S3Deletion != nil {
+		if e != nil || facts.Revocation != nil {
 			return false, ErrInvalid
 		}
 		for _, v := range []int{listingHidden, listingVisibleGroup, listingInternal} {

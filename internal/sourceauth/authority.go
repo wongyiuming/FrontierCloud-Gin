@@ -26,7 +26,7 @@ type AuthorityPin struct {
 
 // The scope is sealed with the independently provisioned target pin. The
 // retired Tencent identity is a node ID confirmed outside the source snapshot;
-// no S3 or other node may be implicitly added to the exclusion set.
+// no other node may be implicitly added to the exclusion set.
 type ImportScope struct {
 	Version                 int       `json:"version"`
 	Purpose                 string    `json:"purpose"`

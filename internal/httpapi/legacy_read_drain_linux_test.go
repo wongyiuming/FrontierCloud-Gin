@@ -319,16 +319,16 @@ func TestLegacyReadDrainAuthenticatedOwnerHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminHTTP := newS3HTTP(t, "Master")
+	adminHTTP := newAdminHTTP(t, "Master")
 	// Bind both the Admin audit repository and the control intent repository
 	// to this fixture's actual Master database, then create a fresh session.
-	cache := &s3HTTPTestCache{sessions: map[string]map[string]string{}, attempts: map[string]int64{}}
+	cache := &adminHTTPTestCache{sessions: map[string]map[string]string{}, attempts: map[string]int64{}}
 	adminAuth, err := admin.New(adminHTTP.admin.settings, cache, masterDB.Admin())
 	if err != nil {
 		t.Fatal(err)
 	}
 	adminHTTP.admin.auth = adminAuth
-	if w := adminHTTP.call("POST", "/api/v1/media/admin/elevate", "token=s3-http-test-admin-key", false, false, true); w.Code != http.StatusOK {
+	if w := adminHTTP.call("POST", "/api/v1/media/admin/elevate", "token=admin-http-test-key", false, false, true); w.Code != http.StatusOK {
 		t.Fatal("master admin login", w.Code, w.Body.String())
 	}
 	if err = RegisterLegacyReadAdmin(adminHTTP.router, adminHTTP.admin, coordinator); err != nil {

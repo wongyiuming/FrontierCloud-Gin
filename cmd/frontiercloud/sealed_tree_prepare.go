@@ -43,7 +43,6 @@ func prepareSealedTree(ctx context.Context, settings config.Config, gate *mainte
 	for _, prepare := range []func() error{
 		func() error { return prepareEmptyOwner(ctx, settings, gate, masterID, "Master") },
 		func() error { return sealedtree.PrepareEmptyMasterSQLite(ctx, settings, gate, masterID) },
-		func() error { return prepareSealedS3Control(ctx, settings, gate, masterID) },
 	} {
 		if err := check(); err != nil {
 			return err

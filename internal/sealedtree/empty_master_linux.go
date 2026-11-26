@@ -63,7 +63,6 @@ func PrepareEmptyMasterSQLite(ctx context.Context, c config.Config, gate *mainte
 			`SELECT EXISTS(SELECT 1 FROM media_objects WHERE NOT (object_kind='lyric' AND media_path='lyrics/default.lrc'))`,
 			`SELECT EXISTS(SELECT 1 FROM global_media_objects WHERE state<>'deleted')`,
 			`SELECT EXISTS(SELECT 1 FROM karaoke_recordings WHERE state<>'deleted')`,
-			`SELECT EXISTS(SELECT 1 FROM s3_objects WHERE state<>'deleted')`,
 		} {
 			var hasContent bool
 			if err := q.QueryRowContext(ctx, query).Scan(&hasContent); err != nil || hasContent {

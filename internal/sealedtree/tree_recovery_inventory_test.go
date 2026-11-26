@@ -21,13 +21,6 @@ func TestRecoveryMediaChecksExpectedPlacements(t *testing.T) {
 	if _, err := store.SetFacts(ctx, Facts{ObjectID: native.ObjectID, Visibility: hidden}, 0); err != nil {
 		t.Fatal(err)
 	}
-	s3 := fixtureS3Placement()
-	s3.ObjectID = strings.Repeat("2", 64)
-	s3.Proof.MediaID = s3.ObjectID
-	remote := Entry{ParentID: store.rootID, ObjectID: s3.ObjectID, Kind: "video", Name: "hidden-s3.mp4"}
-	if err := store.createImportedS3Fixture(ctx, remote, Facts{ObjectID: remote.ObjectID, Visibility: hidden}, s3); err != nil {
-		t.Fatal(err)
-	}
 
 	found := make(map[string]RecoveryMediaPlacement)
 	if _, err := store.check(ctx, func(item RecoveryMediaPlacement) error {
@@ -36,27 +29,20 @@ func TestRecoveryMediaChecksExpectedPlacements(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(found) != 2 {
-		t.Fatalf("want two hidden file placements, got %d", len(found))
+	if len(found) != 1 {
+		t.Fatalf("want one hidden file placement, got %d", len(found))
 	}
 	got := found[native.ObjectID]
 	if got.OwnerID != placement.OwnerID || got.BlobID != placement.BlobID || got.Bytes != placement.Bytes ||
 		got.NativeSHA256 != placement.SHA256 || got.ReadAlias != placement.ReadAlias ||
-		got.AliasRevision == "" || got.Descriptor == "" || got.AliasRevoked || got.S3CompositeSHA256 != "" {
+		got.AliasRevision == "" || got.Descriptor == "" || got.AliasRevoked {
 		t.Fatal("native placement lost its authenticated physical expectations")
-	}
-	got = found[remote.ObjectID]
-	if got.OwnerID != s3.MemberID || got.BlobID != s3.Proof.ObjectID || got.Bytes != s3.Proof.Bytes ||
-		got.S3CompositeSHA256 != s3.Proof.CompositeSHA256 || got.S3ETag != s3.Proof.ETag ||
-		got.S3VersionID != s3.Proof.VersionID || got.S3ObjectRevision != s3.ObjectRevision ||
-		got.NativeSHA256 != "" || got.ReadAlias != "" {
-		t.Fatal("S3 placement lost its separate authenticated provider expectations")
 	}
 	raw, err := json.Marshal(found)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{native.Name, remote.Name, s3.Proof.Key, s3.Location.Endpoint, s3.Location.Bucket} {
+	for _, private := range []string{native.Name} {
 		if strings.Contains(string(raw), private) {
 			t.Fatal("inventory exposed a logical or physical storage location")
 		}

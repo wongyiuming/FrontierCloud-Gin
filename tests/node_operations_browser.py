@@ -39,7 +39,6 @@ def run(output):
         return {completed_at:1};
       }
       if(path.endsWith('/observability')) return {members:[],relationships:[]};
-      if(path==='/api/v1/media/admin/nodes/s3' && !options.method) return {members:[]};
       if(path==='/api/v1/media/admin/nodes') return nodes;
       throw Error('unexpected fixture API '+path);
     };

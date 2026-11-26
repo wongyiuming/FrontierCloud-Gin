@@ -28,16 +28,13 @@ type selectedCapacity struct {
 }
 
 func validSelectedTransport(policy, origin string) bool {
-	return policy == "Direct" && validPublicOrigin(origin) || (policy == "Relay" || policy == "Local" || policy == "S3") && origin == ""
+	return policy == "Direct" && validPublicOrigin(origin) || (policy == "Relay" || policy == "Local") && origin == ""
 }
 
 func validSelectedOwnerBinding(v selectedOpaqueIntent) bool {
 	capacity := v.Capacity.capacity()
 	if v.Policy == "Local" {
 		return capacity.MemberID == capacity.MasterID && v.Revision == 1 && v.RelationshipID == "" && v.RelationshipBinding == ""
-	}
-	if v.Policy == "S3" {
-		return capacity.MemberID != capacity.MasterID && v.RelationshipID == "" && nodeHashPattern.MatchString(v.RelationshipBinding)
 	}
 	return (v.Policy == "Direct" || v.Policy == "Relay") && capacity.MemberID != capacity.MasterID && nodeIDPattern.MatchString(v.RelationshipID) && nodeHashPattern.MatchString(v.RelationshipBinding)
 }
@@ -208,7 +205,7 @@ func (r *Repository) writeSelectedParentScope(ctx context.Context, q queryer, ke
 // hold an authenticated Admin/session fence and a sealed-tree folder-ownership
 // fence through authorization and ticket issuance. It currently implements
 // only an applied Direct Follower, and explicitly rejects MasterLocal, Relay,
-// and S3 rather than silently choosing another owner or transport.
+// without silently choosing another owner or transport.
 func (r *Repository) reserveSelectedOpaqueCapacity(ctx context.Context, key []byte, capacity OpaqueCapacityIntent, uploadID, parentID, adminBinding string, revision int64, origin string, free int64, pendingBinding string) (bool, error) {
 	if ctx == nil || !validCapacityKey(key) || !validOpaqueCapacity(capacity) || capacity.Bytes <= 0 || !nodeIDPattern.MatchString(uploadID) || !nodeHashPattern.MatchString(parentID) || !nodeHashPattern.MatchString(adminBinding) || revision < 1 || !validPublicOrigin(origin) || !nodeHashPattern.MatchString(pendingBinding) {
 		return false, store.ErrNodeState
@@ -231,18 +228,6 @@ func (r *Repository) selectedCapacityPreparation(ctx context.Context, key []byte
 		if policy == "Local" {
 			if capacity.MemberID != identity.ID || member.Kind != "MasterLocal" || member.RelationshipID != nil || revision != 1 {
 				return store.ErrNodeState
-			}
-		} else if policy == "S3" {
-			if capacity.MemberID == identity.ID || member.Kind != "S3" || member.Transport != "S3" || member.RelationshipID != nil {
-				return store.ErrNodeState
-			}
-			current, err := r.s3Member(ctx, q, member.ID, r.lock())
-			if err != nil || current.Revision != revision {
-				return store.ErrNodeState
-			}
-			relationBinding, err = selectedS3MemberBinding(key, current, time.Now().Unix())
-			if err != nil {
-				return err
 			}
 		} else {
 			if capacity.MemberID == identity.ID || member.Kind != "Follower" || member.RelationshipID == nil {

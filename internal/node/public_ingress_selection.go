@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"sync"
@@ -11,6 +12,9 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
+
+// ErrMasterResourceRouteUnprepared reports a blocked cutover before ingress changes.
+var ErrMasterResourceRouteUnprepared = errors.New("Master resource route is not ready for the requested ingress")
 
 type readyIngressLease struct {
 	mu         sync.Mutex
@@ -228,6 +232,7 @@ func (s *Service) SelectPublicIngressAtOrigin(ctx context.Context, memberID stri
 	var opaqueChallenge string
 	var opaqueProof Envelope
 	var probeStarted time.Time
+	var masterRoute masterResourceApplication
 	opaqueTree := s.opaqueIngressTree.Load()
 	if memberID != identity.ID {
 		if current, err := routing.PublicIngress(ctx); err == nil && current.Generation != expected {
@@ -269,6 +274,23 @@ func (s *Service) SelectPublicIngressAtOrigin(ctx context.Context, memberID stri
 	if expectedOrigin != "" && expectedOrigin != origin {
 		return store.PublicIngress{}, store.ErrNodeState
 	}
+	if opaqueTree != nil && memberID != identity.ID {
+		policy, err := routing.NativeTransport(ctx, identity.ID)
+		if err != nil || policy.MemberID != identity.ID || policy.Revision < 1 || s.masterResourceReady == nil {
+			return store.PublicIngress{}, ErrMasterResourceRouteUnprepared
+		}
+		masterRoute = masterResourceApplication{
+			revision: policy.Revision, transport: policy.ConfiguredTransport,
+			ingress: store.PublicIngress{NodeID: memberID, PublicOrigin: origin, Generation: expected + 1},
+		}
+		if masterRoute.transport == "Direct" {
+			masterRoute.origin = s.masterResourceOrigin
+		}
+		if s.masterResourceReady(ctx, masterRoute.ingress, masterRoute.transport, masterRoute.origin) != nil {
+			return store.PublicIngress{}, ErrMasterResourceRouteUnprepared
+		}
+		masterRoute.verifiedAt = time.Now()
+	}
 	coordinator, hasCoordinator := s.repo.(store.OwnerControlCoordinator)
 	var selected store.PublicIngress
 	commit := func(locked context.Context) error {
@@ -309,6 +331,12 @@ func (s *Service) SelectPublicIngressAtOrigin(ctx context.Context, memberID stri
 		if e != nil || currentIdentity != identity {
 			return store.ErrNodeState
 		}
+		if masterRoute.revision > 0 {
+			policy, err := routing.NativeTransport(locked, identity.ID)
+			if err != nil || policy.Revision != masterRoute.revision || policy.ConfiguredTransport != masterRoute.transport {
+				return ErrMasterResourceRouteUnprepared
+			}
+		}
 		var peer store.PeerIngressRepository
 		var evidence store.PeerIngressEvidence
 		if memberID != identity.ID {
@@ -335,6 +363,9 @@ func (s *Service) SelectPublicIngressAtOrigin(ctx context.Context, memberID stri
 				selected, e = routing.CommitMasterPublicIngress(locked, s.masterPublicOrigin, expected, audit)
 			} else {
 				selected, e = peer.CommitPeerPublicIngress(locked, evidence, expected, audit)
+			}
+			if e == nil && masterRoute.revision > 0 && masterRoute.ingress == selected {
+				s.setMasterResourceApplication(masterRoute)
 			}
 			return e
 		}

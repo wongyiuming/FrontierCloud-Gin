@@ -85,7 +85,7 @@ func (r *Repository) recordingAudioOwnerBinding(ctx context.Context, q queryer, 
 		return "", store.ErrNodeState
 	}
 	member, err := scanMember(q.QueryRowContext(ctx, "SELECT "+memberColumns+" FROM cluster_storage_members WHERE member_id=?"+r.lock(), memberID))
-	if err != nil || member.ID != memberID || member.Kind == "S3" || member.Enabled == 0 || member.Health != "online" {
+	if err != nil || member.ID != memberID || member.Enabled == 0 || member.Health != "online" {
 		return "", store.ErrStorageCapacity
 	}
 	state := struct {
@@ -208,7 +208,7 @@ func (r *Repository) reserveRecordingAudioCoordinated(ctx context.Context, tree 
 		if err != nil {
 			return err
 		}
-		prior, err := r.reserveOpaqueCapacityTx(c, q, key, capacity, localFree, func(queryer, store.NodeIdentity) error { return nil }, index, encID, sealed, false)
+		prior, err := r.reserveOpaqueCapacityTx(c, q, key, capacity, localFree, func(queryer, store.NodeIdentity) error { return nil }, index, encID, sealed)
 		if err != nil || prior != found {
 			return errors.Join(err, store.ErrRecordingState)
 		}

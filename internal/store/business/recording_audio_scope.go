@@ -56,7 +56,7 @@ func (r *Repository) bindRecordingAudioScopeChecked(ctx context.Context, tree *s
 		if err != nil {
 			return err
 		}
-		prior, err := r.reserveOpaqueCapacityTx(c, q, key, capacity, 0, func(queryer, store.NodeIdentity) error { return nil }, index, encID, sealed, false)
+		prior, err := r.reserveOpaqueCapacityTx(c, q, key, capacity, 0, func(queryer, store.NodeIdentity) error { return nil }, index, encID, sealed)
 		if err != nil || !prior {
 			return store.ErrRecordingState
 		}

@@ -2,9 +2,6 @@ package media
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"strings"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
@@ -16,7 +13,6 @@ import (
 
 type opaqueLinkedLyric struct {
 	trackPath, trackBinding string
-	s3                      bool
 	lyric                   sealedtree.VisibleObject
 }
 
@@ -90,21 +86,6 @@ func (s *Service) describeOpaqueLinkedLyric(ctx context.Context, tree *sealedtre
 	return link, nil
 }
 
-// An S3 placement is authenticated by the tree. A separate provider gate is
-// needed to issue its audio bytes, but lyrics are always read from Master.
-func readOpaqueS3Track(ctx context.Context, lease ingressTreeReader, tree *sealedtree.SQLStore, trackID string, includeHidden bool) (sealedtree.S3ListingObject, error) {
-	reader, ok := lease.(ingressS3TreeReader)
-	if !ok {
-		return sealedtree.S3ListingObject{}, ErrUnavailable
-	}
-	track, err := reader.ReadS3ListingObject(ctx, tree, trackID, includeHidden)
-	p := track.Placement
-	if err != nil || track.Entry.ObjectID != trackID || (track.Entry.Kind != "audio" && track.Entry.Kind != "video") || p.ObjectID != trackID || p.Proof.MetadataFormat != store.S3OpaqueMetadata || p.Encryption == nil || p.Encryption.Validate() != nil || p.Encryption.CiphertextSize != p.Proof.Bytes {
-		return sealedtree.S3ListingObject{}, ErrUnavailable
-	}
-	return track, nil
-}
-
 func (s *Service) readOpaqueLinkedLyric(ctx context.Context, lease ingressTreeReader, tree *sealedtree.SQLStore, trackID string) (opaqueLinkedLyric, error) {
 	var empty opaqueLinkedLyric
 	// The caller holds a shared tree lease across both exact reads. Hiding
@@ -112,20 +93,8 @@ func (s *Service) readOpaqueLinkedLyric(ctx context.Context, lease ingressTreeRe
 	track, err := lease.ReadListingObject(ctx, tree, trackID, true)
 	entry, facts := track.Entry, track.Facts
 	link := opaqueLinkedLyric{trackPath: track.Path, trackBinding: track.Placement.ReadAlias}
-	switch {
-	case err == nil:
-		p := track.Placement
-		if p.State != "active" || p.Encryption == nil || p.Encryption.Validate() != nil || p.Encryption.CiphertextSize != p.Bytes {
-			return empty, ErrUnavailable
-		}
-	case errors.Is(err, sealedtree.ErrInvalid):
-		provider, err := readOpaqueS3Track(ctx, lease, tree, trackID, true)
-		if err != nil {
-			return empty, ErrUnavailable
-		}
-		entry, facts = provider.Entry, provider.Facts
-		link = opaqueLinkedLyric{trackPath: provider.Path, trackBinding: trackID, s3: true}
-	default:
+	p := track.Placement
+	if err != nil || p.State != "active" || p.Encryption == nil || p.Encryption.Validate() != nil || p.Encryption.CiphertextSize != p.Bytes {
 		return empty, ErrUnavailable
 	}
 	if entry.ObjectID != trackID || entry.Kind != "audio" || !strings.HasPrefix(link.trackPath, "music/") || facts.Lyric == nil {
@@ -155,12 +124,6 @@ func (link opaqueLinkedLyric) grantIdentity() (revision, descriptor string, err 
 	if err != nil {
 		return "", "", err
 	}
-	if link.s3 {
-		// S3 has no native track alias. Bind the signed catalog ID in a
-		// separate revision domain so it cannot authorize a native alias.
-		digest := sha256.Sum256([]byte("frontiercloud:s3-linked-lyric:v1\x00" + link.trackBinding + revision))
-		revision = hex.EncodeToString(digest[:])
-	}
 	descriptor, err = protocol.IngressMediaDescriptor(p.Bytes, p.Encryption)
 	return revision, descriptor, err
 }
@@ -170,18 +133,14 @@ func (s *Service) openOpaqueLyricGrant(ctx context.Context, tree *sealedtree.SQL
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	trackID := trackBinding
 	track, err := lease.ReadListingObjectByAlias(ctx, tree, trackBinding, true)
-	native := err == nil
-	if native {
-		trackID = track.Entry.ObjectID
-	} else if !errors.Is(err, sealedtree.ErrInvalid) {
+	if err != nil {
 		release()
 		return nil, ErrUnavailable
 	}
-	link, err := s.readOpaqueLinkedLyric(ctx, lease, tree, trackID)
+	link, err := s.readOpaqueLinkedLyric(ctx, lease, tree, track.Entry.ObjectID)
 	release()
-	if err != nil || link.s3 == native || link.trackBinding != trackBinding || link.lyric.Placement.ReadAlias != lyricAlias {
+	if err != nil || link.trackBinding != trackBinding || link.lyric.Placement.ReadAlias != lyricAlias {
 		return nil, ErrUnavailable
 	}
 	actualRevision, actualDescriptor, err := link.grantIdentity()

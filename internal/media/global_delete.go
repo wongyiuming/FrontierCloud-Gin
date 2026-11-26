@@ -82,16 +82,6 @@ func (s *Service) retryGlobalDelete(ctx context.Context, v store.GlobalMedia, a 
 	if row.Role != "Master" {
 		return store.ErrNodeState
 	}
-	if v.Transport == "S3" {
-		release, err := s.acquireS3(ctx)
-		if err != nil {
-			return err
-		}
-		defer release()
-		err = s.s3.Delete(ctx, v.ID, a)
-		s.invalidateCatalog()
-		return err
-	}
 	if v.MemberID == row.ID {
 		return s.deleteMasterLocal(ctx, v, a)
 	}

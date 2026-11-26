@@ -46,7 +46,7 @@ func (s *SQLStore) listingClassGroup(parent string, class int) string {
 	return s.listingGroup(parent, class == listingVisibleGroup)
 }
 func listingClass(facts *Facts) int {
-	if facts != nil && (facts.InternalPlaceholder || facts.S3Deletion != nil || facts.DirectoryDeletion != nil || facts.Revocation != nil && facts.Revocation.SelectedDelete) {
+	if facts != nil && (facts.InternalPlaceholder || facts.DirectoryDeletion != nil || facts.Revocation != nil && facts.Revocation.SelectedDelete) {
 		return listingInternal
 	}
 	if listingVisible(facts) {
@@ -65,7 +65,7 @@ func (s *SQLStore) listingMetaMAC(state int, cursor string) string {
 	return s.listingMAC("meta-v2-internal-group", strconv.Itoa(state), cursor)
 }
 func listingVisible(facts *Facts) bool {
-	return facts != nil && !facts.InternalPlaceholder && facts.Revocation == nil && facts.S3Deletion == nil && facts.DirectoryDeletion == nil && (facts.Visibility == nil || facts.Visibility.Hidden == 0)
+	return facts != nil && !facts.InternalPlaceholder && facts.Revocation == nil && facts.DirectoryDeletion == nil && (facts.Visibility == nil || facts.Visibility.Hidden == 0)
 }
 
 func (s *SQLStore) requireListingReady(ctx context.Context, tx treeQuery) error {

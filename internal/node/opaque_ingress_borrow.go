@@ -279,20 +279,3 @@ func (b *ingressTreeBorrow) ReadListingObjectByAlias(ctx context.Context, tree *
 	}
 	return
 }
-
-// ReadS3ListingObject borrows the already-admitted tree lease; it does not
-// grant provider access or allow the caller to release the composite lease.
-func (b *ingressTreeBorrow) ReadS3ListingObject(ctx context.Context, tree *sealedtree.SQLStore, id string, includeHidden bool) (out sealedtree.S3ListingObject, result error) {
-	if b == nil || b.prerequisite == nil || tree == nil {
-		return out, store.ErrNodeState
-	}
-	result = b.prerequisite.readTree(ctx, func(lease *sealedtree.TreeLease) error {
-		var err error
-		out, err = tree.ReadS3ListingObjectWithLease(ctx, lease, id, includeHidden)
-		return err
-	})
-	if result != nil {
-		out = sealedtree.S3ListingObject{}
-	}
-	return
-}

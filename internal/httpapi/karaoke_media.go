@@ -88,11 +88,7 @@ func RegisterKaraokeMedia(router *gin.Engine, public *Public, resolver *network.
 			}
 			noStore(c)
 			data := gin.H{"id": token, "file_path": track.Path, "resource_id": track.ID, "object_id": track.ObjectID, "size_bytes": track.Bytes, "encryption": track.Encryption, "title": strings.TrimSuffix(path.Base(track.Path), path.Ext(track.Path)), "type": track.Kind, "has_lyrics": hasLyrics, "lyrics_url": lyrics, "cover_url": "/favicon.ico"}
-			if track.S3 {
-				data["transport"] = "S3"
-			} else {
-				data["transport"], data["native_source"], data["source_identity_version"] = "Native", true, 1
-			}
+			data["transport"], data["native_source"], data["source_identity_version"] = "Native", true, 1
 			c.JSON(200, data)
 			return
 		}
@@ -168,6 +164,7 @@ func RegisterKaraokeMedia(router *gin.Engine, public *Public, resolver *network.
 				data["native_lyric"] = true
 			}
 			noStore(c)
+			data["transport"], data["native_source"], data["source_identity_version"] = "Native", true, 1
 			c.JSON(200, data)
 			return
 		}

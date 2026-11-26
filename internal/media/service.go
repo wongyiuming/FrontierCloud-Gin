@@ -48,18 +48,16 @@ type Service struct {
 	opaqueDeletionReady      func(context.Context, sealedtree.RevocationIntent) (node.IngressPrerequisiteLease, error)
 	opaqueOwnerControlReady  func(context.Context, sealedtree.RevocationIntent) (node.IngressPrerequisiteLease, error)
 	owned                    store.OwnedStorageRepository
-	s3                       s3Control
-	opaqueS3ReadTree         *sealedtree.SQLStore
-	opaqueS3ReadGate         OpaqueS3ReadGate
-	catalog                  *catalogCache
-	controlLeaseMu           sync.Mutex
-	controlLeaseFile         *os.File
-	tagsMu                   sync.Mutex
-	tagsCache                map[string]MusicTags
-	tagsBytes                int
-	categoryCovers           map[string]directoryArtwork
-	coverGeneration          uint64
-	metadataSlots            chan struct{}
+
+	catalog          *catalogCache
+	controlLeaseMu   sync.Mutex
+	controlLeaseFile *os.File
+	tagsMu           sync.Mutex
+	tagsCache        map[string]MusicTags
+	tagsBytes        int
+	categoryCovers   map[string]directoryArtwork
+	coverGeneration  uint64
+	metadataSlots    chan struct{}
 }
 
 type Category struct {
@@ -67,23 +65,23 @@ type Category struct {
 	URL  string `json:"url"`
 }
 type Track struct {
-	MediaPath             string                `json:"media_path"`
-	Title                 string                `json:"title"`
-	Artist                string                `json:"artist"`
-	Album                 string                `json:"album,omitempty"`
-	Type                  string                `json:"type"`
-	URL                   string                `json:"url"`
-	Cover                 string                `json:"cover"`
-	MediaID               string                `json:"media_id"`
-	ResourceID            string                `json:"resource_id,omitempty"`
-	Encryption            *mediacrypto.Metadata `json:"encryption,omitempty"`
-	NativeMetadata        bool                  `json:"native_metadata,omitempty"`
-	BrowserMetadata       bool                  `json:"browser_metadata,omitempty"`
-	NativeSource          bool                  `json:"native_source,omitempty"`
-	SourceIdentityVersion int                   `json:"source_identity_version,omitempty"`
-	Transport             string                `json:"transport,omitempty"`
-	ObjectID              string                `json:"object_id,omitempty"`
-	SizeBytes             int64                 `json:"size_bytes"`
+	MediaPath      string                `json:"media_path"`
+	Title          string                `json:"title"`
+	Artist         string                `json:"artist"`
+	Album          string                `json:"album,omitempty"`
+	Type           string                `json:"type"`
+	URL            string                `json:"url"`
+	Cover          string                `json:"cover"`
+	MediaID        string                `json:"media_id"`
+	ResourceID     string                `json:"resource_id,omitempty"`
+	Encryption     *mediacrypto.Metadata `json:"encryption,omitempty"`
+	NativeMetadata bool                  `json:"native_metadata,omitempty"`
+
+	NativeSource          bool   `json:"native_source,omitempty"`
+	SourceIdentityVersion int    `json:"source_identity_version,omitempty"`
+	Transport             string `json:"transport,omitempty"`
+	ObjectID              string `json:"object_id,omitempty"`
+	SizeBytes             int64  `json:"size_bytes"`
 	store.PlaybackStats
 	HasLyrics *bool  `json:"has_lyrics,omitempty"`
 	KaraokeID string `json:"karaoke_id"`

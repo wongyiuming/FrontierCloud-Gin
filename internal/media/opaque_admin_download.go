@@ -28,7 +28,6 @@ type OpaqueAdminDownloadEntry struct {
 	Transport  string               `json:"transport,omitempty"`
 	ObjectID   string               `json:"object_id,omitempty"`
 	placement  sealedtree.Placement
-	s3         *sealedtree.S3Placement
 	policy     store.SelectedUploadPolicy
 }
 
@@ -43,9 +42,6 @@ func (s *Service) OpaqueAdminDownloadEntry(ctx context.Context, tree *sealedtree
 func (s *Service) readOpaqueAdminDownloadEntry(ctx context.Context, tree *sealedtree.SQLStore, lease *sealedtree.TreeLease, masterID, resourceID string, owners map[string]store.SelectedUploadPolicy) (OpaqueAdminDownloadEntry, error) {
 	row, err := tree.ReadListingObjectWithLease(ctx, lease, resourceID, true)
 	if err != nil {
-		if remote, remoteErr := tree.ReadS3ListingObjectWithLease(ctx, lease, resourceID, true); remoteErr == nil && remote.Entry.ObjectID == resourceID {
-			return opaqueAdminS3DownloadEntry(resourceID, remote.Path, remote.Entry.Kind, remote.Placement, remote.PlacementRevision)
-		}
 		return OpaqueAdminDownloadEntry{}, sealedtree.ErrConflict
 	}
 	return s.opaqueAdminDownloadEntry(ctx, masterID, resourceID, row.Path, row.Entry.Kind, row.Placement, owners)
@@ -133,14 +129,6 @@ func (s *Service) OpaqueAdminDownloadPlan(ctx context.Context, tree *sealedtree.
 					if err = walk(child, row.Entry.ObjectID); err != nil {
 						return err
 					}
-					continue
-				}
-				if row.S3Placement != nil {
-					item, err := opaqueAdminS3DownloadEntry(row.Entry.ObjectID, child, row.Entry.Kind, *row.S3Placement, row.PlacementRevision)
-					if err != nil {
-						return err
-					}
-					add(item)
 					continue
 				}
 				if row.Placement == nil {

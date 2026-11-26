@@ -25,12 +25,10 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/recording"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/s3media"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/security"
 	storecontract "github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 	sqlitestore "github.com/wongyiuming/FrontierCloud-Gin/internal/store/sqlite"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/stun"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/vault"
 	"path/filepath"
 )
 
@@ -118,8 +116,6 @@ func command(arguments []string) error {
 		return sealedTreeInventoryCommand(os.Stdout)
 	case "sealed-tree-prepare":
 		return sealedTreePrepareCommand(arguments[1:], os.Stdout)
-	case "sealed-s3-prepare":
-		return sealedS3PrepareCommand(arguments[1:], os.Stdout)
 	case "recovery-verify":
 		if len(arguments) != 1 {
 			return errors.New("recovery-verify accepts no arguments")
@@ -293,17 +289,6 @@ func serve() error {
 		}
 	}
 	mediaService.ConfigureCluster(database.Nodes(), database.Pool(), controlService)
-	if settings.DeploymentMode != config.DeploymentStorage {
-		repository, ok := database.Pool().(storecontract.S3Repository)
-		if !ok {
-			return errors.New("business runtime requires the durable S3 repository")
-		}
-		private, err := vault.OpenExisting(settings.SecretsDirectory)
-		if err != nil {
-			return err
-		}
-		mediaService.ConfigureS3(s3media.New(repository, database.Nodes(), private))
-	}
 	recordingsRoot, err := os.OpenRoot(filepath.Join(settings.DataRoot, "recordings"))
 	if err != nil {
 		return err
@@ -469,13 +454,6 @@ func serve() error {
 			mediaService.RunUploadRecovery(shutdown)
 		}
 	}()
-	s3RecoveryDone := make(chan struct{})
-	go func() {
-		defer close(s3RecoveryDone)
-		if settings.DeploymentMode != config.DeploymentStorage && waitIngressRecovery(shutdown, sealed) {
-			mediaService.RunS3Recovery(shutdown)
-		}
-	}()
 	recordingDone := make(chan struct{})
 	go func() {
 		defer close(recordingDone)
@@ -498,7 +476,6 @@ func serve() error {
 		<-publisherDone
 		<-deletionDone
 		<-uploadRecoveryDone
-		<-s3RecoveryDone
 		<-recordingDone
 		<-controlDone
 	}()

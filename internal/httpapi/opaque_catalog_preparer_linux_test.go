@@ -28,7 +28,6 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/publicproxy"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/s3store"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
@@ -249,68 +248,36 @@ func TestOpaqueCatalogPreparerUsesRealGinAndTree(t *testing.T) {
 		}
 		nativeTrackIDs = append(nativeTrackIDs, group.track)
 	}
-	s3Member := addCatalogS3Fixture(ctx, t, tree, albumID)
-	var nativeVerifier media.CatalogFactsVerifier
-	if s3Member == "" {
-		for _, q := range []string{`CREATE TABLE node_identity(singleton INTEGER PRIMARY KEY,node_id TEXT NOT NULL,role TEXT NOT NULL)`, `CREATE TABLE admin_audit_log(session_id_hash TEXT,action TEXT,target_count INTEGER,source_summary TEXT,result TEXT,detail TEXT,client_ip TEXT,user_agent TEXT,request_id TEXT,trace_id TEXT,created_at TEXT)`} {
-			if _, err := db.ExecContext(ctx, q); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := db.ExecContext(ctx, `INSERT INTO node_identity VALUES(1,?,'Master')`, identity.ID); err != nil {
+	for _, q := range []string{`CREATE TABLE node_identity(singleton INTEGER PRIMARY KEY,node_id TEXT NOT NULL,role TEXT NOT NULL)`, `CREATE TABLE admin_audit_log(session_id_hash TEXT,action TEXT,target_count INTEGER,source_summary TEXT,result TEXT,detail TEXT,client_ip TEXT,user_agent TEXT,request_id TEXT,trace_id TEXT,created_at TEXT)`} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range nativeTrackIDs {
-			if err := tree.ApplyNativeLyricBatch(ctx, sealedtree.NativeLyricOperation{OriginID: id, Changes: []sealedtree.NativeLyricChange{{TrackID: id, ExpectedFactsRevision: 1}}}, store.AdminAudit{}); err != nil {
-				t.Fatal("native lyric fixture", err)
-			}
-		}
-		nativeVerifier = media.NativeCatalogFactsVerifier(tree)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO node_identity VALUES(1,?,'Master')`, identity.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range nativeTrackIDs {
+		if err := tree.ApplyNativeLyricBatch(ctx, sealedtree.NativeLyricOperation{OriginID: id, Changes: []sealedtree.NativeLyricChange{{TrackID: id, ExpectedFactsRevision: 1}}}, store.AdminAudit{}); err != nil {
+			t.Fatal("native lyric fixture", err)
+		}
+	}
+	nativeVerifier := media.NativeCatalogFactsVerifier(tree)
 	public.opaqueTree = tree
 	validOwner := true
 	validEvidence := true
-	// Native-only fixture verifies real tree-keyed lyric evidence. The S3
-	// mixed fixture still uses synthetic evidence and is not a production path.
 	preparer := &OpaqueCatalogPreparer{Router: router, VerifyFacts: func(ctx context.Context, lease *sealedtree.TreeLease, items []sealedtree.CatalogItem) (media.CatalogResourceSnapshot, error) {
-		if nativeVerifier != nil {
-			snapshot, err := nativeVerifier(ctx, lease, items)
+		snapshot, err := nativeVerifier(ctx, lease, items)
+		if err != nil {
+			return nil, err
+		}
+		return func(c context.Context, prerequisite store.IngressPrerequisite) (media.CatalogResourceLease, error) {
+			inner, err := snapshot(c, prerequisite)
 			if err != nil {
 				return nil, err
 			}
-			return func(c context.Context, prerequisite store.IngressPrerequisite) (media.CatalogResourceLease, error) {
-				inner, err := snapshot(c, prerequisite)
-				if err != nil {
-					return nil, err
-				}
-				return &catalogEvidenceLease{inner: inner, valid: &validEvidence}, nil
-			}, nil
-		}
-		return func(context.Context, store.IngressPrerequisite) (media.CatalogResourceLease, error) {
-			return &catalogSyntheticLease{check: func(context.Context) error {
-				if !validEvidence {
-					return store.ErrNodeState
-				}
-				return nil
-			}}, nil
-		}, lease.Check(ctx)
+			return &catalogEvidenceLease{inner: inner, valid: &validEvidence}, nil
+		}, nil
 	}, Resolve: func(_ context.Context, owner string) (media.CatalogOwnerSnapshot, error) {
-		if s3Member != "" && owner == s3Member {
-			return media.CatalogOwnerSnapshot{Transport: "S3", Acquire: func(context.Context, store.IngressPrerequisite) (media.CatalogResourceLease, error) {
-				return &catalogSyntheticLease{check: func(context.Context) error {
-					if !validOwner {
-						return store.ErrNodeState
-					}
-					return nil
-				}}, nil
-			}, CheckS3: func(p *sealedtree.S3Placement) error {
-				expected := s3store.Config{Endpoint: "https://s3.us-east-1.amazonaws.com", Bucket: "fixture-private", Region: "us-east-1", Prefix: "managed", AddressStyle: "path"}
-				if p == nil || !p.MatchesCurrentMember(s3Member, expected) {
-					return store.ErrNodeState
-				}
-				return nil
-			}}, nil
-		}
 		if owner != identity.ID {
 			t.Fatal("unexpected owner")
 		}
@@ -434,28 +401,11 @@ func TestOpaqueCatalogPreparerUsesRealGinAndTree(t *testing.T) {
 		Entries []media.Track `json:"entries"`
 	}
 	visibleCount := 2
-	if s3Member != "" {
-		visibleCount++
-	}
 	if err := json.Unmarshal(result.Body, &decoded); err != nil || len(decoded.Entries) != visibleCount || decoded.Entries[0].Title != "z" || decoded.Entries[0].Transport != "Direct" {
 		t.Fatal("visible order/offline owner", decoded, err)
 	}
-	if nativeVerifier != nil && (decoded.Entries[0].HasLyrics == nil || !*decoded.Entries[0].HasLyrics) {
+	if decoded.Entries[0].HasLyrics == nil || !*decoded.Entries[0].HasLyrics {
 		t.Fatal("native default lyric relation lost")
-	}
-	if s3Member != "" {
-		found := false
-		for _, entry := range decoded.Entries {
-			if entry.Transport == "S3" {
-				found = true
-				if entry.NativeSource || entry.ObjectID != strings.Repeat("6", 64) {
-					t.Fatal("S3 treated as native", entry)
-				}
-			}
-		}
-		if !found || strings.Contains(string(result.Body), "private-provider-key") {
-			t.Fatal("S3 mixed listing missing or leaked provider key")
-		}
 	}
 	all, err := preparer.PrepareCatalog(request(true))
 	if err != nil {

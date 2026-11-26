@@ -33,7 +33,7 @@ func (s *Service) MasterOwnsIngressObject(ctx context.Context, object store.Medi
 	if row.ID != object.ID || row.Path != object.Path || row.Kind != object.Kind || row.State != "active" {
 		return false, store.ErrNodeState
 	}
-	return row.MemberID == identity.ID && row.RelationshipID == nil && row.Transport != "S3", nil
+	return row.MemberID == identity.ID && row.RelationshipID == nil, nil
 }
 
 // MasterIngressPolicy reads the administrator's applied policy under the
@@ -67,7 +67,7 @@ func (s *Service) masterDirectOpen(ctx context.Context, resourceID, objectID str
 	if err != nil {
 		return empty, nil, err
 	}
-	if row.ID != resourceID || row.MemberID != identity.ID || row.ObjectID != objectID || row.RelationshipID != nil || row.State != "active" || row.Transport == "S3" {
+	if row.ID != resourceID || row.MemberID != identity.ID || row.ObjectID != objectID || row.RelationshipID != nil || row.State != "active" {
 		return empty, nil, os.ErrNotExist
 	}
 	checked, err := s.ValidateTrack(row.Path)

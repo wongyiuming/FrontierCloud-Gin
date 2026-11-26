@@ -44,15 +44,8 @@ let loseOwnerResponse = false;
 let loseCompleteResponse = false;
 let savedOwnerReceipt;
 let unexpectedTicket = false;
-let losePrepareResponse = false;
 let existingNames = [];
 let occupiedDuringPrepare = false;
-let s3Status = 'published';
-let denyRecoveryWrite = false;
-const recoveryRecords = new Map();
-const recoveryKey = 'frontiercloud-s3-upload-resume-v1';
-const storedS3 = () => JSON.parse(recoveryRecords.get(recoveryKey) || '[]');
-const retained = new Set();
 const selectedTransfers = [];
 const downloadPlans = [];
 let releaseInitialPool;
@@ -67,13 +60,6 @@ const context = {
     crypto: {randomUUID, subtle: webcrypto.subtle}, Uint8Array,
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     activeUploadRequests: new Set(), location: {origin: 'https://master.test'},
-    localStorage: {
-        getItem: key => recoveryRecords.get(key) ?? null,
-        setItem(key, value) {
-            if (denyRecoveryWrite) throw new Error('storage quota');
-            recoveryRecords.set(key, value);
-        },
-    },
     navigator: {locks: {request: async (_name, callback) => callback()}},
     currentPath: 'music/category', clusterUpload: false, uploadRunning: false, uploadInterrupted: false,
     uploadLimits: {max_upload_task_files: 5000, max_upload_file_size: 1000000, max_lyric_file_size: 100000},
@@ -95,21 +81,11 @@ const context = {
             assert.equal(options.method, 'POST');
             return {items: [{path: 'music/category/a.mp3'}], force_zip: true};
         }
-        if (url.includes('/upload/s3/')) {
-            const id = url.split('/').at(-1);
-            assert(storedS3().some(task => task.id === id), 'S3 control uses the original durable upload ID');
-            return {state: s3Status, reservation: {expected_bytes: 516}, parts: []};
-        }
         if (url.includes('/upload/selected/')) {
             const last = requests.findLast(request => request.url.endsWith('/selected/prepare'));
             const id = last.body.upload_id;
             if (url.endsWith('/prepare') && occupiedDuringPrepare) {
                 throw Object.assign(new Error('同名资源已存在'), {status: 409, responseData: {code: 'upload_name_occupied'}});
-            }
-            if (url.endsWith('/prepare') && selectedTransport === 'S3') {
-                const task = storedS3().find(value => value.id === id);
-                assert(task?.selected && retained.has(task.cipherName), 'ciphertext and recovery record precede prepare');
-                if (losePrepareResponse) throw new Error('prepare response lost');
             }
             const prefix = selectedTransport === 'Direct' ? 'https://direct.example/api/v1/node/selected-upload'
                 : `/api/v1/media/admin/upload/selected/${id}`;
@@ -150,13 +126,10 @@ context.FrontierMediaCrypto = {
     async encryptUploadFile(file) {
         encryptedCalls += 1;
         if (encryptionFails) throw new Error('browser encryption failed');
-        const retainedName = `fixture-cipher-${encryptedCalls}`;
         return {file: Object.assign(new Blob([new Uint8Array(file.size + 16).fill(23)]), {name: 'temporary-ciphertext'}),
-            encryption: {file_id: 'f'.repeat(32)}, preparation_token: 'signed-preparation', retainedName,
-            retain() { retained.add(retainedName); },
-            async cleanup() { retained.delete(retainedName); cleanupCalls += 1; }};
+            encryption: {file_id: 'f'.repeat(32)}, preparation_token: 'signed-preparation',
+            async cleanup() { cleanupCalls += 1; }};
     },
-    async forgetRetainedUpload(name) { retained.delete(name); },
     async downloadPlan(items, zip) { downloadPlans.push({items, zip}); },
 };
 vm.createContext(context);
@@ -387,47 +360,4 @@ assert.equal(lyricPrepare.filename, 'test.lrc');
 assert.equal(results.at(-1)[1], 'ok');
 assert.equal(transfers.length, noFallbackTransfers, 'sealed lyrics never use the old lyric upload interface');
 
-selectedTransport = 'S3';
-const s3Member = 'e'.repeat(32);
-const s3File = Object.assign(new Blob([new Uint8Array(500)]), {name: 's3.mp3'});
-destinations.push({member_id: s3Member, site_type: 's3', address: 'https://objects.example', writable: true});
-await context.refreshStoragePool();
-node('uploadSiteType').value = s3Member;
-const beforeLostPrepare = requests.length;
-const beforeLostCleanup = cleanupCalls;
-losePrepareResponse = true;
-await context.runUploadTask([s3File]);
-const lost = storedS3()[0];
-assert.match(results.at(-1)[2], /prepare response lost/);
-assert.equal(lost.id, requests.slice(beforeLostPrepare).find(request => request.url.endsWith('/selected/prepare')).body.upload_id);
-assert.equal(cleanupCalls, beforeLostCleanup);
-assert(retained.has(lost.cipherName));
-assert(!recoveryRecords.get(recoveryKey).includes('signed-preparation'));
-
-losePrepareResponse = false;
-denyRecoveryWrite = true;
-const beforeDeniedPrepare = requests.length;
-await context.runUploadTask([s3File]);
-assert.equal(requests.slice(beforeDeniedPrepare).filter(request => request.url.includes('/upload/')).length, 0);
-assert.match(results.at(-1)[2], /保存恢复信息/);
-assert.equal(cleanupCalls, beforeLostCleanup + 1);
-assert.deepEqual(storedS3(), [lost]);
-
-denyRecoveryWrite = false;
-unexpectedTicket = true;
-const beforeWrongS3 = requests.length;
-await context.runUploadTask([s3File]);
-assert.deepEqual(requests.slice(beforeWrongS3).filter(request => request.url.includes('/upload/')).map(request => request.url),
-    ['/api/v1/media/admin/upload/selected/prepare']);
-assert.match(results.at(-1)[2], /所选节点不一致/);
-const pending = storedS3();
-assert.equal(pending.length, 2);
-assert(pending.every(task => retained.has(task.cipherName)));
-
-unexpectedTicket = false;
-await context.runUploadTask([s3File]);
-assert.equal(results.at(-1)[1], 'ok');
-assert.deepEqual(storedS3(), pending, 'authenticated publication removes only the published task');
-assert.deepEqual([...retained], pending.map(task => task.cipherName));
-assert.equal(transfers.length, noFallbackTransfers, 'selected S3 never falls back to a different owner');
 console.log('admin-crypto-upload-smoke-ok');

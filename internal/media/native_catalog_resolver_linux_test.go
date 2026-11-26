@@ -100,11 +100,11 @@ func TestNativeCatalogResolverRealOwnerAndMembers(t *testing.T) {
 	if _, err := resolve(ctx, strings.Repeat("d", 32)); err == nil {
 		t.Fatal("unknown owner accepted")
 	}
-	if _, err := db.Database().ExecContext(ctx, "UPDATE cluster_storage_members SET member_kind='S3' WHERE member_id=?", relation.PeerID); err != nil {
+	if _, err := db.Database().ExecContext(ctx, "UPDATE cluster_storage_members SET member_kind='unknown' WHERE member_id=?", relation.PeerID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := resolve(ctx, relation.PeerID); err == nil {
-		t.Fatal("S3 member accepted as native")
+		t.Fatal("unknown member kind accepted as native")
 	}
 	if _, err := db.Database().ExecContext(ctx, "UPDATE cluster_storage_members SET member_kind='Follower' WHERE member_id=?", relation.PeerID); err != nil {
 		t.Fatal(err)

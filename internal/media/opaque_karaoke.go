@@ -2,7 +2,6 @@ package media
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"time"
 
@@ -16,7 +15,7 @@ type OpaqueKaraokeTrack struct {
 	Path, ID, ObjectID, Kind string
 	Bytes                    int64
 	Encryption               *mediacrypto.Metadata
-	S3, ExplicitLyric        bool
+	ExplicitLyric            bool
 }
 
 // DescribeOpaqueKaraoke is a metadata-only transition adapter. It neither
@@ -54,25 +53,11 @@ func (s *Service) DescribeOpaqueKaraoke(ctx context.Context, tree *sealedtree.SQ
 	}
 	// The signed handle identifies one exact track. Hide controls discovery.
 	track, err := lease.ReadListingObject(ctx, tree, id, true)
-	var result OpaqueKaraokeTrack
-	var facts sealedtree.Facts
-	switch {
-	case err == nil:
-		if track.Entry.ObjectID != id || track.Entry.Kind != "audio" && track.Entry.Kind != "video" || s.checkOpaqueKaraokePlacement(ctx, lease, id, track.Placement) != nil {
-			return empty, false, ErrUnavailable
-		}
-		result = OpaqueKaraokeTrack{Path: track.Path, ID: id, ObjectID: track.Placement.NativeObjectID, Kind: track.Entry.Kind, Bytes: track.Placement.Bytes, Encryption: track.Placement.Encryption}
-		facts = track.Facts
-	case errors.Is(err, sealedtree.ErrInvalid):
-		provider, err := readOpaqueS3Track(ctx, lease, tree, id, true)
-		if err != nil {
-			return empty, false, ErrUnavailable
-		}
-		result = OpaqueKaraokeTrack{Path: provider.Path, ID: id, ObjectID: provider.Placement.Proof.ObjectID, Kind: provider.Entry.Kind, Bytes: provider.Placement.Proof.Bytes, Encryption: provider.Placement.Encryption, S3: true}
-		facts = provider.Facts
-	default:
+	if err != nil || track.Entry.ObjectID != id || track.Entry.Kind != "audio" && track.Entry.Kind != "video" || s.checkOpaqueKaraokePlacement(ctx, lease, id, track.Placement) != nil {
 		return empty, false, ErrUnavailable
 	}
+	result := OpaqueKaraokeTrack{Path: track.Path, ID: id, ObjectID: track.Placement.NativeObjectID, Kind: track.Entry.Kind, Bytes: track.Placement.Bytes, Encryption: track.Placement.Encryption}
+	facts := track.Facts
 	result.ExplicitLyric = facts.Lyric != nil
 	hasLyric := result.ExplicitLyric
 	if result.Kind == "audio" && !hasLyric {
@@ -131,17 +116,7 @@ func (s *Service) opaqueBuiltinFallback(ctx context.Context, tree *sealedtree.SQ
 		return nil, false, ErrUnavailable
 	}
 	track, err := lease.ReadListingObject(ctx, tree, id, true)
-	switch {
-	case err == nil:
-		if track.Entry.ObjectID != id || track.Entry.Kind != "audio" || requestedPath != "" && track.Path != requestedPath || s.checkOpaqueKaraokePlacement(ctx, lease, id, track.Placement) != nil {
-			return nil, false, ErrUnavailable
-		}
-	case errors.Is(err, sealedtree.ErrInvalid):
-		provider, err := readOpaqueS3Track(ctx, lease, tree, id, true)
-		if err != nil || provider.Entry.Kind != "audio" || requestedPath != "" && provider.Path != requestedPath {
-			return nil, false, ErrUnavailable
-		}
-	default:
+	if err != nil || track.Entry.ObjectID != id || track.Entry.Kind != "audio" || requestedPath != "" && track.Path != requestedPath || s.checkOpaqueKaraokePlacement(ctx, lease, id, track.Placement) != nil {
 		return nil, false, ErrUnavailable
 	}
 	return opaqueBuiltinLyricDecision(ctx, lease, tree, id)

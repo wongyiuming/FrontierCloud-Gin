@@ -35,9 +35,6 @@ func (s *SelectedUploadRuntime) RunMediaDeletions(ctx context.Context, executor 
 			_, _ = s.finishDirectoryDeletion(itemCtx, item, store.AdminAudit{})
 		})
 	})
-	if s3 := s.SelectedS3(); s3 != nil {
-		run(s3.RunMediaDeletions)
-	}
 	workers.Wait()
 }
 

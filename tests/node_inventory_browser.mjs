@@ -12,7 +12,7 @@ fs.mkdirSync(output, {recursive: true});
 const markup = fs.readFileSync('static/media/admin.html', 'utf8')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<link\b[^>]*>/gi, '');
 const origin = 'https://node-inventory.fixture.invalid';
-const master = '1'.repeat(32), direct = '2'.repeat(32), relay = '3'.repeat(32), s3 = '4'.repeat(32);
+const master = '1'.repeat(32), direct = '2'.repeat(32), relay = '3'.repeat(32);
 const directRelation = 'a'.repeat(32), relayRelation = 'b'.repeat(32);
 const gib = 1073741824;
 const endpoint = 'https://direct.fixture.invalid';
@@ -28,9 +28,6 @@ const nodes = {
         {member_id: relay, member_kind: 'Follower', relationship_id: relayRelation, transport: 'Relay', storage_enabled: 1, allocated_bytes: 20*gib, used_bytes: 5*gib, backup: {enabled: true, health: 'stale'}},
     ]},
 };
-const objects = {configuration_mode: 'sealed', members: [
-    {member_id: s3, name: '归档对象存储', location: {endpoint: 'https://objects.fixture.invalid', bucket: 'archive'}, storage_enabled: 1, allocated_bytes: 50*gib, used_bytes: 2*gib, probe_state: 'ready'},
-]};
 const observations = {members: [
     {member_id: direct, observed: {host_usage: {cpu_percent: 0, memory_used_bytes: 3*gib, memory_total_bytes: 8*gib}}},
 ]};
@@ -46,27 +43,26 @@ try {
     for (const asset of ['admin.css', 'admin-system-modules.css', 'nodes-observability.css']) {
         await page.addStyleTag({content: fs.readFileSync(`static/css/${asset}`, 'utf8')});
     }
-    await page.evaluate(({nodes, objects, observations, direct, endpoint}) => {
+    await page.evaluate(({nodes, observations, direct, endpoint}) => {
         window.calls = [];
         window.nodeFixture = {nodes, observations};
         window.api = async pathname => {
             window.calls.push(pathname);
             const results = {'/api/v1/media/admin/nodes': nodes, '/api/v1/media/admin/nodes/observability': observations,
-                '/api/v1/media/admin/nodes/public-routing': {ingress: {node_id: direct, generation: 9, public_origin: endpoint}},
-                '/api/v1/media/admin/nodes/s3': objects};
+                '/api/v1/media/admin/nodes/public-routing': {ingress: {node_id: direct, generation: 9, public_origin: endpoint}}};
             if (!(pathname in results)) throw Error(`unexpected request ${pathname}`);
             return results[pathname];
         };
         document.querySelectorAll('.admin-module > .module-heading').forEach(heading => { heading.onclick = event => event.currentTarget.parentElement.classList.toggle('expanded'); });
-    }, {nodes, objects, observations, direct, endpoint});
+    }, {nodes, observations, direct, endpoint});
     for (const asset of ['nodes.js', 'admin-focus.js']) await page.addScriptTag({content: fs.readFileSync(`static/js/${asset}`, 'utf8')});
     await page.locator('#adminModuleLinks button[data-module-target="nodes"]').click();
-    const count = async (shown, total = 4) => page.waitForFunction(text => document.querySelector('#nodeInventoryCount').textContent === text, `显示 ${shown} / ${total} 个节点`);
+    const count = async (shown, total = 3) => page.waitForFunction(text => document.querySelector('#nodeInventoryCount').textContent === text, `显示 ${shown} / ${total} 个节点`);
     const search = page.locator('#nodeInventorySearch');
     const type = page.locator('#nodeInventoryType');
     const status = page.locator('#nodeInventoryStatus');
     const visibleRows = page.locator('#nodeRelationships .node-card-row:visible');
-    await count(4);
+    await count(3);
     assert.equal(await page.locator('#nodeIngressAddress').textContent(), endpoint);
     assert.equal(await page.locator('#nodeIngressStatus').textContent(), '路由版本 9');
     assert.match(await visibleRows.nth(1).innerText(), /当前入口/);
@@ -112,15 +108,13 @@ try {
     await visibleRows.first().locator('.node-details-toggle').click();
     assert.doesNotMatch(await visibleRows.first().innerText(), /整机 CPU|整机内存/);
     await visibleRows.first().locator('.node-details-toggle').click();
-    await type.selectOption('s3');
+    await type.selectOption('local');
     await count(0);
     assert.match(await page.locator('#nodeInventoryEmpty').textContent(), /没有符合条件/);
     await status.selectOption('all');
     await count(1);
-    assert.match(await visibleRows.first().innerText(), /归档对象存储/);
-    assert.ok(!(await visibleRows.first().innerText()).includes(s3));
     await type.selectOption('all');
-    await count(4);
+    await count(3);
 
     const directSettings = visibleRows.filter({hasText: endpoint});
     await directSettings.locator('.node-card-header').click();

@@ -231,7 +231,7 @@ func checkEmptyTree(ctx context.Context, conn *sql.Conn, statements []string, re
 	for _, ddl := range statements {
 		table := definition.FindStringSubmatch(ddl)[2]
 		if !(strings.HasPrefix(table, "sealed_tree_") && requireEmpty ||
-			strings.HasPrefix(table, "selected_upload_") || strings.HasPrefix(table, "selected_s3_") ||
+			strings.HasPrefix(table, "selected_upload_") ||
 			table == "legacy_read_control_intents" || table == "sealed_recording_audio" && requireEmpty) {
 			continue
 		}

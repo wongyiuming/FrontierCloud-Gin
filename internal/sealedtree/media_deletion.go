@@ -53,7 +53,7 @@ func (s *SQLStore) removeDeletedLeafTx(ctx context.Context, tx treeQuery, entry 
 	if err := s.listingRemove(ctx, tx, entry, record, listingClass(&facts)); err != nil {
 		return err
 	}
-	// The native and S3 placement readers have already validated whether
+	// The native placement readers have already validated whether
 	// this placement owns exactly one alias or none.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sealed_tree_aliases WHERE object_index=?`, record.ObjectIndex); err != nil {
 		return err

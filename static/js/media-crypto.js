@@ -89,25 +89,6 @@
             return await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
         } finally { new Uint8Array(raw).fill(0); }
     }
-    function sourceGrant(data, startedAt) {
-        const invalid = message => Object.assign(new Error(message), {status: 403});
-        const ttl = data.source_expires_in ?? data.expires_in;
-        if (!Number.isInteger(ttl) || ttl < 1 || ttl > 300 || typeof data.object_id !== 'string' || !data.object_id)
-            throw invalid('S3 读取授权无效');
-        let url;
-        try { url = new URL(data.source_url); }
-        catch (_) { throw invalid('S3 读取地址无效'); }
-        if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.href.length > 16384)
-            throw invalid('S3 读取地址无效');
-        const signed = data.source_headers;
-        if (!signed || Array.isArray(signed) || Object.keys(signed).length !== 1
-            || typeof signed['If-Match'] !== 'string' || !/^"[^"\r\n]{1,1024}"$/.test(signed['If-Match']))
-            throw invalid('S3 读取身份约束缺失');
-        return {transport: 'S3', object_id: data.object_id, source_url: url.href, source_headers: signed,
-            source_head_url: data.source_head_url, source_head_headers: data.source_head_headers,
-            size_bytes: data.size_bytes, content_type: data.content_type, filename: data.filename,
-            expires_at: data.source_expires_at ?? data.expires_at, deadline: startedAt + ttl * 1000};
-    }
     function nativePlainGrant(data, descriptor, startedAt, sessionDeadline) {
         const invalid = () => Object.assign(new Error('明文资源授权无效'), {status: 403});
         if (data.transport !== 'Native' || data.resource_id !== descriptor.resource_id || data.object_id !== descriptor.object_id
@@ -171,7 +152,6 @@
         const sourceVersion = sourceVersions.get(filePath);
         const cached = envelopes.get(filePath);
         if (!revalidate && cached && cached.deadline > common.monotonicNow() + 10000
-            && (descriptor?.transport !== 'S3' || cached.object_id === descriptor.object_id)
             && (!descriptor?.native_source || cached.resource_id === descriptor.resource_id && cached.object_id === descriptor.object_id && cached.track_resource_id === descriptor.track_resource_id)
             && (!descriptor?.native_source || cached.source_identity_version === descriptor.source_identity_version)
             && (!descriptor?.encryption || sameEncryptionDescriptor(cached.encryption, descriptor.encryption))
@@ -190,13 +170,7 @@
             grant = {resource_id: data.resource_id, download_snapshot: data.download_snapshot, encryption: data.encryption, key,
                 source_url: data.source_url, content_type: data.content_type, filename: data.filename,
                 expires_at: data.key_envelope.expires_at, deadline: activeSession.deadline};
-            if (descriptor.transport === 'S3') {
-                if (data.transport !== 'S3' || data.object_id !== descriptor.object_id || data.size_bytes !== data.encryption.ciphertext_size) {
-                    const error = new Error('S3 下载资源身份已变化'); error.status = 409; throw error;
-                }
-                Object.assign(grant, sourceGrant(data, startedAt));
-                grant.deadline = Math.min(grant.deadline, activeSession.deadline);
-            } else if (descriptor.transport === 'Direct') {
+            if (descriptor.transport === 'Direct') {
                 const signed = nativePlainGrant(data, {...descriptor, kind: 'media'}, startedAt, activeSession.deadline);
                 if (signed.source_transport !== 'Direct' || signed.source_url !== `${signed.source_origin}/internal/v1/opaque-media/${signed.source_object_id}`) {
                     const error = new Error('直连下载路径无效'); error.status = 403; throw error;
@@ -220,19 +194,11 @@
                 ...(descriptor.track_resource_id ? {track_resource_id: descriptor.track_resource_id} : {})});
             grant = nativePlainGrant(data, descriptor, startedAt, activeSession.deadline);
             if (expectedFileId && grant.object_id !== expectedFileId) { const error = new Error('文件已替换，请重新选择'); error.status = 409; throw error; }
-        } else if (descriptor?.transport === 'S3' && !descriptor.encryption && !descriptor.encrypted) {
-            const data = await jsonRequest('/source', {file_path: filePath, object_id: descriptor.object_id});
-            grant = sourceGrant(data, startedAt);
-            if (!Number.isSafeInteger(grant.size_bytes) || grant.size_bytes < 1 || grant.size_bytes > 10 * 1024 ** 3
-                || grant.object_id !== descriptor.object_id || expectedFileId && grant.object_id !== expectedFileId) {
-                const error = new Error('文件已替换，请刷新目录后重新选择'); error.status = 409; throw error;
-            }
         } else {
             const activeSession = await getSession();
             const data = await jsonRequest('/key', {session_id: activeSession.session_id, file_path: filePath,
                 ...(descriptor?.native_source ? {resource_id: descriptor.resource_id, object_id: descriptor.object_id,
-                    ...(descriptor.kind === 'lyric' ? {track_resource_id: descriptor.track_resource_id} : {})} : {}),
-                ...(descriptor?.transport === 'S3' ? {object_id: descriptor.object_id} : {})});
+                    ...(descriptor.kind === 'lyric' ? {track_resource_id: descriptor.track_resource_id} : {})} : {})});
             if (expectedFileId && data.encryption?.file_id !== expectedFileId) {
                 const error = new Error('文件已替换，请刷新目录后重新选择'); error.status = 409; throw error;
             }
@@ -254,10 +220,10 @@
             grant = {encryption: data.encryption, key, source_url: data.source_url || data.download_url,
                 content_type: data.content_type, filename: data.filename,
                 expires_at: data.key_envelope.expires_at, deadline: activeSession.deadline};
-            if (data.transport !== 'S3' && data.source_transport !== undefined && data.source_headers === undefined) {
+            if (data.source_transport !== undefined && data.source_headers === undefined) {
                 const error = new Error('资源读取授权无效'); error.status = 403; throw error;
             }
-            if (data.transport !== 'S3' && data.source_headers !== undefined) {
+            if (data.source_headers !== undefined) {
                 const signed = data.source_headers;
                 let target;
                 try { target = new URL(grant.source_url, window.location.origin); } catch (_) {}
@@ -331,13 +297,6 @@
                 if (relay) grant.source_transport = 'Relay';
                 if (localLyric) grant.source_transport = 'Local';
                 if (localMedia) grant.source_transport = 'Local';
-            }
-            if (data.transport === 'S3') {
-                Object.assign(grant, sourceGrant(data, startedAt));
-                grant.deadline = Math.min(grant.deadline, activeSession.deadline);
-                if (descriptor?.object_id && grant.object_id !== descriptor.object_id) {
-                    const error = new Error('文件已替换，请刷新目录后重新选择'); error.status = 409; throw error;
-                }
             }
         }
         if (sourceVersions.get(filePath) !== sourceVersion || sources.get(filePath) !== descriptor) {
@@ -445,13 +404,12 @@
             if (path && sources.get(path)?.source_identity_version === 1 && media.source_identity_version !== 1)
                 throw new Error('媒体身份版本已变化，请刷新页面');
         }
-        if (!entries?.some(media => media.encryption || media.encrypted || media.transport === 'S3' || media.native_source)) return entries;
+        if (!entries?.some(media => media.encryption || media.encrypted || media.native_source)) return entries;
         await ensureWorker();
         for (const media of entries) {
-            if (!media.encryption && !media.encrypted && media.transport !== 'S3' && !media.native_source) continue;
+            if (!media.encryption && !media.encrypted && !media.native_source) continue;
             const path = media.media_path || media.path;
             if (!path) throw new Error('加密媒体路径缺失');
-            if (media.transport === 'S3' && !media.object_id) throw new Error('S3 对象身份缺失');
             if (media.source_identity_version !== undefined && (media.source_identity_version !== 1 || media.native_source !== true)) throw new Error('媒体身份版本无效');
             const descriptor = {transport: media.transport, object_id: media.object_id, resource_id: media.resource_id,
                 size_bytes: media.size_bytes, native_source: media.native_source, source_identity_version: media.source_identity_version, kind: 'media', encryption: media.encryption, encrypted: media.encrypted};
@@ -794,28 +752,12 @@
             await output.close();
             const ciphertext = await handle.getFile();
             if (ciphertext.size !== metadata.ciphertext_size) throw new Error('加密文件长度校验失败');
-            return {file: ciphertext, encryption: metadata, preparation_token: prepared.preparation_token, cleanup,
-                retainedName: name, retain() { temporaryNames.delete(name); }};
+            return {file: ciphertext, encryption: metadata, preparation_token: prepared.preparation_token, cleanup};
         } catch (error) {
             if (output) await output.abort().catch(() => {});
             await cleanup();
             throw error;
         }
-    }
-    function validRetainedName(name) {
-        if (typeof name !== 'string' || !/^[0-9]{10,16}-[a-f0-9]{32}-[a-f0-9]{32}$/.test(name))
-            throw new Error('本地密文恢复记录无效');
-        return name;
-    }
-    async function readRetainedUpload(name) {
-        const directory = await temporaryDirectory();
-        return (await directory.getFileHandle(validRetainedName(name))).getFile();
-    }
-    async function forgetRetainedUpload(name) {
-        const directory = await temporaryDirectory();
-        await directory.removeEntry(validRetainedName(name)).catch(error => {
-            if (error.name !== 'NotFoundError') throw error;
-        });
     }
     function failureFor(input) {
         try {
@@ -848,39 +790,25 @@
         for (const item of items) if (item.download_snapshot !== undefined) {
             if (!admin || !item.encryption || !/^[a-f0-9]{64}$/.test(item.download_snapshot) || !/^[a-f0-9]{64}$/.test(item.resource_id || ''))
                 throw new Error('下载计划身份无效');
-            if (item.transport !== undefined && (!['S3', 'Direct', 'Relay'].includes(item.transport) || !/^[a-f0-9]{64}$/.test(item.object_id || '')))
+            if (item.transport !== undefined && (!['Direct', 'Relay'].includes(item.transport) || !/^[a-f0-9]{64}$/.test(item.object_id || '')))
                 throw new Error('下载计划存储身份无效');
             const id = `@admin-download/${item.resource_id}/${item.download_snapshot}`;
             sources.set(id, {path: item.path, resource_id: item.resource_id, download_snapshot: item.download_snapshot,
                 encryption: item.encryption, transport: item.transport, object_id: item.object_id, size_bytes: item.encryption.ciphertext_size,
                 ...(item.transport === 'Direct' ? {source_identity_version: 1} : {})});
         }
-        for (const item of items) if (item.transport === 'S3' && !item.download_snapshot) {
-            if (!item.object_id) throw new Error('S3 对象身份缺失');
-            const descriptor = {transport: 'S3', object_id: item.object_id, encryption: item.encryption, encrypted: item.encrypted};
-            const previous = sources.get(item.path);
-            if (previous?.source_identity_version === 1) throw new Error('媒体身份版本已变化，请刷新页面');
-            const version = (sourceVersions.get(item.path) || 0) + 1;
-            sourceVersions.set(item.path, version);
-            if (previous && !sameSourceDescriptor(previous, descriptor)) {
-                envelopes.delete(item.path);
-                await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: item.path});
-            }
-            if (sourceVersions.get(item.path) !== version) throw new Error('媒体目录已更新，请重新选择');
-            sources.set(item.path, descriptor);
-        }
         const normalized = items.map(item => {
             const filePath = item.download_snapshot ? `@admin-download/${item.resource_id}/${item.download_snapshot}` : item.path;
             return {...item, file_path: filePath, plaintext_size: item.encryption?.plaintext_size ?? item.size ?? item.size_bytes,
-                url: item.encryption || item.transport === 'S3' ? virtualUrl(filePath, false, item.encryption?.file_id || item.object_id) : item.url};
+                url: item.encryption ? virtualUrl(filePath, false, item.encryption?.file_id || item.object_id) : item.url};
         });
         if (normalized.length === 1 && !forceZIP) {
             const anchor = document.createElement('a');
-            anchor.href = normalized[0].encryption || normalized[0].transport === 'S3'
+            anchor.href = normalized[0].encryption
                 ? virtualUrl(normalized[0].file_path, true, normalized[0].encryption?.file_id || normalized[0].object_id) : normalized[0].url;
             // Chromium's download attribute bypasses the worker fetch handler.
             // Worker-backed attachments already supply Content-Disposition.
-            if (!normalized[0].encryption && normalized[0].transport !== 'S3')
+            if (!normalized[0].encryption)
                 anchor.download = normalized[0].filename || normalized[0].path.split('/').pop();
             anchor.click();
             return;
@@ -916,7 +844,7 @@
         }).catch(() => {});
     });
     window.FrontierMediaCrypto = {prepareCatalog, ensureWorker, encryptFile, encryptUploadFile, textFor, lyricTextFor, plainTextFor,
-        encryptRecordingAudio, encryptRecordingLyrics, decryptRecordingLyrics, readRetainedUpload, forgetRetainedUpload,
+        encryptRecordingAudio, encryptRecordingLyrics, decryptRecordingLyrics,
         recordingPlayback, forgetRecordingPlayback, withRecordingSession,
         virtualUrl, failureFor, resetFault, downloadPlan, parseLyrics: common?.parseLyrics, crcUpdate};
     void cleanAbandonedTemporaryFiles().catch(() => {});

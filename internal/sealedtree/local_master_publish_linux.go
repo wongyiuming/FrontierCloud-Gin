@@ -28,7 +28,7 @@ var ErrLocalImportReconcile = errors.New("local import committed; reconciliation
 
 // publishLocalMasterLegacyOffline implements the narrow Master Local video
 // publication phase. It is not registered as a command or runtime route.
-// Default/independently owned lyric files, remote Owners and S3 remain closed
+// Default/independently owned lyric files and remote Owners remain closed
 // pending their own complete evidence. Original files and rows are retained.
 func publishLocalMasterLegacyOffline(ctx context.Context, gate *maintenance.Gate, dataRoot, databasePath string, s *SQLStore, treeRoot, mediaRoot *os.Root, ownerFence *ownerfence.Fence, nodeVault *vault.Vault, masterID, operation string) error {
 	if ctx == nil || gate == nil || s == nil || treeRoot == nil || mediaRoot == nil || ownerFence == nil || nodeVault == nil || !s.valid() || !lowerHex(masterID, 32) || !hexID(operation) {

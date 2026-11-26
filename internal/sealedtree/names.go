@@ -253,7 +253,7 @@ func (t *Tree) Lookup(parentID, component string) (string, error) {
 // a (key, nonce) pair. Integration must uniquely reserve EncryptionID per tree
 // epoch before publication, including concurrent writers and retained versions.
 func (t *Tree) recordCipher(salt []byte, purpose string) (cipher.AEAD, error) {
-	if t == nil || !t.ready || len(salt) != recordSaltBytes || (purpose != "name" && purpose != "placement" && purpose != "s3-placement" && purpose != "root" && purpose != "facts" && purpose != "cursor" && purpose != "audit") {
+	if t == nil || !t.ready || len(salt) != recordSaltBytes || (purpose != "name" && purpose != "placement" && purpose != "root" && purpose != "facts" && purpose != "cursor" && purpose != "audit") {
 		return nil, ErrInvalid
 	}
 	mac := hmac.New(sha256.New, t.encKey[:])

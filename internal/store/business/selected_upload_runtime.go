@@ -70,25 +70,7 @@ type SelectedUploadRuntime struct {
 	gate        SelectedUploadRuntimeGate
 	relay       SelectedRelaySender
 	local       SelectedLocalOwner
-	s3          *SelectedS3Coordinator
 	adminOrigin string
-}
-
-// ConfigureSelectedS3 is startup-only. A coordinator constructed with a real
-// recovery/configuration gate is required; an absent gate leaves S3 closed.
-func (s *SelectedUploadRuntime) ConfigureSelectedS3(coordinator *SelectedS3Coordinator) error {
-	if s == nil || coordinator == nil || coordinator.upload != s || selectedNil(coordinator.provider) || selectedNil(coordinator.ready) || s.s3 != nil {
-		return store.ErrNodeState
-	}
-	s.s3 = coordinator
-	return nil
-}
-
-func (s *SelectedUploadRuntime) SelectedS3() *SelectedS3Coordinator {
-	if s == nil {
-		return nil
-	}
-	return s.s3
 }
 
 func NewSelectedUploadRuntime(repo *Repository, tree *sealedtree.SQLStore, key []byte, crypto *mediacrypto.Manager, nodeVault *vault.Vault, adminOrigin string, gate SelectedUploadRuntimeGate) (*SelectedUploadRuntime, error) {
@@ -146,7 +128,6 @@ type SelectedPrepareRequest struct {
 	CipherSHA256 string               `json:"cipher_sha256"`
 	Encryption   mediacrypto.Metadata `json:"encryption"`
 	Preparation  string               `json:"preparation_token"`
-	S3PartSHA256 []string             `json:"s3_part_sha256,omitempty"`
 }
 type SelectedDirectTicket struct {
 	UploadID    string `json:"upload_id"`
@@ -290,22 +271,6 @@ func (s *SelectedUploadRuntime) observeNative(ctx context.Context, memberID stri
 		return 1, "Local", "", free, nil
 	}
 	m, err := scanMember(s.repo.db.QueryRowContext(ctx, "SELECT "+memberColumns+" FROM cluster_storage_members WHERE member_id=?", memberID))
-	if err == nil && m.Kind == "S3" {
-		if s.s3 == nil || selectedNil(s.s3.ready) || selectedNil(s.s3.provider) {
-			return 0, "", "", 0, store.ErrNodeState
-		}
-		member, e := s.repo.s3Member(ctx, s.repo.db, memberID, "")
-		if e != nil {
-			return 0, "", "", 0, store.ErrNodeState
-		}
-		if _, e = selectedS3MemberBinding(s.key, member, time.Now().Unix()); e != nil {
-			return 0, "", "", 0, e
-		}
-		if s.s3.ready.CheckSelectedS3Member(ctx, s.tree, member) != nil {
-			return 0, "", "", 0, store.ErrNodeState
-		}
-		return member.Revision, "S3", "", 0, nil
-	}
 	if err != nil || m.Kind != "Follower" || m.RelationshipID == nil {
 		return 0, "", "", 0, store.ErrNodeState
 	}
@@ -430,31 +395,6 @@ func (s *SelectedUploadRuntime) PrepareAndIssue(ctx context.Context, sessionHash
 	if kind == "lyric" && policy != "Local" {
 		return zero, fmt.Errorf("selected lyric owner: %w", store.ErrNodeState)
 	}
-	if policy == "S3" {
-		if _, err = selectedS3Commitment(req.Encryption.CiphertextSize, req.S3PartSHA256); err != nil {
-			return zero, store.ErrNodeState
-		}
-	} else if len(req.S3PartSHA256) != 0 {
-		return zero, store.ErrNodeState
-	}
-	var s3Admission SelectedUploadRuntimeLease
-	if policy == "S3" {
-		if s.s3 == nil {
-			return zero, store.ErrNodeState
-		}
-		s3Admission, err = s.s3.ready.AcquireSelectedS3Admission(ctx, s.tree, req.UploadID)
-		if err != nil || selectedNil(s3Admission) {
-			return zero, store.ErrNodeState
-		}
-		defer s3Admission.Release()
-		if s3Admission.Check(ctx) != nil {
-			return zero, store.ErrNodeState
-		}
-		member, e := s.repo.S3Member(ctx, req.MemberID)
-		if e != nil || s.s3.ready.CheckSelectedS3Member(ctx, s.tree, member) != nil {
-			return zero, store.ErrNodeState
-		}
-	}
 	stage = "directory"
 	parentID, err := s.tree.EnsureSelectedDirectories(ctx, req.ParentPath)
 	if err != nil {
@@ -488,28 +428,12 @@ func (s *SelectedUploadRuntime) PrepareAndIssue(ctx context.Context, sessionHash
 		placement = sealedtree.Placement{ObjectID: id, NativeObjectID: id, OwnerID: req.MemberID, Bytes: req.Encryption.CiphertextSize, SHA256: req.CipherSHA256, State: "active", Encryption: &req.Encryption}
 		facts = sealedtree.Facts{ObjectID: id, PendingSelectedUpload: &sealedtree.SelectedUploadFact{UploadID: req.UploadID, AdminBinding: sessionHash, Policy: policy, Revision: revision, Origin: origin}}
 	}
-	var guards []func(context.Context, queryer, sealedtree.SelectedPending) error
-	if policy == "S3" {
-		guards = append(guards, func(c context.Context, q queryer, pending sealedtree.SelectedPending) error {
-			member, e := s.repo.s3Member(c, q, pending.Placement.OwnerID, s.repo.lock())
-			if e != nil || s.s3.ready.CheckSelectedS3Member(c, s.tree, member) != nil {
-				return store.ErrNodeState
-			}
-			return s.s3.checkSelectedS3CurrentOriginTx(c, q, member)
-		})
-	}
-	if _, _, err = s.repo.prepareAuthorizedSelected(ctx, s.tree, s.key, s.crypto, sessionHash, req.Preparation, parts, entry, placement, facts, localFree, req.S3PartSHA256, guards...); err != nil {
+	if _, _, err = s.repo.prepareAuthorizedSelected(ctx, s.tree, s.key, s.crypto, sessionHash, req.Preparation, parts, entry, placement, facts, localFree); err != nil {
 		return zero, fmt.Errorf("selected reservation: %w", err)
 	}
 	stage = "readiness"
 	if lease.Check(ctx) != nil {
 		return zero, store.ErrNodeState
-	}
-	if policy == "S3" {
-		if s3Admission.Check(ctx) != nil {
-			return zero, store.ErrNodeState
-		}
-		return SelectedDirectTicket{UploadID: req.UploadID, MemberID: req.MemberID, Transport: "S3"}, nil
 	}
 	check := func(c context.Context, _ queryer, _ *sealedtree.CoordinatedMutation, _ sealedtree.SelectedPending) error {
 		return lease.Check(c)

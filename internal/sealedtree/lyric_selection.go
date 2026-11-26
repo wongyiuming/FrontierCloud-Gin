@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"strconv"
 )
 
@@ -81,15 +80,7 @@ func LyricResolutionEvidence(sourceDigest, generation, trackID, state, lyricID s
 func (s *SQLStore) SelectLyricForDisplayWithLease(ctx context.Context, lease *TreeLease, trackID string) (LyricSelection, error) {
 	track, err := s.ReadListingObjectWithLease(ctx, lease, trackID, true)
 	entry, facts := track.Entry, track.Facts
-	if errors.Is(err, ErrInvalid) {
-		// S3 uses a different authenticated placement envelope. It has no
-		// native blob locator, but its lyric relationship is still Master-owned.
-		providerTrack, e := s.ReadS3ListingObjectWithLease(ctx, lease, trackID, true)
-		if e != nil {
-			return LyricSelection{}, ErrInvalid
-		}
-		entry, facts = providerTrack.Entry, providerTrack.Facts
-	} else if err != nil || track.Placement.State != "active" {
+	if err != nil || track.Placement.State != "active" {
 		return LyricSelection{}, ErrInvalid
 	}
 	if entry.Kind != "audio" {

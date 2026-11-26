@@ -139,10 +139,6 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 	}
 	setLyric(masterTrack, lyric, 1)
 	setLyric(directTrack, lyric, 1)
-	s3Track, providerObject := addOpaqueS3LyricTrack(ctx, t, tree, musicID)
-	if s3Track != "" {
-		setLyric(s3Track, lyric, 1)
-	}
 	public.opaqueTree = tree
 	public.ConfigureNetwork(master)
 	ownerPath := filepath.Join(dir, "media")
@@ -217,43 +213,6 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 	mediaPath := func(route, token string) string {
 		return "/api/v1/karaoke/" + route + "?media=" + url.QueryEscape(token)
 	}
-	assertS3 := func(get func(string) (int, []byte), linked bool) {
-		t.Helper()
-		token, err := identity.KaraokeHandle(s3Track, true)
-		must(err)
-		code, body := get(mediaPath("context", token))
-		var info struct {
-			ResourceID string `json:"resource_id"`
-			ObjectID   string `json:"object_id"`
-			Transport  string `json:"transport"`
-			LyricsURL  string `json:"lyrics_url"`
-			HasLyrics  bool   `json:"has_lyrics"`
-			Native     bool   `json:"native_source"`
-		}
-		if code != http.StatusOK || json.Unmarshal(body, &info) != nil || info.ResourceID != s3Track || info.ObjectID != providerObject || info.Transport != "S3" || !info.HasLyrics || info.Native || info.LyricsURL != mediaPath("lyrics", token) {
-			t.Fatalf("S3 karaoke context: %d %s", code, body)
-		}
-		query := url.Values{"track": {"music/s3.mp3"}, "resource_id": {s3Track}}
-		for _, target := range []string{info.LyricsURL, "/api/v1/media/lyrics/content?" + query.Encode()} {
-			code, body = get(target)
-			var response struct {
-				LyricID string             `json:"resource_id"`
-				TrackID string             `json:"track_resource_id"`
-				Entries []media.LyricEntry `json:"entries"`
-			}
-			if code != http.StatusOK || json.Unmarshal(body, &response) != nil {
-				t.Fatalf("S3 lyric %s: %d %s", target, code, body)
-			}
-			if linked && (response.LyricID != lyric || response.TrackID != s3Track || len(response.Entries) != 0) ||
-				!linked && (response.LyricID != "" || len(response.Entries) == 0) {
-				t.Fatalf("S3 lyric %s (linked %t): %s", target, linked, body)
-			}
-		}
-		query.Set("resource_id", providerObject)
-		if code, _ = get("/api/v1/media/lyrics/content?" + query.Encode()); code != http.StatusServiceUnavailable {
-			t.Fatalf("provider object ID authorized a lyric: %d", code)
-		}
-	}
 	assertLinked := func(get func(string) (int, []byte), track, title string) string {
 		t.Helper()
 		token, err := identity.KaraokeHandle(track, true)
@@ -310,13 +269,6 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 	masterToken := assertLinked(getMaster, masterTrack, "master")
 	assertInline(getMaster, masterTrack, "music/master-album/master.mp3")
 	hideAlbum(masterAlbum, false)
-	if s3Track != "" {
-		assertS3(getMaster, true)
-		_, s3Revision, err := tree.GetFacts(ctx, s3Track)
-		must(err)
-		setLyric(s3Track, "", s3Revision)
-		assertS3(getMaster, false)
-	}
 	peerOnly, err := network.WithAuthenticatedIngress(ctx, network.AuthenticatedIngress{NodeID: f.ID, Generation: initial.Generation, PublicOrigin: directOrigin, ClientIP: "192.0.2.1"})
 	must(err)
 	withoutAdmission := httptest.NewRequestWithContext(peerOnly, http.MethodGet, mediaPath("context", masterToken), nil)
@@ -449,13 +401,6 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 	directToken := assertLinked(getDirect, directTrack, "direct")
 	assertInline(getDirect, directTrack, "music/direct-album/direct.mp3")
 	hideAlbum(directAlbum, false)
-	if s3Track != "" {
-		assertS3(getDirect, false)
-		_, s3Revision, err := tree.GetFacts(ctx, s3Track)
-		must(err)
-		setLyric(s3Track, lyric, s3Revision)
-		assertS3(getDirect, true)
-	}
 	_, err = routing.CommitMasterPublicIngress(ctx, masterOrigin, selected.Generation, store.NodeAudit{})
 	must(err)
 	if code, body := getDirect(mediaPath("context", directToken)); code < 400 || bytes.Contains(body, []byte(directTrack)) {

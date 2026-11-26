@@ -106,7 +106,6 @@ func prepareEmptyOwner(ctx context.Context, c config.Config, gate *maintenance.G
 				`SELECT EXISTS(SELECT 1 FROM media_objects WHERE NOT (object_kind='lyric' AND media_path='lyrics/default.lrc'))`,
 				`SELECT EXISTS(SELECT 1 FROM global_media_objects WHERE state<>'deleted')`,
 				`SELECT EXISTS(SELECT 1 FROM karaoke_recordings WHERE state<>'deleted')`,
-				`SELECT EXISTS(SELECT 1 FROM s3_objects WHERE state<>'deleted')`,
 			} {
 				var exists bool
 				if db.Database().QueryRowContext(ctx, query).Scan(&exists) != nil || exists {

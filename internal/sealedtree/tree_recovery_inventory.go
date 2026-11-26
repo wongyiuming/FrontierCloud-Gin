@@ -24,13 +24,6 @@ type RecoveryMediaPlacement struct {
 	Descriptor                 string
 	AliasRevoked               bool
 	AliasRevocationOperationID string
-
-	// S3CompositeSHA256 is a provider multipart checksum, not a full-file
-	// SHA-256. For S3, BlobID is the opaque provider object identity.
-	S3CompositeSHA256 string
-	S3ETag            string
-	S3VersionID       string
-	S3ObjectRevision  int64
 }
 
 // RecoveryMediaInventory describes a successful scan of one fenced generation.
@@ -111,29 +104,5 @@ func (s *SQLStore) recoveryNativeMedia(ctx context.Context, tx treeQuery, entry 
 		ObjectID: entry.ObjectID, Kind: entry.Kind, OwnerID: placement.OwnerID, BlobID: placement.BlobID,
 		Bytes: placement.Bytes, NativeSHA256: placement.SHA256, ReadAlias: placement.ReadAlias,
 		AliasRevision: revision, Descriptor: descriptor, AliasRevoked: proof != nil, AliasRevocationOperationID: revocationOperation,
-	}, nil
-}
-
-func (s *SQLStore) recoveryS3Media(ctx context.Context, tx treeQuery, entry Entry, index string, facts Facts) (RecoveryMediaPlacement, error) {
-	var result RecoveryMediaPlacement
-	if entry.Kind != "audio" && entry.Kind != "video" || facts.HiddenProof != nil {
-		return result, ErrInvalid
-	}
-	// Check has already authenticated the indexed S3 envelope, encryption
-	// ID, and reservation in this same read transaction.
-	var slot string
-	var revision int64
-	var sealed []byte
-	if err := tx.QueryRowContext(ctx, `SELECT blob_index,revision,sealed FROM sealed_tree_placements WHERE object_index=?`, index).Scan(&slot, &revision, &sealed); err != nil {
-		return result, err
-	}
-	placement, err := s.openIndexedS3Placement(ctx, tx, entry.ObjectID, slot, index, revision, sealed)
-	if err != nil {
-		return result, err
-	}
-	return RecoveryMediaPlacement{
-		ObjectID: entry.ObjectID, Kind: entry.Kind, OwnerID: placement.MemberID, BlobID: placement.Proof.ObjectID,
-		Bytes: placement.Proof.Bytes, S3CompositeSHA256: placement.Proof.CompositeSHA256,
-		S3ETag: placement.Proof.ETag, S3VersionID: placement.Proof.VersionID, S3ObjectRevision: placement.ObjectRevision,
 	}, nil
 }

@@ -15,7 +15,6 @@ type UploadDestination struct {
 	Site      string  `json:"site_type"`
 	Transport string  `json:"transport"`
 	Address   *string `json:"address"`
-	Bucket    string  `json:"bucket,omitempty"`
 	Writable  bool    `json:"writable"`
 }
 
@@ -32,16 +31,6 @@ func (s *Service) uploadDestinations(ctx context.Context, members []store.Storag
 		}
 		for _, row := range rows {
 			relations[row.ID] = row
-		}
-	}
-	buckets := map[string]store.S3Member{}
-	if s.s3 != nil {
-		rows, err := s.s3.Members(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			buckets[row.ID] = row
 		}
 	}
 	result := []UploadDestination{}
@@ -66,20 +55,13 @@ func (s *Service) uploadDestinations(ctx context.Context, members []store.Storag
 			if ready == nil {
 				d.Writable = d.Writable && s.control.CheckLegacySelectedUploadRelationship(ctx, member) == nil
 			}
-		case member.Kind == "S3" && member.Transport == "S3":
-			bucket, ok := buckets[member.ID]
-			if !ok {
-				continue
-			}
-			d.Site, d.Address, d.Bucket = "s3", storageAddress(bucket.Location.Endpoint), bucket.Location.Bucket
-			d.Writable = d.Writable && !bucket.CleanupOnly && bucket.ProbeRevision == bucket.Revision && bucket.ProbeState == "ready" && bucket.SealedCredentials != "" && (bucket.CredentialExpiresAt == 0 || bucket.CredentialExpiresAt > now)
 		default:
 			continue
 		}
 		d.Writable = d.Writable && d.Address != nil
 		if d.Writable && ready != nil {
 			d.Writable = ready(ctx, member.ID) == nil
-		} else if d.Writable && member.Kind != "S3" {
+		} else if d.Writable {
 			observer, ok := s.pool.(interface {
 				LegacySelectedUploadReady(context.Context, string) error
 			})

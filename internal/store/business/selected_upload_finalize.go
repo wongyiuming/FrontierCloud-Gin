@@ -3,7 +3,6 @@ package business
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/opaqueledger"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
@@ -27,17 +26,6 @@ func (r *Repository) selectedFinalizePolicyTx(ctx context.Context, q queryer, ke
 	}
 	if selected.Policy == "Local" {
 		if member.ID != identity.ID || member.Kind != "MasterLocal" || member.RelationshipID != nil || selectedOriginBinding(key, "") != selected.OriginBinding {
-			return store.ErrNodeState
-		}
-		return nil
-	}
-	if selected.Policy == "S3" {
-		current, err := r.s3Member(ctx, q, capacity.MemberID, r.lock())
-		if err != nil || current.Revision != selected.Revision || selectedOriginBinding(key, "") != selected.OriginBinding {
-			return store.ErrNodeState
-		}
-		binding, err := selectedS3MemberBinding(key, current, time.Now().Unix())
-		if err != nil || binding != selected.RelationshipBinding {
 			return store.ErrNodeState
 		}
 		return nil

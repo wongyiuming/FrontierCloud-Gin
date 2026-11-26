@@ -443,7 +443,7 @@ async function initialize() {
   state.context = await response.json();
   elements.title.textContent = state.context.title;
   elements.kind.textContent = state.context.type === 'video' ? '视频' : '音乐';
-  if (state.context.encryption || state.context.encrypted || state.context.transport === 'S3' || state.context.native_source) {
+  if (state.context.encryption || state.context.encrypted || state.context.native_source) {
     if (!window.FrontierMediaCrypto) throw new Error('浏览器解密组件未加载');
     const source = {...state.context, media_path: state.context.file_path};
     await window.FrontierMediaCrypto.prepareCatalog([source]);

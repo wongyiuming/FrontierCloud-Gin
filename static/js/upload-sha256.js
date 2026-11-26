@@ -15,7 +15,7 @@ const uploadSHA256 = (() => {
     ]);
     const rotate = (word, shift) => (word >>> shift) | (word << (32 - shift));
 
-    return async function hashUpload(file, checkpoint = () => {}, onPart = null) {
+    return async function hashUpload(file, checkpoint = () => {}) {
         const state = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
         const words = new Uint32Array(64);
         const compress = (bytes, offset) => {
@@ -41,21 +41,10 @@ const uploadSHA256 = (() => {
         };
         const sliceSize = 1024 * 1024; // multiple of the 64-byte block
         const last = new Uint8Array(128);
-        const part = onPart ? new Uint8Array(8 * 1024 * 1024) : null;
-        let partLength = 0;
         let remaining = 0;
         for (let offset = 0; offset < file.size; offset += sliceSize) {
             checkpoint();
             const slice = await file.slice(offset, Math.min(file.size, offset + sliceSize)).arrayBuffer();
-            if (part) {
-                part.set(new Uint8Array(slice), partLength);
-                partLength += slice.byteLength;
-                if (partLength === part.length || offset + sliceSize >= file.size) {
-                    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', part.subarray(0, partLength)));
-                    onPart(btoa(String.fromCharCode(...digest)));
-                    partLength = 0;
-                }
-            }
             const view = new DataView(slice);
             const complete = view.byteLength - (view.byteLength % 64);
             for (let i = 0; i < complete; i += 64) compress(view, i);

@@ -73,7 +73,6 @@ func (s *Service) StoragePoolWithUploadReadiness(ctx context.Context, ready func
 	}
 	result := map[string]any{"standalone": false}
 	var allocated, used, reserved, available, offline, largest, physicalTotal, physicalFree int64
-	unknownPhysical := false
 	add := func(a, b int64) int64 {
 		b = max(0, b)
 		if a > math.MaxInt64-b {
@@ -92,11 +91,7 @@ func (s *Service) StoragePoolWithUploadReadiness(ctx context.Context, ready func
 		// ceiling; this read view does not grant a write reservation.
 		v.Available = 0
 		if v.Enabled != 0 && v.Writable != 0 && v.Health == "online" {
-			if v.Kind == "S3" && v.Transport == "S3" {
-				v.Available = max(0, v.Allocation-v.Used-v.Reserved)
-			} else {
-				v.Available = min(max(0, v.Allocation-v.Used-v.Reserved), max(0, v.PhysicalFree-store.PhysicalReserve))
-			}
+			v.Available = min(max(0, v.Allocation-v.Used-v.Reserved), max(0, v.PhysicalFree-store.PhysicalReserve))
 		}
 		v.OnlineWritable = v.Available
 		if v.Enabled != 0 {
@@ -106,21 +101,14 @@ func (s *Service) StoragePoolWithUploadReadiness(ctx context.Context, ready func
 		reserved = add(reserved, v.Reserved)
 		available = add(available, v.Available)
 		offline = add(offline, v.OfflineStored)
-		if v.Kind == "S3" {
-			unknownPhysical = true
-		} else {
-			physicalTotal = add(physicalTotal, v.PhysicalTotal)
-			physicalFree = add(physicalFree, v.PhysicalFree)
-		}
+		physicalTotal = add(physicalTotal, v.PhysicalTotal)
+		physicalFree = add(physicalFree, v.PhysicalFree)
 		largest = max(largest, v.Available)
 	}
 	result["allocated_bytes"], result["used_bytes"], result["reserved_bytes"], result["available_bytes"], result["online_writable_bytes"], result["offline_stored_bytes"] = allocated, used, reserved, available, available, offline
 	result["physical_total_bytes"], result["physical_free_bytes"], result["current_allocated_bytes"], result["project_used_bytes"] = physicalTotal, physicalFree, allocated, used
-	result["physical_capacity_known"] = !unknownPhysical
+	result["physical_capacity_known"] = true
 	result["known_physical_total_bytes"], result["known_physical_free_bytes"] = physicalTotal, physicalFree
-	if unknownPhysical {
-		result["physical_total_bytes"], result["physical_free_bytes"] = nil, nil
-	}
 	auto := store.StorageMember{ID: "auto", Kind: "Auto", Transport: "Automatic", Enabled: 1, Health: "online", Writable: 1, Available: largest, OnlineWritable: largest, Compute: map[string]any{}}
 	result["members"] = append([]store.StorageMember{auto}, members...)
 	destinations, err := s.uploadDestinations(ctx, members, ready)
@@ -168,9 +156,6 @@ func (s *Service) reserveMasterEncryptedUpload(ctx context.Context, filename, ta
 	if err := s.requireMaster(ctx); err != nil {
 		return UploadTicket{}, err
 	}
-	if site == "s3" && s.s3 == nil {
-		return UploadTicket{}, ErrUnavailable
-	}
 	release, err := s.acquire(ctx, true)
 	if err != nil {
 		return UploadTicket{}, err
@@ -193,16 +178,12 @@ func (s *Service) reserveMasterEncryptedUpload(ctx context.Context, filename, ta
 		if !ok {
 			return UploadTicket{}, ErrUnavailable
 		}
-		// Refuse unavailable S3 control before creating a durable reservation.
 		var members []store.StorageMember
 		members, err = s.pool.Members(ctx)
 		if err != nil {
 			return UploadTicket{}, err
 		}
 		for _, member := range members {
-			if member.ID == memberID && member.Kind == "S3" && s.s3 == nil {
-				return UploadTicket{}, ErrUnavailable
-			}
 			if member.ID == memberID && member.Kind == "Follower" {
 				if err := s.control.CheckLegacySelectedUploadRelationship(ctx, member); err != nil {
 					return UploadTicket{}, err
@@ -230,14 +211,9 @@ func (s *Service) reserveMasterEncryptedUpload(ctx context.Context, filename, ta
 			site = "direct"
 		case "Relay":
 			site = "relay"
-		case "S3":
-			site = "s3"
 		}
 	}
-	ticket := UploadTicket{ID: v.ID, MediaID: v.MediaID, Path: v.Path, Transport: v.Member.Transport, MemberID: v.MemberID, URL: "/api/v1/media/admin/upload/session/" + v.ID + "/bytes", Site: site, Label: map[string]string{"primary": "主站", "direct": "直连", "relay": "中继", "s3": "S3 存储桶"}[site]}
-	if v.Member.Transport == "S3" {
-		ticket.URL = "/api/v1/media/admin/upload/s3/" + v.ID
-	}
+	ticket := UploadTicket{ID: v.ID, MediaID: v.MediaID, Path: v.Path, Transport: v.Member.Transport, MemberID: v.MemberID, URL: "/api/v1/media/admin/upload/session/" + v.ID + "/bytes", Site: site, Label: map[string]string{"primary": "主站", "direct": "直连", "relay": "中继"}[site]}
 	if v.Member.Transport == "Direct" {
 		if s.control == nil {
 			return UploadTicket{}, ErrUnavailable
@@ -316,9 +292,6 @@ func (s *Service) UploadMasterBytes(ctx context.Context, id string, reader io.Re
 	v, err := s.masterUpload(ctx, id)
 	if err != nil {
 		return UploadResult{}, err
-	}
-	if v.Member.Transport == "S3" || v.Member.Kind == "S3" {
-		return UploadResult{}, ErrBrowserSource
 	}
 	if v.State == "complete" {
 		return completedResult(v), nil
@@ -411,9 +384,6 @@ func (s *Service) FinalizeMasterUpload(ctx context.Context, id string, a store.A
 	if err != nil {
 		return UploadResult{}, err
 	}
-	if v.Member.Transport == "S3" || v.Member.Kind == "S3" {
-		return s.S3CompleteUpload(ctx, id, a)
-	}
 	if v.State == "complete" {
 		return completedResult(v), nil
 	}
@@ -444,10 +414,6 @@ func (s *Service) CancelMasterUpload(ctx context.Context, id string, a store.Adm
 	defer release()
 	v, err := s.masterUpload(ctx, id)
 	if err != nil {
-		return err
-	}
-	if v.Member.Transport == "S3" || v.Member.Kind == "S3" {
-		_, err = s.S3CancelUpload(ctx, id, a)
 		return err
 	}
 	if v.State == "complete" {

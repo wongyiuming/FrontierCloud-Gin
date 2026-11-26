@@ -275,28 +275,4 @@ for (const commonFile of ['media-crypto-common.js', 'compiled/media-crypto-commo
     context.window.FrontierMediaCrypto = {prepareCatalog: async entries => {entries[0].url = '/authorized';}};
     context.window.FrontierCryptoCommon = {validate() {}, boundedBytes: async response => response.bytes};
 }
-{
-    const requests = [];
-    const data = tag(4, [...frame(4, 'TIT2', [3, ...ascii('Wrong title')]), ...frame(4, 'APIC', [3, ...ascii('image/jpeg\0'), 3, 0, ...image])]);
-    const object = {media_path: 'music/s3.mp3', transport: 'S3', object_id: 'owned-object', size_bytes: data.length};
-    const s3 = {window: {addEventListener() {}, FrontierCryptoCommon: {
-        validate() { throw new Error('plaintext needs no encryption metadata'); },
-        async boundedBytes(response, size) { const bytes = new Uint8Array(await response.arrayBuffer()); assert.equal(bytes.length, size); return bytes; }},
-        FrontierMediaCrypto: {async prepareCatalog(entries) {
-            assert.equal(entries[0].object_id, 'owned-object'); entries[0].url = '/__fc_media/signed-header-route';
-        }}},
-        TextEncoder, TextDecoder, Uint8Array, DataView, Blob, URL, URLSearchParams, crypto: webcrypto, AbortController, setTimeout, clearTimeout,
-        fetch: async (url, options) => {
-            assert.equal(url, '/__fc_media/signed-header-route'); requests.push(options.headers.Range);
-            const range = /^bytes=(\d+)-(\d+)$/.exec(options.headers.Range);
-            const start = Number(range[1]), end = Number(range[2]);
-            return new Response(data.slice(start, end + 1), {status: 206, headers: {
-                'Content-Range': `bytes ${start}-${end}/${data.length}`, 'Content-Length': String(end - start + 1)}});
-        }};
-    vm.runInNewContext(fs.readFileSync(new URL('../static/js/music-metadata.js', import.meta.url), 'utf8'), s3);
-    const metadata = await s3.window.FrontierMusicMetadata.metadata(object);
-    assert.deepEqual(Object.keys(metadata), ['cover']);
-    assert.deepEqual(Array.from(new Uint8Array(await (await fetch(metadata.cover)).arrayBuffer())), image);
-    assert.deepEqual(requests, ['bytes=0-9', `bytes=10-${data.length - 1}`]);
-}
-console.log('music-metadata-smoke-ok: cover-only ID3, bounded retry and S3 artwork');
+console.log('music-metadata-smoke-ok: cover-only ID3, bounded retry and artwork');

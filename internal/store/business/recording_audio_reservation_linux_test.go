@@ -442,7 +442,7 @@ func TestRecordingAudioReservationAtomicSelectedOwner(t *testing.T) {
 	}
 	expectedObjects := buildRecoveryExpectationsFixture(t, ctx, r, tree, key, nodeVault)
 	if expectedObjects.Accounting.Recordings != 1 || len(expectedObjects.Owners) != 1 || len(expectedObjects.Owners[0].Recordings) != 1 ||
-		len(expectedObjects.Owners[0].Media) != 0 || len(expectedObjects.Owners[0].S3) != 0 {
+		len(expectedObjects.Owners[0].Media) != 0 {
 		t.Fatal("grouped recovery expectations did not match settled recording")
 	}
 	recording := expectedObjects.Owners[0].Recordings[0]

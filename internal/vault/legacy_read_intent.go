@@ -11,11 +11,23 @@ import (
 	"encoding/hex"
 )
 
+func legacyReadHexID(value string, size int) bool {
+	if len(value) != size {
+		return false
+	}
+	for _, c := range value {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // LegacyReadIntentIndexes returns opaque domain-separated indexes, not an
 // authorization or evidence of a current relationship.
 func (v *Vault) LegacyReadIntentIndexes(operation, challenge string) (string, string, error) {
 	var zero [32]byte
-	if v == nil || subtle.ConstantTimeCompare(v.key[:], zero[:]) == 1 || !s3HexID(operation, 32) || !s3HexID(challenge, 64) {
+	if v == nil || subtle.ConstantTimeCompare(v.key[:], zero[:]) == 1 || !legacyReadHexID(operation, 32) || !legacyReadHexID(challenge, 64) {
 		return "", "", ErrInvalidToken
 	}
 	tag := func(domain, value string) string {
@@ -31,7 +43,7 @@ func (v *Vault) LegacyReadIntentIndexes(operation, challenge string) (string, st
 // relationship without exposing the relationship ID in its SQL key.
 func (v *Vault) LegacyReadHeadIndexes(relationship string) (string, string, error) {
 	var zero [32]byte
-	if v == nil || subtle.ConstantTimeCompare(v.key[:], zero[:]) == 1 || !s3HexID(relationship, 32) {
+	if v == nil || subtle.ConstantTimeCompare(v.key[:], zero[:]) == 1 || !legacyReadHexID(relationship, 32) {
 		return "", "", ErrInvalidToken
 	}
 	tag := func(domain string) string {
@@ -45,7 +57,7 @@ func (v *Vault) LegacyReadHeadIndexes(relationship string) (string, string, erro
 
 func (v *Vault) LegacyReadAnchorIndexes(relationship string) (string, string, error) {
 	var zero [32]byte
-	if v == nil || subtle.ConstantTimeCompare(v.key[:], zero[:]) == 1 || !s3HexID(relationship, 32) {
+	if v == nil || subtle.ConstantTimeCompare(v.key[:], zero[:]) == 1 || !legacyReadHexID(relationship, 32) {
 		return "", "", ErrInvalidToken
 	}
 	tag := func(domain string) string {
@@ -59,7 +71,7 @@ func (v *Vault) LegacyReadAnchorIndexes(relationship string) (string, string, er
 
 func (v *Vault) legacyReadIntentAEAD(index, challengeTag string, revision int64) (cipher.AEAD, []byte, error) {
 	var zero [32]byte
-	if v == nil || subtle.ConstantTimeCompare(v.key[:], zero[:]) == 1 || !s3HexID(index, 64) || !s3HexID(challengeTag, 64) || revision <= 0 {
+	if v == nil || subtle.ConstantTimeCompare(v.key[:], zero[:]) == 1 || !legacyReadHexID(index, 64) || !legacyReadHexID(challengeTag, 64) || revision <= 0 {
 		return nil, nil, ErrInvalidToken
 	}
 	m := hmac.New(sha256.New, v.key[:])

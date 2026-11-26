@@ -49,21 +49,15 @@ func (s *SQLStore) recordNativePlayback(ctx context.Context, path, objectID, ses
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sealed_tree_revocations WHERE object_index=?)`, index).Scan(&pending); err != nil {
 			return err
 		}
-		if pending || facts.Revocation != nil || facts.S3Deletion != nil {
+		if pending || facts.Revocation != nil {
 			return ErrRevocationPending
 		}
-		s3, err := s.checkIndexedS3(ctx, tx, entry, index)
+		placement, err := s.placementFor(ctx, tx, entry, index)
 		if err != nil {
 			return err
 		}
-		if !s3 {
-			placement, err := s.placementFor(ctx, tx, entry, index)
-			if err != nil {
-				return err
-			}
-			if placement.State != "active" {
-				return ErrInvalid
-			}
+		if placement.State != "active" {
+			return ErrInvalid
 		}
 		result.MediaID = entry.ObjectID
 		if facts.Playback != nil {

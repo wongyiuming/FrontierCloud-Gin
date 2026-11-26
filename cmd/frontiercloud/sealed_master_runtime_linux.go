@@ -87,9 +87,6 @@ func installSealedMasterRuntime(settings config.Config, services runtimeHTTP, ro
 	if err := admin.ConfigureSealedUploads(repo, nodeVault, gate, local, services.Control); err != nil {
 		return fmt.Errorf("install encrypted Admin upload: %w", err)
 	}
-	if err := installOptionalSealedS3(ctx, settings, services, repo, admin); err != nil {
-		return fmt.Errorf("install encrypted S3 runtime: %w", err)
-	}
 	sealed.mediaDeletionRun, err = admin.ConfigureSealedMediaDeletion()
 	if err != nil {
 		return fmt.Errorf("install encrypted resource deletion: %w", err)

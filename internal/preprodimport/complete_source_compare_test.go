@@ -314,11 +314,11 @@ func TestExcludedOwnerDependentFactsCannotResurrectOrHideRetainedData(t *testing
 			t.Fatal("retained tombstone collision accepted")
 		}
 	})
-	t.Run("excluded S3 owner is not Tencent", func(t *testing.T) {
+	t.Run("excluded alternate owner is not Tencent", func(t *testing.T) {
 		src := makeSource()
-		src.Sections[6].Rows = append(src.Sections[6].Rows, sourceRows(s.ExcludedSourceIDs[0], testID("6", 32), "S3", "S3", "1", "0", "0", "0", "0", "online", "1", "1"))
+		src.Sections[6].Rows = append(src.Sections[6].Rows, sourceRows(s.ExcludedSourceIDs[0], testID("6", 32), "unknown", "unknown", "1", "0", "0", "0", "0", "online", "1", "1"))
 		if compareCompleteSourceFacts(src, complete) == nil {
-			t.Fatal("S3 owner silently excluded")
+			t.Fatal("alternate owner silently excluded")
 		}
 	})
 	t.Run("shared visibility not discarded", func(t *testing.T) {

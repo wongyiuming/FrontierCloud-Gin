@@ -43,7 +43,7 @@ func TestRecoveryAccountingRosterRejectsAmbiguousOrUnsettledOwners(t *testing.T)
 	}
 	repo := New(db, "sqlite")
 	master, direct, relay := strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 32)
-	provider, retired := strings.Repeat("4", 32), strings.Repeat("5", 32)
+	retired := strings.Repeat("5", 32)
 	directRelation, relayRelation, retiredRelation := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
 	lease := recoveryAccountingFixtureLease(strings.Repeat("f", 64))
 	exec(`INSERT INTO sealed_tree_owner_fence VALUES(1,?)`, string(lease))
@@ -55,16 +55,14 @@ func TestRecoveryAccountingRosterRejectsAmbiguousOrUnsettledOwners(t *testing.T)
 	exec(`INSERT INTO cluster_storage_members VALUES(?,?,'Follower','Direct',1,1024,50,0,0,'offline',0,1)`, direct, directRelation)
 	exec(`INSERT INTO cluster_storage_members VALUES(?,?,'Follower','Relay',1,1024,30,0,0,'offline',0,1)`, relay, relayRelation)
 	exec(`INSERT INTO cluster_storage_members VALUES(?,?,'Follower','Relay',0,1024,0,0,0,'offline',0,1)`, retired, retiredRelation)
-	exec(`INSERT INTO cluster_storage_members VALUES(?,NULL,'S3','S3',1,1024,60,0,0,'online',1,1)`, provider)
-	exec(`INSERT INTO s3_members(member_id,name,endpoint,region,bucket,prefix,address_style,namespace_key,sealed_credentials,credential_revision,revision,probe_revision,probe_state,created_at,updated_at) VALUES(?,'fixture','https://s3.test','fixture','fixture','managed','path','fixture','sealed',1,1,1,'ready',1,1)`, provider)
 	owners, err := repo.recoveryAccountingRoster(ctx, lease)
-	if err != nil || len(owners) != 4 || owners[0].ID != master || owners[1].ID != direct || owners[1].RelationshipID != directRelation || owners[2].ID != relay || owners[2].RelationshipID != relayRelation || owners[3].ID != provider {
+	if err != nil || len(owners) != 3 || owners[0].ID != master || owners[1].ID != direct || owners[1].RelationshipID != directRelation || owners[2].ID != relay || owners[2].RelationshipID != relayRelation {
 		t.Fatalf("unexpected recovery roster: %+v, %v", owners, err)
 	}
-	if owners[0].add(40, false) != nil || owners[1].add(50, false) != nil || owners[2].add(30, false) != nil || owners[3].add(60, true) != nil || owners[0].Bytes != 40 || owners[3].Objects != 1 {
+	if owners[0].add(40) != nil || owners[1].add(50) != nil || owners[2].add(30) != nil || owners[0].Bytes != 40 {
 		t.Fatalf("exact charges rejected: %+v", owners)
 	}
-	if owners[3].add(1, false) == nil || owners[1].add(1, false) == nil || (*recoveryOwnerCharge)(nil).add(1, false) == nil {
+	if owners[1].add(1) == nil || (*recoveryOwnerCharge)(nil).add(1) == nil {
 		t.Fatal("charge accepted on the wrong, overcharged or absent owner")
 	}
 	for _, tc := range []struct {

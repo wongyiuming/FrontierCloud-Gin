@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/hex"
-	"errors"
 	"math"
 	"sort"
 	"strings"
@@ -360,12 +359,7 @@ func (cache *lyricTxCache) applyChanges(operation, now string, changes []NativeL
 			}
 		}
 		trackPlacement, e := s.placementFor(ctx, tx, track, item.index)
-		if errors.Is(e, ErrInvalid) {
-			providerPlacement, err := s.checkIndexedS3(ctx, tx, track, item.index)
-			if err != nil || !providerPlacement {
-				return nil, ErrInvalid
-			}
-		} else if e != nil || trackPlacement.State != "active" {
+		if e != nil || trackPlacement.State != "active" {
 			return nil, ErrInvalid
 		}
 		lyricPath := ""

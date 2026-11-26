@@ -14,7 +14,7 @@ func (m *CoordinatedMutation) CheckMediaCategoryLayoutTx(ctx context.Context, tx
 
 // CheckMediaCategoryAndOwnerTx performs the category layout and direct-parent
 // owner checks together, under the same mutation fence and SQL transaction.
-// It does not supply Admin authorization or capacity admission. Native S3 or
+// It does not supply Admin authorization or capacity admission. Native or
 // unknown placement types fail closed. Callers still need a bounded context.
 func (m *CoordinatedMutation) CheckMediaCategoryAndOwnerTx(ctx context.Context, tx treeQuery, parentID, ownerID string) error {
 	if !lowerHex(ownerID, 32) {
@@ -120,26 +120,6 @@ func (s *SQLStore) checkMediaCategoryLayoutReadTx(ctx context.Context, tx treeQu
 		if pending != nil {
 			placement = *pending
 		} else {
-			isS3, e := s.checkIndexedS3(ctx, tx, entry, index)
-			if e != nil {
-				return ErrInvalid
-			}
-			if isS3 {
-				var slot string
-				var revision int64
-				var sealed []byte
-				if e = tx.QueryRowContext(ctx, `SELECT blob_index,revision,sealed FROM sealed_tree_placements WHERE object_index=?`, index).Scan(&slot, &revision, &sealed); e != nil {
-					return ErrInvalid
-				}
-				s3, e := s.openIndexedS3Placement(ctx, tx, entry.ObjectID, slot, index, revision, sealed)
-				if e != nil {
-					return ErrInvalid
-				}
-				if s3.MemberID != ownerID {
-					return ErrConflict
-				}
-				return nil
-			}
 			placement, err = s.placementFor(ctx, tx, entry, index)
 		}
 		if err != nil {

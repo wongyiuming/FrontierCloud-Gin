@@ -17,7 +17,7 @@ func (p *Public) ConfigureSealedMaster(router *gin.Engine, tree *sealedtree.SQLS
 	if p == nil || p.control == nil || p.media == nil || p.crypto == nil || tree == nil || p.opaqueTree != tree || p.localCatalogPreparer != nil || !p.control.IngressSelectionConfigured() {
 		return nil, store.ErrNodeState
 	}
-	resolve, err := p.media.SealedCatalogOwnerResolver(tree)
+	resolve, err := p.media.NativeCatalogOwnerResolver()
 	if err != nil {
 		return nil, err
 	}
@@ -108,34 +108,4 @@ func (a *Admin) ConfigureSealedRecordingDirect(accounts *KaraokeAccounts, repo *
 	})
 	accounts.recordingAudioDirect = a.selectedUpload
 	return nil
-}
-
-// SealedS3RuntimeGate must be the same lifecycle-owned gate for upload,
-// provider configuration, source signing and catalog admission. Startup must
-// independently prove pending-provider reconciliation and arrange config and
-// delete drains before installing it; a constructed gate alone is not proof.
-type SealedS3RuntimeGate interface {
-	business.SelectedS3Readiness
-	media.OpaqueS3ReadGate
-	media.OpaqueS3CatalogGate
-	ConfigureSelectedS3Origins(string, string) error
-}
-
-// ConfigureSealedS3 is startup-only and targets the already installed Master
-// tree and selected upload runtime. No fallback or provider setup is implied.
-func (a *Admin) ConfigureSealedS3(provider business.SelectedS3Provider, gate SealedS3RuntimeGate) error {
-	if a == nil || a.public == nil || a.public.media == nil || a.public.opaqueTree == nil || a.selectedUpload == nil || !a.selectedUpload.Matches(a.public.opaqueTree, a.public.crypto, a.settings.AdminOrigin) {
-		return store.ErrNodeState
-	}
-	coordinator, err := business.NewSelectedS3Coordinator(a.selectedUpload, provider, gate)
-	if err != nil {
-		return err
-	}
-	if err = gate.ConfigureSelectedS3Origins(a.settings.AdminOrigin, a.settings.PublicOrigin); err != nil {
-		return err
-	}
-	if err = a.selectedUpload.ConfigureSelectedS3(coordinator); err != nil {
-		return err
-	}
-	return a.public.media.ConfigureOpaqueS3Read(a.public.opaqueTree, gate)
 }

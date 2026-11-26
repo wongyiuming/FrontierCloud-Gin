@@ -34,7 +34,7 @@ func (s *Service) FollowerDirectSource(ctx context.Context, expected store.Media
 	if err != nil {
 		return "", "", "", err
 	}
-	if relation == nil || row.RelationshipID == nil || *row.RelationshipID != relation.ID || row.MemberID != relation.PeerID || row.MemberID == assertion.NodeID || row.Transport == "S3" {
+	if relation == nil || row.RelationshipID == nil || *row.RelationshipID != relation.ID || row.MemberID != relation.PeerID || row.MemberID == assertion.NodeID {
 		return "", "", "", ErrUnavailable
 	}
 	origin, token, err := s.control.MediaFollowerDirectCapability(ctx, relation.ID, row.MemberID, row.ObjectID, row.ID, row.Bytes, sessionExpiresAt, object.Encryption)
@@ -62,7 +62,7 @@ func (s *Service) FollowerDirectPlainSource(ctx context.Context, expected store.
 		return "", "", "", "", 0, ErrUnavailable
 	}
 	row, relation, err := s.resolveGlobalFor(ctx, object.ID, object.Path, true)
-	if err != nil || relation == nil || row.RelationshipID == nil || *row.RelationshipID != relation.ID || row.MemberID != relation.PeerID || row.MemberID == assertion.NodeID || row.Transport == "S3" || row.ObjectID != objectID || row.Bytes <= 0 {
+	if err != nil || relation == nil || row.RelationshipID == nil || *row.RelationshipID != relation.ID || row.MemberID != relation.PeerID || row.MemberID == assertion.NodeID || row.ObjectID != objectID || row.Bytes <= 0 {
 		return "", "", "", "", 0, ErrUnavailable
 	}
 	digest, ok := plaintextContentDigest(row.ETag)

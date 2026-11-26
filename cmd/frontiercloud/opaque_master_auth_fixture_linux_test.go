@@ -79,12 +79,6 @@ func TestOpaqueMasterStartupAuthenticatesIndependentSecretsVolume(t *testing.T) 
 	if err = gate.Enter(ctx, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err = prepareSealedS3Control(ctx, c, gate, identity.ID); err == nil {
-		t.Fatal("S3 control preparation accepted an absent encrypted tree")
-	}
-	if _, err = os.Lstat(filepath.Join(c.DataRoot, ".selected-s3-control")); !os.IsNotExist(err) {
-		t.Fatal("rejected S3 control preparation created a directory", err)
-	}
 	if err = sealedTreePrepareCommand([]string{strings.Repeat("f", 32)}, &output); err == nil {
 		t.Fatal("preparation accepted an unrelated Master")
 	}
@@ -106,37 +100,6 @@ func TestOpaqueMasterStartupAuthenticatesIndependentSecretsVolume(t *testing.T) 
 		t.Fatal(err)
 	}
 	if err = prepare(); err != nil {
-		t.Fatal(err)
-	}
-	controlPath := filepath.Join(c.DataRoot, ".selected-s3-control", "control.lock")
-	control, err := os.Lstat(controlPath)
-	if err != nil || !control.Mode().IsRegular() || control.Mode().Perm() != 0600 {
-		t.Fatal("fresh tree did not prepare the S3 control lock", err)
-	}
-	if err = prepareSealedS3Control(ctx, c, gate, strings.Repeat("f", 32)); err == nil {
-		t.Fatal("S3 control preparation accepted an unrelated Master")
-	}
-	if err = prepareSealedS3Control(ctx, c, gate, identity.ID); err != nil {
-		t.Fatal("S3 control preparation could not be retried", err)
-	}
-	current, err := os.Lstat(controlPath)
-	if err != nil || !os.SameFile(control, current) {
-		t.Fatal("S3 control retry replaced the fixed inode", err)
-	}
-	backupPath := controlPath + ".fixture"
-	if err = os.Rename(controlPath, backupPath); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Symlink(backupPath, controlPath); err != nil {
-		t.Fatal(err)
-	}
-	if err = prepareSealedS3Control(ctx, c, gate, identity.ID); err == nil {
-		t.Fatal("S3 control preparation accepted a replaced lock")
-	}
-	if err = os.Remove(controlPath); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(backupPath, controlPath); err != nil {
 		t.Fatal(err)
 	}
 	key, err := os.ReadFile(keyPath)
@@ -178,9 +141,6 @@ func TestOpaqueMasterStartupAuthenticatesIndependentSecretsVolume(t *testing.T) 
 	}
 	if err := os.WriteFile(bindingPath, []byte("unauthenticated owner binding"), 0600); err != nil {
 		t.Fatal(err)
-	}
-	if err := prepareSealedS3Control(ctx, c, gate, identity.ID); err == nil {
-		t.Fatal("S3 control preparation accepted a replaced Owner binding")
 	}
 	if owner, err := openRuntimeOwner(ctx, c, reopened, currentIdentity); err == nil || owner != nil {
 		t.Fatal("prepared runtime accepted a replaced Owner binding", err)

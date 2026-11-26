@@ -50,7 +50,6 @@ configured as Direct remains Direct after leaving ingress, even if a particular
 browser cannot reach it. A failure is reported, not converted into Relay.
 The ingress node keeps its non-ingress policy while its effective access is
 Local, so it can resume that policy after a later explicit ingress change.
-S3 is an independent adapter and retains its existing contract.
 
 Existing `MasterLocal`, member `transport`, and relationship `mode` fields
 have placement and legacy protocol meanings. The ingress model retains them and
@@ -73,7 +72,15 @@ allocation, which Admin can adjust. When a storage appliance is paired, the
 Master can initialize its first policy from the authenticated deployment profile
 once readiness checks pass. The Follower still has to acknowledge application
 at that revision. This never replaces a persisted administrator policy or
-selects a public ingress.
+selects a public ingress. When the administrator changes a native owner's
+policy, the Master applies the new route after the peer acknowledges that
+revision and readiness is verified. The original relationship mode and
+ownership stay unchanged. A node needs a verified HTTPS resource endpoint
+before it can serve Direct traffic.
+
+Before switching an encrypted catalogue to a peer ingress, the Master verifies
+its own saved resource transport for that destination. If verification fails,
+the current entry remains active and Admin shows which policy needs attention.
 
 Once the prerequisite lease is installed, Master Direct can be checked against
 its explicitly configured resource origin while Master remains ingress. Its

@@ -94,32 +94,19 @@ func (w *opaqueAdminWalker) children(ctx context.Context, directory, id string, 
 					continue
 				}
 				item.Kind, item.Media, item.MediaID = "file", parts[0] != "lyrics", row.Entry.ObjectID
-				var size int64
-				switch {
-				case row.Placement != nil && row.S3Placement == nil:
-					p := row.Placement
-					if p.State != "active" || p.ObjectID != row.Entry.ObjectID {
-						return nil, ErrUnavailable
-					}
-					size, item.ObjectID, item.MemberID, item.Encryption = p.Bytes, p.NativeObjectID, p.OwnerID, p.Encryption
-					if w.service.identity != nil && w.service.identity.Role == "Master" && p.OwnerID == w.service.identity.ID {
-						item.Transport = "Local"
-					}
-				case row.S3Placement != nil && row.Placement == nil:
-					p := row.S3Placement
-					if p.ObjectID != row.Entry.ObjectID {
-						return nil, ErrUnavailable
-					}
-					size, item.ObjectID, item.MemberID, item.Encryption, item.Transport = p.Proof.Bytes, p.Proof.ObjectID, p.MemberID, p.Encryption, "S3"
-				default:
+				p := row.Placement
+				if p == nil || p.State != "active" || p.ObjectID != row.Entry.ObjectID {
 					return nil, ErrUnavailable
+				}
+				size := p.Bytes
+				item.ObjectID, item.MemberID, item.Encryption = p.NativeObjectID, p.OwnerID, p.Encryption
+				if w.service.identity != nil && w.service.identity.Role == "Master" && p.OwnerID == w.service.identity.ID {
+					item.Transport = "Local"
 				}
 				item.Size, item.SizeBytes = &size, &size
 				if pending {
 					item.MutationState = "pending_delete"
-					if row.Facts.S3Deletion != nil {
-						item.MutationID = row.Facts.S3Deletion.OperationID
-					} else if row.Facts.Revocation != nil {
+					if row.Facts.Revocation != nil {
 						item.MutationID = row.Facts.Revocation.OperationID
 					} else {
 						return nil, ErrUnavailable

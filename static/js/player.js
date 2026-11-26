@@ -479,7 +479,7 @@ function checkAndPreloadNext(currentTime) {
     const start = duration > 0 ? Math.min(PRELOAD_START_SECONDS, duration / 4) : PRELOAD_START_SECONDS;
     if (currentTime < start) return;
     const next = currentMediaList[nextMediaIndex()];
-    if (next.encryption || next.encrypted || next.transport === 'S3' || next.native_source) return;
+    if (next.encryption || next.encrypted || next.native_source) return;
     // Keep speculative memory bounded; video continues to use normal streaming.
     if (next.type !== 'audio') return;
     let attempt = 0;
@@ -1217,7 +1217,7 @@ function mediaIdentity(item) {
 function applyMediaCatalog(entries) {
     if (!Array.isArray(entries)) return;
     const generation = ++cryptoCatalogSequence;
-    if (entries.some(media => media.encryption || media.encrypted || media.transport === 'S3' || media.native_source) && !cryptoPreparedCatalogs.has(entries)) {
+    if (entries.some(media => media.encryption || media.encrypted || media.native_source) && !cryptoPreparedCatalogs.has(entries)) {
         if (!window.FrontierMediaCrypto) {
             document.getElementById('mediaList').textContent = '浏览器解密组件未加载';
             return;
@@ -1309,7 +1309,7 @@ window.addEventListener('resize', () => {
 
 function selectMedia(index) {
     const media = currentMediaList?.[index];
-    if (media?.encryption || media?.encrypted || media?.transport === 'S3' || media?.native_source) window.FrontierMediaCrypto?.resetFault(media.media_path || media.path);
+    if (media?.encryption || media?.encrypted || media?.native_source) window.FrontierMediaCrypto?.resetFault(media.media_path || media.path);
     const targetElement = document.querySelector(`.media-item[data-index="${index}"]`);
     const items = document.querySelectorAll('.media-item');
     items.forEach(item => item.classList.remove('active'));

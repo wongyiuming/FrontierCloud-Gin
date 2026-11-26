@@ -38,7 +38,6 @@ type Facts struct {
 	LyricResolution             *LyricResolutionFact   `json:"lyric_resolution,omitempty"`
 	Revocation                  *RevocationIntent      `json:"revocation,omitempty"`
 	HiddenProof                 *RevocationIntent      `json:"hidden_proof,omitempty"`
-	S3Deletion                  *S3MediaDeletion       `json:"s3_deletion,omitempty"`
 	DirectoryDeletion           *DirectoryDeleteIntent `json:"directory_deletion,omitempty"`
 }
 
@@ -171,7 +170,7 @@ func validFacts(value Facts) bool {
 	if selected := value.PendingSelectedUpload; selected != nil {
 		u, err := url.Parse(selected.Origin)
 		validDirect := selected.Policy == "Direct" && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.Host == strings.ToLower(u.Host) && !strings.HasSuffix(u.Host, ":") && !strings.ContainsAny(selected.Origin, "\\\r\n\t ") && u.Port() == "" && u.User == nil && u.Opaque == "" && u.Path == "" && u.RawPath == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.String() == selected.Origin
-		validRelay := (selected.Policy == "Relay" || selected.Policy == "Local" || selected.Policy == "S3") && selected.Origin == ""
+		validRelay := (selected.Policy == "Relay" || selected.Policy == "Local") && selected.Origin == ""
 		if !lowerHex(selected.UploadID, 32) || !hexID(selected.AdminBinding) || (!validDirect && !validRelay) || selected.Revision < 1 || value.PendingPlaceholder != nil || value.Revocation != nil || value.HiddenProof != nil || value.InternalPlaceholder || value.InternalPromotedPlaceholder {
 			return false
 		}
@@ -224,12 +223,7 @@ func validFacts(value Facts) bool {
 	if value.Revocation != nil && !validRevocationIntent(value.Revocation) {
 		return false
 	}
-	if d := value.S3Deletion; d != nil && (!lowerHex(d.OperationID, 32) || !lowerHex(d.UploadID, 32) || d.OperationID == d.UploadID || !hexID(d.PlacementID) || d.QueuedAt <= 0 ||
-		value.Revocation != nil || value.HiddenProof != nil || value.InternalPlaceholder || value.InternalPromotedPlaceholder ||
-		value.PendingPlaceholder != nil || value.PendingSelectedUpload != nil) {
-		return false
-	}
-	if d := value.DirectoryDeletion; d != nil && (!lowerHex(d.OperationID, 32) || value.Revocation != nil || value.S3Deletion != nil || value.HiddenProof != nil ||
+	if d := value.DirectoryDeletion; d != nil && (!lowerHex(d.OperationID, 32) || value.Revocation != nil || value.HiddenProof != nil ||
 		value.InternalPlaceholder || value.PendingPlaceholder != nil || value.PendingSelectedUpload != nil) {
 		return false
 	}
@@ -251,9 +245,6 @@ func factsCompatible(entry Entry, facts Facts) bool {
 
 func factsCompatiblePending(entry Entry, facts Facts) bool {
 	if facts.DirectoryDeletion != nil && entry.Kind != "directory" {
-		return false
-	}
-	if facts.S3Deletion != nil && entry.Kind != "audio" && entry.Kind != "video" {
 		return false
 	}
 	return entry.ObjectID == facts.ObjectID && (facts.PendingPlaceholder == nil || entry.Kind != "directory") && (facts.PendingSelectedUpload == nil || entry.Kind == "audio" || entry.Kind == "video" || entry.Kind == "lyric") && (!facts.InternalPlaceholder || entry.Kind == "directory" && !facts.InternalPromotedPlaceholder && facts.Object == nil && facts.Playback == nil && facts.Lyric == nil && facts.InternalDefaultLyric == nil && facts.LyricResolution == nil && facts.Revocation == nil && facts.HiddenProof == nil) && (!facts.InternalPromotedPlaceholder || entry.Kind == "directory") && (facts.Lyric == nil && facts.InternalDefaultLyric == nil && facts.LyricResolution == nil || entry.Kind == "audio") && (facts.Revocation == nil || entry.Kind != "directory") && (facts.HiddenProof == nil || entry.Kind != "directory")

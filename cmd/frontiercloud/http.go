@@ -51,7 +51,6 @@ type sealedMasterRuntime struct {
 	catalog                publicproxy.CatalogPreparer
 	recordingControlsReady bool
 	recovery               *ingressRecoveryRuntime
-	s3Close                func() error
 	mediaDeletionRun       func(context.Context)
 }
 
@@ -130,16 +129,6 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 	}
 	accountsHTTP := httpapi.RegisterKaraokeAccounts(handler, karaoke.New(database.Karaoke(), database.Nodes(), karaoke.NewRedisCache(redisClient)), public, adminHTTP, resolver)
 	if services.Sealed != nil {
-		// The S3 control gate is optional, but when installed it must outlive
-		// the handlers and close before the shared tree and maintenance lease.
-		closers = append(closers, func() error {
-			if services.Sealed.s3Close == nil {
-				return nil
-			}
-			closeS3 := services.Sealed.s3Close
-			services.Sealed.s3Close = nil
-			return closeS3()
-		})
 		if err := installSealedMasterRuntime(settings, services, handler, public, adminHTTP, accountsHTTP); err != nil {
 			return nil, nil, err
 		}

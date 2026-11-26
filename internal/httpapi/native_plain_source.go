@@ -17,7 +17,7 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
-// nativePlainSource is a distinct source plan; S3 keeps its existing contract.
+// nativePlainSource is a distinct source plan.
 // It handles only explicitly plaintext Master-owned media.
 func (p *Public) nativePlainSource(c *gin.Context) {
 	if !p.cryptoTransport(c) {

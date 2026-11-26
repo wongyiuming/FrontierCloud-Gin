@@ -24,7 +24,7 @@ func (s *Service) FollowerIngressPolicy(ctx context.Context, object store.MediaO
 		return false, empty, ErrUnavailable
 	}
 	row, err := s.pool.Resource(ctx, object.ID)
-	if err != nil || row.ID != object.ID || row.Path != object.Path || row.Kind != object.Kind || row.State != "active" || row.RelationshipID == nil || row.Transport == "S3" {
+	if err != nil || row.ID != object.ID || row.Path != object.Path || row.Kind != object.Kind || row.State != "active" || row.RelationshipID == nil {
 		return false, empty, ErrUnavailable
 	}
 	if row.MemberID == assertion.NodeID {
@@ -68,7 +68,7 @@ func (s *Service) FollowerRelaySource(ctx context.Context, expected store.MediaO
 	if err != nil {
 		return "", "", err
 	}
-	if relation == nil || row.RelationshipID == nil || *row.RelationshipID != relation.ID || row.MemberID != relation.PeerID || row.MemberID == assertion.NodeID || row.Transport == "S3" {
+	if relation == nil || row.RelationshipID == nil || *row.RelationshipID != relation.ID || row.MemberID != relation.PeerID || row.MemberID == assertion.NodeID {
 		return "", "", ErrUnavailable
 	}
 	if object.Encryption == nil {

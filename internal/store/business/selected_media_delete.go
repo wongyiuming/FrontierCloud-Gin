@@ -103,10 +103,6 @@ func (s *SelectedUploadRuntime) queueMediaDeletions(ctx context.Context, session
 				return m.QueueMasterLocalLyricDeletionAdmittedTx(c, q, target, admission, audit)
 			}
 			return m.QueueMasterLocalMediaDeletionTx(c, q, target)
-		case sealedtree.MediaDeletionS3:
-			if s3 := s.SelectedS3(); s3 != nil {
-				return s3.queueMediaDeletionTx(c, q, m, target)
-			}
 		}
 		return store.SelectedMediaDeleteItem{}, false, store.ErrNodeState
 	})
@@ -160,7 +156,7 @@ func (s *SelectedUploadRuntime) DeleteMedia(ctx context.Context, sessionHash str
 		case sealedtree.MediaDeletionMasterLocal:
 			err = s.AdvanceMasterLocalMediaDeletion(ctx, sessionHash, item, audit, executor)
 		default:
-			continue // S3 grants drain in the supervised worker before removal.
+			continue
 		}
 		if err == nil {
 			result.Items[i].State = store.SelectedMediaDeleteDeleted

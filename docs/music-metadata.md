@@ -17,7 +17,7 @@ known-offline owners and propagated cancellation/deadline errors return HTTP 503
 with a two-second Retry-After. The browser retries at most once within its
 original fifteen-second deadline.
 
-Encrypted and S3 MP3 pictures are read in the authorized browser through the
+Encrypted MP3 pictures are read in the authorized browser through the
 existing service-worker Range adapter. The Master and storage nodes never
 decrypt encrypted media. At most two picture jobs run concurrently. Pictures
 are deduplicated by SHA-256 in a page-local 32 MiB blob pool and revoked on page
@@ -27,7 +27,7 @@ server-side cache. Existing encrypted files require no re-upload or migration.
 Directory listings contain only an artwork endpoint URL per category; they do
 not embed track descriptors. The browser requests that endpoint only for a
 visible card, receiving at most eight visible MP3 candidates. Plain local and
-storage-node candidates use the native metadata endpoint; encrypted and S3
+storage-node candidates use the native metadata endpoint; encrypted
 candidates are read in the browser. Directory scans admit at most three visible
 card jobs and reselect from the currently visible page after each phase. Paging
 away cannot enqueue more old-page scans. Candidate queries have an eight-second

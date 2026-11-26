@@ -35,7 +35,6 @@ function sameResourceIdentity(original, refreshed) {
     }
     if (original.transport === 'Recording' && (original.source_transport !== refreshed.source_transport
         || original.source_origin !== refreshed.source_origin)) return false;
-    if (original.transport === 'S3' && original.source_headers?.['If-Match'] !== refreshed.source_headers?.['If-Match']) return false;
     return true;
 }
 
@@ -193,10 +192,9 @@ async function getGrant(token, filePath, expectedFileId = '', fallbackClientId =
             const error = new Error('录音读取授权无效'); error.status = 403; throw error;
         }
         if (grant.encryption) {
-            try { common.validate(grant.encryption); }
-            catch (error) { if (grant.transport === 'S3') error.status = 422; throw error; }
+            common.validate(grant.encryption);
         }
-        else if ((grant.transport !== 'S3' && grant.transport !== 'Native') || !Number.isSafeInteger(grant.size_bytes) || grant.size_bytes < (grant.transport === 'Native' ? 0 : 1) || grant.size_bytes > 10 * 1024 ** 3
+        else if (grant.transport !== 'Native' || !Number.isSafeInteger(grant.size_bytes) || grant.size_bytes < 0 || grant.size_bytes > 10 * 1024 ** 3
             || typeof grant.object_id !== 'string' || !grant.object_id || expectedFileId && grant.object_id !== expectedFileId) {
             const error = new Error('媒体对象描述无效'); error.status = 422; throw error;
         }
@@ -214,8 +212,7 @@ async function getGrant(token, filePath, expectedFileId = '', fallbackClientId =
             }
             let source;
             try { source = new URL(grant.source_url); } catch (_) {}
-            if (grant.transport === 'S3') validateS3Source(grant);
-            else if (grant.transport === 'Native') {
+            if (grant.transport === 'Native') {
                 let origin;
                 try { origin = new URL(grant.source_origin); } catch (_) {}
                 if (grant.source_transport !== 'Direct' || !origin || origin.protocol !== 'https:' || origin.origin !== grant.source_origin || origin.pathname !== '/'
@@ -256,7 +253,6 @@ async function getGrant(token, filePath, expectedFileId = '', fallbackClientId =
                 const error = new Error('录音读取授权无效'); error.status = 403; throw error;
             }
         }
-        else if (grant.transport === 'S3') validateS3Source(grant);
         else if (grant.source_transport !== undefined && grant.source_headers === undefined) {
             const error = new Error('资源读取授权无效'); error.status = 403; throw error;
         }
@@ -360,7 +356,7 @@ async function readChunk(grant, index, signal, revalidate) {
     }
     if (!ciphertext) {
         const localRecording = recording && grant.source_transport !== 'Direct';
-        const capabilitySource = !localRecording && (grant.transport === 'S3' || grant.source_headers);
+        const capabilitySource = !localRecording && grant.source_headers;
         const response = await fetch(grant.source_url, {
             headers: {...(grant.source_headers || {}), Range: `bytes=${expected.start}-${expected.end}`,
                 ...(localAdminDownload ? {'X-Fc-Download-Session': grant.download_session_id} : {})},
@@ -369,14 +365,6 @@ async function readChunk(grant, index, signal, revalidate) {
                 : capabilitySource ? {mode: 'cors', redirect: 'error', referrerPolicy: 'no-referrer'} : {}),
             cache: 'no-store', signal,
         });
-        if (grant.transport === 'S3' && !response.ok) {
-            await response.body?.cancel().catch(() => {});
-            const error = new Error('S3 读取请求失败'); error.status = response.status; throw error;
-        }
-        if (grant.transport === 'S3' && response.headers.get('ETag') !== grant.source_headers['If-Match']) {
-            await response.body?.cancel().catch(() => {});
-            const error = new Error('S3 对象身份校验失败'); error.status = 422; throw error;
-        }
         if (recording && response.ok && response.headers.get('ETag') !== `"${grant.source_revision}"`) {
             await response.body?.cancel().catch(() => {});
             const error = new Error('录音密文身份不一致'); error.status = 422; throw error;
@@ -412,101 +400,6 @@ async function readChunk(grant, index, signal, revalidate) {
         error.fatal = true;
         throw error;
     }
-}
-
-function validateS3Source(grant) {
-    let url;
-    try { url = new URL(grant.source_url); }
-    catch (error) { error.status = 403; throw error; }
-    const headers = grant.source_headers;
-    if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.href.length > 16384
-        || !headers || Array.isArray(headers) || Object.keys(headers).length !== 1
-        || typeof headers['If-Match'] !== 'string' || !/^"[^"\r\n]{1,1024}"$/.test(headers['If-Match'])
-        || grant.deadline > common.monotonicNow() + 300000) {
-        const error = new Error('S3 读取授权无效'); error.status = 403; throw error;
-    }
-}
-async function s3Range(grant, start, end, signal, head = false) {
-    validateS3Source(grant);
-    const target = head ? grant.source_head_url : grant.source_url;
-    const signed = head ? grant.source_head_headers : grant.source_headers;
-    if (head) {
-        let url;
-        try { url = new URL(target); }
-        catch (error) { error.status = 403; throw error; }
-        if (url.protocol !== 'https:' || url.username || url.password || url.hash
-            || url.href.length > 16384 || !signed || Array.isArray(signed)
-            || Object.entries(signed).some(([name, value]) => name !== 'If-Match'
-                && !(name === 'X-Amz-Checksum-Mode' && value === 'ENABLED'))
-            || signed['If-Match'] !== grant.source_headers['If-Match']) {
-            const error = new Error('S3 HEAD 授权无效'); error.status = 403; throw error;
-        }
-    }
-    const response = await fetch(target, {method: head ? 'HEAD' : 'GET',
-        headers: {...signed, ...(!head ? {Range: `bytes=${start}-${end}`} : {})},
-        credentials: 'omit', mode: 'cors', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store', signal});
-    if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
-        const error = new Error('S3 读取请求失败'); error.status = response.status; throw error;
-    }
-    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range') || '');
-    const exact = head ? response.status === 200 && Number(response.headers.get('Content-Length')) === grant.size_bytes
-        : response.status === 206 && range && Number(range[1]) === start && Number(range[2]) === end && Number(range[3]) === grant.size_bytes
-        || response.status === 200 && start === 0 && end + 1 === grant.size_bytes;
-    if (!exact || response.headers.get('ETag') !== grant.source_headers['If-Match']
-        || !head && Number(response.headers.get('Content-Length')) !== end - start + 1) {
-        await response.body?.cancel().catch(() => {});
-        const error = new Error('S3 未返回已授权的对象与范围'); error.status = response.status === 403 ? 403 : 422; throw error;
-    }
-    return response;
-}
-async function serveS3(request, grant, token, filePath, download, expectedFileId, fallbackClientId) {
-    const size = grant.size_bytes, selected = common.range(request.headers.get('Range'), size);
-    if (!selected) return new Response(null, {status: 416, headers: {'Content-Range': `bytes */${size}`, 'Cache-Control': 'no-store'}});
-    const headers = new Headers({'Content-Type': grant.content_type || 'application/octet-stream',
-        'Content-Length': String(selected.end - selected.start + 1), 'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ETag: grant.source_headers['If-Match']});
-    if (selected.partial) headers.set('Content-Range', `bytes ${selected.start}-${selected.end}/${size}`);
-    if (download) headers.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(grant.filename || filePath.split('/').pop())}`);
-    if (request.method === 'HEAD') {
-        await s3Range(grant, 0, 0, request.signal, true);
-        return new Response(null, {status: selected.partial ? 206 : 200, headers});
-    }
-    let offset = selected.start;
-    const controller = new AbortController();
-    request.signal.addEventListener('abort', () => controller.abort(), {once: true});
-    if (request.signal.aborted) controller.abort();
-    const identity = grant.object_id, etag = grant.source_headers['If-Match'];
-    const stream = new ReadableStream({
-        async pull(output) {
-            try {
-                if (offset > selected.end) { output.close(); return; }
-                if (grant.deadline <= common.monotonicNow() + 10000) {
-                    const fresh = await getGrant(token, filePath, expectedFileId, fallbackClientId);
-                    if (fresh.encryption || fresh.object_id !== identity || fresh.source_headers?.['If-Match'] !== etag || fresh.size_bytes !== size) {
-                        const error = new Error('S3 对象已变化，请重新选择'); error.status = 409; throw error;
-                    }
-                    Object.assign(grant, fresh);
-                }
-                const end = Math.min(selected.end, offset + common.CHUNK_SIZE - 1);
-                const response = await s3Range(grant, offset, end, controller.signal);
-                const bytes = await common.boundedBytes(response, end - offset + 1);
-                output.enqueue(bytes); offset = end + 1;
-                if (offset > selected.end) output.close();
-            } catch (error) {
-                const cancelled = request.signal.aborted || error.name === 'AbortError';
-                controller.abort();
-                // A rejected/short body is a transport interruption. Only
-                // proven access or object failures may stop the player's retry.
-                if (!cancelled && (error.fatal || [401, 403, 404, 409, 412, 416, 422].includes(error.status))) {
-                    const client = await self.clients.get(capabilities.get(token)?.clientId || '');
-                    client?.postMessage({type: 'fc-crypto-fault', token, file_path: filePath, error: 'S3 媒体授权或对象校验失败，请重新选择'});
-                }
-                output.error(error);
-            }
-        }, cancel() { controller.abort(); },
-    }, {highWaterMark: 0});
-    return new Response(stream, {status: selected.partial ? 206 : 200, headers});
 }
 
 async function nativeRange(grant, start, end, signal) {
@@ -594,7 +487,6 @@ async function serveNative(request, grant, token, filePath, download, expectedFi
 async function servePlaintext(request, token, filePath, download, expectedFileId = '', fallbackClientId = '') {
     const grant = await getGrant(token, filePath, expectedFileId, fallbackClientId);
     if (grant.transport === 'Native' && !grant.encryption) return serveNative(request, grant, token, filePath, download, expectedFileId, fallbackClientId);
-    if (!grant.encryption) return serveS3(request, grant, token, filePath, download, expectedFileId, fallbackClientId);
     const size = grant.encryption.plaintext_size;
     const selected = common.range(request.headers.get('Range'), size);
     if (!selected) return new Response(null, {status: 416,
@@ -711,7 +603,7 @@ async function* archive(plan, signal) {
         local.view.setBigUint64(extra + 12, BigInt(item.plaintext_size), true);
         yield local.bytes;
         offset += local.bytes.length;
-        const response = item.encryption || item.transport === 'S3'
+        const response = item.encryption
             ? await servePlaintext(new Request(new URL(item.url, self.location.origin), {signal}),
                 plan.token, item.file_path, false, item.encryption?.file_id || item.object_id)
             : await fetch(item.url, {credentials: 'same-origin', cache: 'no-store', signal});

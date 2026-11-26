@@ -8,7 +8,7 @@ import (
 // CheckDirectParentOwnerTx checks the existing and reserved native objects in
 // exactly one logical parent, using the coordinator's authoritative transaction
 // while its tree mutation fence is held. It does not authorize an upload or
-// enforce the separate category-versus-subdirectory layout rule. Unknown or S3
+// enforce the separate category-versus-subdirectory layout rule. Unknown
 // placement fails closed. Callers must perform capacity reservation and pending
 // creation on this same transaction, in the agreed Owner -> ingress -> tree
 // lock order. The caller is responsible for an appropriately bounded context.

@@ -156,7 +156,6 @@ func (p *Public) registerMediaCrypto(router *gin.Engine) error {
 	group := router.Group("/api/v1/media/crypto")
 	group.POST("/session", p.cryptoIngressAdmission(false), p.cryptoSession)
 	group.POST("/key", p.cryptoIngressAdmission(false), p.cryptoKey)
-	group.POST("/source", p.cryptoIngressAdmission(false), p.s3Source)
 	group.POST("/native/source", p.cryptoIngressAdmission(false), p.nativePlainSource)
 	group.POST("/revoke", p.cryptoIngressAdmission(true), p.cryptoRevoke)
 	group.GET("/bytes", p.cryptoLyricBytes)
@@ -520,21 +519,6 @@ func (p *Public) cryptoKeyFor(c *gin.Context, binding string, body cryptoKeyBody
 	envelope, err := p.crypto.Wrap(binding, body.SessionID, *object.Encryption)
 	if err != nil {
 		cryptoError(c, err)
-		return
-	}
-	read, err := p.media.ReadSource(c.Request.Context(), object.Path, body.ObjectID, admin)
-	if err != nil {
-		s3HTTPError(c, err)
-		return
-	}
-	if read.ObjectID != "" {
-		response, ok := s3SourceJSON(c, object.Path, read)
-		if !ok {
-			return
-		}
-		response["encryption"], response["key_envelope"] = object.Encryption, envelope
-		response["source_expires_in"], response["source_expires_at"] = response["expires_in"], response["expires_at"]
-		c.JSON(200, response)
 		return
 	}
 	query := url.Values{"file_path": {object.Path}}

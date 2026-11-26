@@ -56,7 +56,7 @@ func (r *Repository) verifyRecoveryAccounting(ctx context.Context, owner store.O
 		charges[owners[i].ID] = &owners[i]
 	}
 	media, err := tree.VisitRecoveryMedia(ctx, lease, func(item sealedtree.RecoveryMediaPlacement) error {
-		if err := charges[item.OwnerID].add(item.Bytes, item.S3VersionID != ""); err != nil || mediaVisit == nil {
+		if err := charges[item.OwnerID].add(item.Bytes); err != nil || mediaVisit == nil {
 			return err
 		}
 		return mediaVisit(item)
@@ -69,7 +69,7 @@ func (r *Repository) verifyRecoveryAccounting(ctx context.Context, owner store.O
 		if charge == nil || charge.expected != item.OwnerUsedBytes || charge.Allocation != item.OwnerAllocationBytes || item.OwnerReservedBytes != 0 {
 			return errRecoveryAccounting
 		}
-		if err := charge.add(item.Bytes, false); err != nil || recordingVisit == nil {
+		if err := charge.add(item.Bytes); err != nil || recordingVisit == nil {
 			return err
 		}
 		return recordingVisit(item)
@@ -98,8 +98,8 @@ type recoveryOwnerCharge struct {
 	expected int64
 }
 
-func (c *recoveryOwnerCharge) add(bytes int64, s3 bool) error {
-	if c == nil || bytes <= 0 || (c.Kind == "S3") != s3 || bytes > c.expected-c.Bytes || c.Objects == math.MaxInt64 {
+func (c *recoveryOwnerCharge) add(bytes int64) error {
+	if c == nil || bytes <= 0 || bytes > c.expected-c.Bytes || c.Objects == math.MaxInt64 {
 		return errRecoveryAccounting
 	}
 	c.Bytes += bytes
@@ -123,16 +123,13 @@ func (r *Repository) recoveryAccountingRoster(ctx context.Context, owner store.O
 	var other bool
 	if err = tx.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM global_media_objects) OR
-		EXISTS(SELECT 1 FROM s3_objects WHERE state<>'deleted') OR
-		EXISTS(SELECT 1 FROM node_relationships n LEFT JOIN cluster_storage_members m ON m.relationship_id=n.relationship_id AND m.member_id=n.peer_id WHERE n.direction='downstream' AND n.state='active' AND m.member_id IS NULL) OR
-		EXISTS(SELECT 1 FROM s3_members s LEFT JOIN cluster_storage_members m ON m.member_id=s.member_id WHERE m.member_id IS NULL)`).Scan(&other); err != nil || other {
+		EXISTS(SELECT 1 FROM node_relationships n LEFT JOIN cluster_storage_members m ON m.relationship_id=n.relationship_id AND m.member_id=n.peer_id WHERE n.direction='downstream' AND n.state='active' AND m.member_id IS NULL)`).Scan(&other); err != nil || other {
 		return nil, errRecoveryAccounting
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.member_id,m.member_kind,m.transport,m.storage_enabled,m.allocated_bytes,m.used_bytes,m.reserved_bytes,m.writable,
-		m.relationship_id,n.peer_id,n.direction,n.mode,n.state,s.member_id
+		m.relationship_id,n.peer_id,n.direction,n.mode,n.state
 		FROM cluster_storage_members m
 		LEFT JOIN node_relationships n ON n.relationship_id=m.relationship_id
-		LEFT JOIN s3_members s ON s.member_id=m.member_id
 		ORDER BY m.member_id LIMIT ?`, recoveryOwnerLimit+1)
 	if err != nil {
 		return nil, err
@@ -146,20 +143,20 @@ func (r *Repository) recoveryAccountingRoster(ctx context.Context, owner store.O
 		var transport string
 		var enabled, writable int
 		var reserved int64
-		var rel, peer, direction, mode, state, s3 sql.NullString
+		var rel, peer, direction, mode, state sql.NullString
 		count++
-		if count > recoveryOwnerLimit || rows.Scan(&item.ID, &item.Kind, &transport, &enabled, &item.Allocation, &item.expected, &reserved, &writable, &rel, &peer, &direction, &mode, &state, &s3) != nil ||
+		if count > recoveryOwnerLimit || rows.Scan(&item.ID, &item.Kind, &transport, &enabled, &item.Allocation, &item.expected, &reserved, &writable, &rel, &peer, &direction, &mode, &state) != nil ||
 			!nodeIDPattern.MatchString(item.ID) || item.expected < 0 || item.Allocation < item.expected || reserved != 0 || (enabled != 0 && enabled != 1) {
 			return nil, errRecoveryAccounting
 		}
 		switch item.Kind {
 		case "MasterLocal":
-			if local || item.ID != master.ID || transport != "Local" || enabled != 1 || rel.Valid || s3.Valid {
+			if local || item.ID != master.ID || transport != "Local" || enabled != 1 || rel.Valid {
 				return nil, errRecoveryAccounting
 			}
 			local = true
 		case "Follower":
-			if item.ID == master.ID || !nodeIDPattern.MatchString(rel.String) || peer.String != item.ID || direction.String != "downstream" || mode.String != transport || (transport != "Direct" && transport != "Relay") || s3.Valid {
+			if item.ID == master.ID || !nodeIDPattern.MatchString(rel.String) || peer.String != item.ID || direction.String != "downstream" || mode.String != transport || (transport != "Direct" && transport != "Relay") {
 				return nil, errRecoveryAccounting
 			}
 			if state.String == "revoked" && item.expected == 0 && writable == 0 {
@@ -169,10 +166,6 @@ func (r *Repository) recoveryAccountingRoster(ctx context.Context, owner store.O
 				return nil, errRecoveryAccounting
 			}
 			item.RelationshipID = rel.String
-		case "S3":
-			if item.ID == master.ID || transport != "S3" || rel.Valid || s3.String != item.ID {
-				return nil, errRecoveryAccounting
-			}
 		default:
 			return nil, errRecoveryAccounting
 		}

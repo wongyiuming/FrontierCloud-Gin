@@ -26,7 +26,7 @@ type opaqueCategoryCandidate struct {
 
 // PrepareOpaqueTreeCategories privately traverses authenticated tree pages and
 // records every visited scope. It is unregistered until all tree mutations,
-// recovery, S3 placements and the final admission fence share this contract.
+// recovery and the final admission fence share this contract.
 // It never exposes a partial result on an error or resource-budget breach.
 func (s *Service) PrepareOpaqueTreeCategories(ctx context.Context, tree *sealedtree.SQLStore, kind string, includeHidden bool, resolve CatalogOwnerResolver) ([]Category, *PreparedCatalogFence, error) {
 	return s.prepareOpaqueTreeCategoriesAt(ctx, tree, kind, mediaRoot(kind), includeHidden, resolve)
@@ -176,15 +176,10 @@ func (s *Service) prepareOpaqueTreeCategoriesAt(ctx context.Context, tree *seale
 				work = append(work, opaqueCategoryWork{parent: child.Entry.ObjectID, category: item.category})
 				return false, nil
 			}
-			if (child.Placement == nil) == (child.S3Placement == nil) || child.Placement != nil && child.Placement.State != "active" || child.Entry.Kind != "audio" && child.Entry.Kind != "video" {
+			if child.Placement == nil || child.Placement.State != "active" || child.Entry.Kind != "audio" && child.Entry.Kind != "video" {
 				return false, ErrUnavailable
 			}
-			ownerID := ""
-			if child.Placement != nil {
-				ownerID = child.Placement.OwnerID
-			} else {
-				ownerID = child.S3Placement.MemberID
-			}
+			ownerID := child.Placement.OwnerID
 			owner, ok := owners[ownerID]
 			if !ok {
 				var e error
@@ -194,7 +189,7 @@ func (s *Service) prepareOpaqueTreeCategoriesAt(ctx context.Context, tree *seale
 				}
 				owners[ownerID] = owner
 			}
-			if child.S3Placement != nil && (owner.Transport != "S3" || owner.CheckS3 == nil || owner.CheckS3(child.S3Placement) != nil) || child.Placement != nil && owner.Transport != "Local" && owner.Transport != "Direct" && owner.Transport != "Relay" {
+			if owner.Transport != "Local" && owner.Transport != "Direct" && owner.Transport != "Relay" {
 				return false, ErrUnavailable
 			}
 			candidates[item.category].found = true

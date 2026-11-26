@@ -12,7 +12,7 @@ agent service, compression or full-text index is permitted. Collection and
 archive work run in existing Go services.
 
 Activation is an explicit Admin action selecting one healthy, authenticated,
-native Direct storage member. S3, Relay, inactive relationships, unavailable
+native Direct storage member. Relay, inactive relationships, unavailable
 Direct endpoints and an unverified transport transition cannot be selected.
 The Master and ingress remain separate from the archive owner. Changing
 ingress does not change the log destination. A log member cannot be changed

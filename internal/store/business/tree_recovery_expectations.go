@@ -8,19 +8,15 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/vault"
 )
 
-const (
-	recoveryExpectationLimit   = 25000
-	recoveryS3ExpectationLimit = 1024
-)
+const recoveryExpectationLimit = 25000
 
 // RecoveryOwnerExpectation contains private Master placement metadata. The
-// native records have opaque locators. S3 records include exact provider keys
+// records include opaque locators
 // and must be used only by trusted recovery code, never logged or serialized.
 type RecoveryOwnerExpectation struct {
 	RecoveryOwnerAccounting
 	Media      []sealedtree.RecoveryMediaPlacement `json:"-"`
 	Recordings []sealedtree.RecoveryMediaPlacement `json:"-"`
-	S3         []sealedtree.S3Placement            `json:"-"`
 }
 
 // RecoveryExpectations is a provisional Master view under the caller's Owner
@@ -30,7 +26,7 @@ type RecoveryExpectations struct {
 	Owners     []RecoveryOwnerExpectation
 }
 
-// BuildRecoveryExpectations collects the native and versioned S3 placements
+// BuildRecoveryExpectations collects the native placements
 // while reconciling their accounting. No bytes or provider credentials are
 // read. A later verifier must establish physical evidence before using them.
 func (r *Repository) BuildRecoveryExpectations(ctx context.Context, owner store.OwnerControlLease, tree *sealedtree.SQLStore, lease *sealedtree.TreeLease, key []byte, nodeVault *vault.Vault) (RecoveryExpectations, error) {
@@ -39,34 +35,14 @@ func (r *Repository) BuildRecoveryExpectations(ctx context.Context, owner store.
 		owners:   make(map[string]*RecoveryOwnerExpectation),
 		locators: make(map[string]struct{}),
 	}
-	accounting, err := r.verifyRecoveryAccounting(ctx, owner, tree, lease, key, nodeVault, collector.addMedia, collector.addRecording)
+	accounting, err := r.verifyRecoveryAccounting(ctx, owner, tree, lease, key, nodeVault, collector.addNative, collector.addRecording)
 	if err != nil {
 		return empty, err
-	}
-	// Tree visitors must not reenter the tree lease. Only these bounded S3
-	// point reads are needed after the single accounting traversal.
-	s3Locations := make(map[recoveryS3ObjectIdentity]struct{}, len(collector.s3))
-	for _, expected := range collector.s3 {
-		view, err := tree.ReadS3ListingObjectWithLease(ctx, lease, expected.ObjectID, true)
-		if err != nil {
-			return empty, err
-		}
-		placement := view.Placement
-		identity, err := matchRecoveryS3Placement(expected, view)
-		if err != nil {
-			return empty, err
-		}
-		if _, exists := s3Locations[identity]; exists {
-			return empty, errRecoveryAccounting
-		}
-		s3Locations[identity] = struct{}{}
-		group := collector.owner(expected.OwnerID)
-		group.S3 = append(group.S3, placement)
 	}
 	result := RecoveryExpectations{Accounting: accounting, Owners: make([]RecoveryOwnerExpectation, 0, len(accounting.Owners))}
 	for _, charge := range accounting.Owners {
 		group := collector.owner(charge.ID)
-		if int64(len(group.Media)+len(group.Recordings)+len(group.S3)) != charge.Objects {
+		if int64(len(group.Media)+len(group.Recordings)) != charge.Objects {
 			return empty, errRecoveryAccounting
 		}
 		group.RecoveryOwnerAccounting = charge
@@ -84,7 +60,6 @@ func (r *Repository) BuildRecoveryExpectations(ctx context.Context, owner store.
 type recoveryExpectationCollector struct {
 	owners   map[string]*RecoveryOwnerExpectation
 	locators map[string]struct{}
-	s3       []sealedtree.RecoveryMediaPlacement
 	count    int
 }
 
@@ -95,18 +70,6 @@ func (c *recoveryExpectationCollector) owner(id string) *RecoveryOwnerExpectatio
 		c.owners[id] = group
 	}
 	return group
-}
-
-func (c *recoveryExpectationCollector) addMedia(item sealedtree.RecoveryMediaPlacement) error {
-	if item.S3VersionID == "" {
-		return c.addNative(item)
-	}
-	if c.count >= recoveryExpectationLimit || len(c.s3) >= recoveryS3ExpectationLimit {
-		return store.ErrSealedTreeInventoryLimit
-	}
-	c.count++
-	c.s3 = append(c.s3, item)
-	return nil
 }
 
 func (c *recoveryExpectationCollector) addRecording(item RecoveryRecordingPlacement) error {
@@ -138,30 +101,4 @@ func (c *recoveryExpectationCollector) addNative(item sealedtree.RecoveryMediaPl
 		group.Media = append(group.Media, item)
 	}
 	return nil
-}
-
-type recoveryS3ObjectIdentity struct {
-	origin, bucket, key, version string
-}
-
-func matchRecoveryS3Placement(expected sealedtree.RecoveryMediaPlacement, view sealedtree.S3ListingObject) (recoveryS3ObjectIdentity, error) {
-	var empty recoveryS3ObjectIdentity
-	placement, proof := view.Placement, view.Placement.Proof
-	current := sealedtree.RecoveryMediaPlacement{
-		ObjectID: view.Entry.ObjectID, Kind: view.Entry.Kind, OwnerID: placement.MemberID, BlobID: proof.ObjectID, Bytes: proof.Bytes,
-		S3CompositeSHA256: proof.CompositeSHA256, S3ETag: proof.ETag, S3VersionID: proof.VersionID, S3ObjectRevision: placement.ObjectRevision,
-	}
-	if current != expected || placement.ObjectID != expected.ObjectID || proof.MediaID != expected.ObjectID || proof.MemberID != expected.OwnerID ||
-		proof.VersionID == "" || proof.VersionID == "null" || proof.MetadataFormat != store.S3OpaqueMetadata || placement.Encryption == nil {
-		return empty, errRecoveryAccounting
-	}
-	namespace, err := placement.Location.Namespace()
-	if err != nil {
-		return empty, errRecoveryAccounting
-	}
-	key, err := placement.Location.ProviderKey(proof.Key)
-	if err != nil {
-		return empty, errRecoveryAccounting
-	}
-	return recoveryS3ObjectIdentity{namespace.Origin, namespace.Bucket, key, proof.VersionID}, nil
 }

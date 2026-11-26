@@ -276,7 +276,7 @@ owner-control shared fence after ingress while a writer holds owner-control and
 waits for ingress is an ABBA deadlock; taking owner control after tree also
 conflicts with a control-held tree ACK. A candidate Master-local order is
 owner-control, then tree, then ingress, with reverse-order release. It must
-first be enforced and fault-tested for every admission, tree writer, S3/member
+first be enforced and fault-tested for every admission, tree writer, member
 and source/vault update, promotion and offline recovery. Remote owner protocols
 must not be treated as the same local lock. Until then, a catalog consistency
 proof or an isolated successful test is not permission to install the gate.
@@ -304,7 +304,5 @@ the tree's authenticated completion check or fresh owner authorization.
 
 Generic `SetFacts` and `Move` are still isolated primitives: they can change
 visibility or paths without completing every owner's authorization revocation.
-No new authorization may be issued after an effective hide/move; already signed
-S3 provider URLs retain the existing expiry semantics and cannot be recalled by
-the tree alone. Migration, application writers, old processes, recovery, audit,
-and the S3 member/credential leases must be made consistent before activation.
+No new authorization may be issued after an effective hide/move. Update application writers, offline recovery and
+resource grants together before activation.

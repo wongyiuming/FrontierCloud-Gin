@@ -21,7 +21,6 @@ func (s *Service) VisitRecoveryExpectedOwnerBinding(ctx context.Context, owner s
 	if s == nil || s.repo == nil || s.identity == nil || ctx == nil || owner == nil || visit == nil || !ValidIdentifier(masterID) || !ValidIdentifier(relationshipID) ||
 		(expected.Kind != "audio" && expected.Kind != "video" && expected.Kind != "lyric" && expected.Kind != "recording") ||
 		(expected.Kind == "recording" && !ValidIdentifier(expected.ObjectID)) || (expected.Kind != "recording" && !resourceIdentifier.MatchString(expected.ObjectID)) ||
-		expected.S3CompositeSHA256 != "" || expected.S3ETag != "" || expected.S3VersionID != "" || expected.S3ObjectRevision != 0 ||
 		expected.AliasRevoked != (expected.AliasRevocationOperationID != "") || (expected.AliasRevoked && !ValidIdentifier(expected.AliasRevocationOperationID)) {
 		return ErrCapability
 	}

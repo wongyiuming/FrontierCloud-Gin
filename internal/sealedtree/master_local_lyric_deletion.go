@@ -187,7 +187,7 @@ func (s *SQLStore) scanMasterLocalLyricReferencesBatch(ctx context.Context, tx t
 		if proof == nil {
 			continue
 		}
-		if pending || facts.Revocation != nil || facts.S3Deletion != nil {
+		if pending || facts.Revocation != nil {
 			return ErrConflict
 		}
 		if *changes == MaxNativeLyricPatchTracks {

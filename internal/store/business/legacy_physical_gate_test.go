@@ -97,24 +97,6 @@ func TestLegacyWritersRejectDurableTreeWithoutService(t *testing.T) {
 				return candidate.CompleteOwnedRename(ctx, user, "music/group/item.mp3", "music/group/new.mp3", operation, store.NodeAudit{})
 			},
 			"offline rename history": func() error { _, e := candidate.DrainCompletedRenames(ctx, user, store.NodeAudit{}); return e },
-			"s3 start create":        func() error { _, e := candidate.S3StartCreate(ctx, operation, 1); return e },
-			"s3 finish create":       func() error { _, e := candidate.S3FinishCreate(ctx, operation, 1, "", "", ""); return e },
-			"s3 issue part":          func() error { _, e := candidate.S3IssuePart(ctx, operation, 1, strings.Repeat("a", 64), 1); return e },
-			"s3 start complete":      func() error { _, e := candidate.S3StartComplete(ctx, operation, 1); return e },
-			"s3 finalize": func() error {
-				_, e := candidate.S3FinalizeUpload(ctx, operation, 1, store.S3ObjectProof{}, store.AdminAudit{})
-				return e
-			},
-			"s3 request abort": func() error { _, e := candidate.S3RequestAbort(ctx, operation, store.AdminAudit{}); return e },
-			"s3 finish abort": func() error {
-				_, e := candidate.S3FinishAbort(ctx, operation, 1, store.S3AbsenceProof{}, store.AdminAudit{})
-				return e
-			},
-			"s3 read grant":   func() error { _, e := candidate.S3IssueReadGrant(ctx, object, 1); return e },
-			"s3 start delete": func() error { _, e := candidate.S3StartDelete(ctx, object, store.AdminAudit{}); return e },
-			"s3 finish delete": func() error {
-				return candidate.S3FinishDelete(ctx, object, 1, store.S3AbsenceProof{}, store.AdminAudit{})
-			},
 			"bind lyric": func() error {
 				return candidate.BindLyric(ctx, store.MediaObject{ID: object, Path: "music/group/item.mp3", Kind: "audio"}, store.MediaObject{Path: "lyrics/example.lrc", Kind: "lyric"})
 			},
