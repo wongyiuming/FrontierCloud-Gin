@@ -1309,7 +1309,12 @@ window.addEventListener('resize', () => {
 
 function selectMedia(index) {
     const media = currentMediaList?.[index];
-    if (media?.encryption || media?.encrypted || media?.native_source) window.FrontierMediaCrypto?.resetFault(media.media_path || media.path);
+    if (media?.encryption || media?.encrypted || media?.native_source) {
+        const mediaCrypto = window.FrontierMediaCrypto;
+        if (index !== currentIndex || !art || art.video?.error || mediaCrypto?.failureFor?.(media.url)) {
+            mediaCrypto?.resetFault(media.media_path || media.path);
+        }
+    }
     const targetElement = document.querySelector(`.media-item[data-index="${index}"]`);
     const items = document.querySelectorAll('.media-item');
     items.forEach(item => item.classList.remove('active'));

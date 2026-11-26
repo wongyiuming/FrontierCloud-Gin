@@ -415,14 +415,19 @@
                 size_bytes: media.size_bytes, native_source: media.native_source, source_identity_version: media.source_identity_version, kind: 'media', encryption: media.encryption, encrypted: media.encrypted};
             const previous = sources.get(path);
             if (previous?.source_identity_version === 1 && descriptor.source_identity_version !== 1) throw new Error('媒体身份版本已变化，请刷新页面');
-            const version = (sourceVersions.get(path) || 0) + 1;
-            sourceVersions.set(path, version);
-            if (previous && !sameSourceDescriptor(previous, descriptor)) {
-                envelopes.delete(path);
-                await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: path});
+            const currentVersion = sourceVersions.get(path) || 0;
+            const unchanged = previous?.catalogVersion === currentVersion && sameSourceDescriptor(previous, descriptor);
+            if (!unchanged) {
+                const version = currentVersion + 1;
+                sourceVersions.set(path, version);
+                if (previous) {
+                    envelopes.delete(path);
+                    await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: path});
+                }
+                if (sourceVersions.get(path) !== version) throw new Error('媒体目录已更新，请重新选择');
+                descriptor.catalogVersion = version;
+                sources.set(path, descriptor);
             }
-            if (sourceVersions.get(path) !== version) throw new Error('媒体目录已更新，请重新选择');
-            sources.set(path, descriptor);
             media.url = virtualUrl(path, false, media.encryption?.file_id || media.object_id);
         }
         return entries;

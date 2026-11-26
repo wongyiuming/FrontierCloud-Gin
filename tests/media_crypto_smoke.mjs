@@ -1153,30 +1153,34 @@ await page.FrontierMediaCrypto.prepareCatalog([{...raceNewer}]);
 assert.equal(controllerMessages.filter(type => type === 'fc-crypto-invalidate').length, invalidationsBeforeRaceCheck,
     'the newest descriptor remains installed after out-of-order acknowledgements');
 
-// A key response already in flight cannot repopulate the page envelope cache
-// after the matching catalogue descriptor has changed.
-await page.FrontierMediaCrypto.prepareCatalog([{...descriptorEntry}]);
-const originalPageFetch = page.fetch;
-let releaseKey, announceKey;
-const keyStarted = new Promise(resolve => { announceKey = resolve; });
-const keyReleased = new Promise(resolve => { releaseKey = resolve; });
-try {
-    page.fetch = async (input, init) => {
-        const result = await originalPageFetch(input, init);
-        if (String(input).endsWith('/key') && JSON.parse(init.body).file_path === changedDescriptorPath) {
-            announceKey();
-            await keyReleased;
-        }
-        return result;
-    };
-    const inFlight = workerFetch(descriptorEntry.url);
-    await keyStarted;
-    await page.FrontierMediaCrypto.prepareCatalog([{...changedDescriptorEntry}]);
-    releaseKey();
-    assert.equal((await inFlight).status, 409, 'stale page authorization is rejected after catalogue change');
-} finally {
-    releaseKey?.();
-    page.fetch = originalPageFetch;
+// An identical catalogue refresh must preserve a pending key request, while a
+// changed descriptor must prevent an old response from restoring authorization.
+for (const [replacement, status] of [[descriptorEntry, 200], [changedDescriptorEntry, 409]]) {
+    await page.FrontierMediaCrypto.prepareCatalog([{...descriptorEntry}]);
+    page.FrontierMediaCrypto.resetFault(changedDescriptorPath);
+    const originalPageFetch = page.fetch;
+    let releaseKey, announceKey;
+    const keyStarted = new Promise(resolve => { announceKey = resolve; });
+    const keyReleased = new Promise(resolve => { releaseKey = resolve; });
+    try {
+        page.fetch = async (input, init) => {
+            const response = await originalPageFetch(input, init);
+            if (String(input).endsWith('/key') && JSON.parse(init.body).file_path === changedDescriptorPath) {
+                announceKey();
+                await keyReleased;
+            }
+            return response;
+        };
+        const inFlight = workerFetch(descriptorEntry.url);
+        await keyStarted;
+        await page.FrontierMediaCrypto.prepareCatalog([{...replacement}]);
+        releaseKey();
+        assert.equal((await inFlight).status, status,
+            'only a changed catalogue descriptor invalidates an in-flight authorization');
+    } finally {
+        releaseKey?.();
+        page.fetch = originalPageFetch;
+    }
 }
 await page.FrontierMediaCrypto.prepareCatalog([{...descriptorEntry}]);
 const keysAfterRace = calls.filter(call => call.url.endsWith('/key')).length;

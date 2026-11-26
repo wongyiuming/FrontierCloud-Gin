@@ -186,8 +186,12 @@ for (const failure of ['network', 'status', 'truncated']) {
     assert.equal(p.run('currentMediaList[0].url'), '/controlled/a');
     p.run('checkAndPreloadNext(5)');
     assert.equal(p.requests.length, 0, 'plain native must not use legacy speculative preload');
-    p.run('initPlayer = () => {}; selectMedia(1)');
-    assert.deepEqual(faults, ['music/b.mp3'], 'manual selection clears native source faults');
+    p.run('initPlayer = (_, index) => { currentIndex = index; }; selectMedia(1)');
+    assert.deepEqual(faults, ['music/b.mp3'], 'selecting another song clears its previous native source fault');
+    p.run('selectMedia(1)');
+    assert.deepEqual(faults, ['music/b.mp3'], 'reselecting a healthy active song keeps its pending authorization');
+    p.run('art.video = {error:{code: 2}}; selectMedia(1)');
+    assert.deepEqual(faults, ['music/b.mp3', 'music/b.mp3'], 'retry clears the active song authorization after a real playback error');
 }
 
 for (const mode of ['native', 'encrypted']) {
