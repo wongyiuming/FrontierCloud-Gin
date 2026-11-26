@@ -188,7 +188,7 @@
             </div>
         </section>
         <section id="nodesPanel" class="admin-module nodes-panel" data-admin-module="nodes">
-            <button class="module-heading" type="button" aria-expanded="false"><span><strong>节点管理</strong><small>在线状态、CPU / 内存与容量</small></span><b>＋</b></button>
+            <button class="module-heading" type="button" aria-expanded="false"><span><strong>节点管理</strong><small>在线状态、容量与节点设置</small></span><b>＋</b></button>
             <div class="module-content nodes-content">
                 <header class="node-command">
                     <div class="node-command-copy">
@@ -207,7 +207,7 @@
                 <div id="storagePoolSummary" class="nodes-pool-summary">等待存储池数据</div>
                 <section class="node-inventory" aria-labelledby="nodeInventoryTitle">
                     <div class="node-inventory-heading">
-                        <div><h3 id="nodeInventoryTitle">节点清单</h3><p>展开查看连接和容量；配置操作在节点设置中</p></div>
+                        <div><h3 id="nodeInventoryTitle">节点清单</h3><p>展开节点可查看连接、容量与配置</p></div>
                         <span id="nodeInventoryCount" aria-live="polite"></span>
                     </div>
                     <div class="node-inventory-filters">
@@ -233,25 +233,6 @@
         <section id="nodeRoutingPanel" class="admin-module nodes-panel" data-admin-module="nodeRouting">
             <button class="module-heading" type="button" aria-expanded="false"><span><strong>公共入口与传输</strong><small>当前入口、入口切换与直连 / 中继策略</small></span><b>＋</b></button>
             <div class="module-content nodes-content"><div id="nodeRoutingContent"></div><div id="nodeRoutingStatus" role="status"></div></div>
-        </section>
-
-        <section id="nodeBackupsPanel" class="admin-module nodes-panel" data-admin-module="nodeBackups">
-            <button class="module-heading" type="button" aria-expanded="false"><span><strong>备份恢复点</strong><small>备份健康、恢复点和失败状态</small></span><b>＋</b></button>
-            <div class="module-content nodes-content"><div id="nodeBackupsContent"></div><div id="nodeBackupsStatus" role="status"></div></div>
-        </section>
-
-        <section id="nodeSettingsPanel" class="admin-module nodes-panel" data-admin-module="nodeSettings">
-            <button class="module-heading" type="button" aria-expanded="false"><span><strong>节点设置</strong><small>资源配额、证书、节点接入与退役</small></span><b>＋</b></button>
-            <div class="module-content nodes-content"><div id="nodeSettingsContent"></div><div id="nodeSettingsStatus" role="status"></div></div>
-        </section>
-
-        <section id="migrationsPanel" class="admin-module nodes-panel" data-admin-module="migrations">
-            <button class="module-heading" type="button" aria-expanded="false"><span><strong>节点资源迁移</strong><small>迁移计划、任务与进度</small></span><b>＋</b></button>
-            <div class="module-content nodes-content">
-                <div class="nodes-toolbar"><button id="migrationsRefresh" type="button">刷新</button></div>
-                <div id="migrationContent"></div>
-                <div id="migrationOperationStatus" role="status"></div>
-            </div>
         </section>
 
         <section id="logsPanel" class="admin-module nodes-panel" data-admin-module="logs">
@@ -347,6 +328,5 @@
 
     <script src="{{ADMIN_JS_URL}}"></script>
     <script src="{{NODES_JS_URL}}"></script>
-    <script src="{{MIGRATIONS_JS_URL}}"></script>
 </body>
 </html>

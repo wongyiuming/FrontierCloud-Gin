@@ -16,25 +16,16 @@ def require(condition: bool, message: str) -> None:
     if not condition:
         raise SystemExit(message)
 
-release = read("internal/release/verification.go")
 workflow = read(".github/workflows/docker.yml")
 compose = read("docker-compose.yaml")
 web = read("Dockerfile")
-require('Policy{"main", "dev"}' in release and 'return p == DefaultPolicy()' in release and 'Policy{"gin_main", "gin_dev"}' not in release,
-        "Release policy must accept only same-repository dev to main")
-for token in ('p.MergeSHA == sha', 'p.Base.Ref == v.policy.Branch',
-              'p.Head.Ref == v.policy.Source', 'p.Head.Repo.FullName == "wongyiuming/FrontierCloud-Gin"',
-              'reviewed.Commit.Tree.SHA != tree', 'head_sha="+source',
-              'r.Branch != v.policy.Source', 'r.Event != "push"', 'r.SHA != source'):
-    require(token in release, f"Exact reviewed source provenance missing: {token}")
-for path in ("internal/updater", "cmd/frontiercloud-updater", "updater", "ci/Dockerfile.updater",
+for path in ("cmd/fc", "internal/operator", "internal/release", "scripts/foc",
+             "internal/updater", "cmd/frontiercloud-updater", "updater", "ci/Dockerfile.updater",
              "scripts/test-go-updater.sh", "cmd/frontiercloud/staging.go"):
     require(not (ROOT / path).exists(), f"Retired update controller source exists: {path}")
 for path in ("scripts/registry_images.py", "scripts/trusted_native_publish.py"):
     require("'web', 'nginx'" in read(path) and "'web', 'updater', 'nginx'" not in read(path),
             f"Publication must require only Web and Nginx: {path}")
-for path in ("internal/operator/deployment.go", "internal/operator/upgrade.go"):
-    require('[]string{"web", "nginx"}' in read(path), f"Operator component proof drift: {path}")
 for token in ('promote-main:', 'reviewed.data.commit.tree.sha !== commit.data.commit.tree.sha',
               'head_sha: source', 'head_sha: context.sha', "pr?.base?.ref === 'main'",
               "pr?.head?.ref === 'dev'", 'listPullRequestsAssociatedWithCommit'):
@@ -94,7 +85,7 @@ for path in (ROOT / "tests").glob("*.py"):
             f"Test dynamically loads Python application code: {path.name}")
 fleet = read("internal/nativeacceptance/native_matrix_real_test.go")
 require('const fleetNodeCount = 5' in fleet and 'go-sqlite' in fleet and 'go-mysql' not in fleet,
-        "Acceptance requires five native nodes and both database combinations")
+        "Acceptance requires five native SQLite nodes")
 require('python-' not in fleet.lower() and 'referenceWeb' not in fleet,
         "Native fleet must not select a Python runtime")
 from scripts.check_ci_budget import check_workflows

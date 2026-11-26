@@ -326,11 +326,6 @@ func (r *Repository) sealedTreeInventory(ctx context.Context, rowLimit int64) (s
 		query  string
 		target *int64
 	}{
-		{`SELECT COUNT(*) FROM migration_plan_paths`, &report.MigrationPathIndexRows},
-		{`SELECT COUNT(*) FROM migration_scopes`, &report.MigrationScopePathRows},
-		{`SELECT COUNT(*) FROM migration_units`, &report.MigrationUnitPathRows},
-		{`SELECT COUNT(*) FROM migration_objects`, &report.MigrationObjectPathRows},
-		{`SELECT COUNT(*) FROM migration_storage_journal`, &report.MigrationJournalPathRows},
 		{`SELECT COUNT(*) FROM media_encryption WHERE descriptor_json IS NULL`, &report.EncryptionTombstoneRows},
 		{`SELECT COUNT(*) FROM global_media_objects g LEFT JOIN cluster_storage_members s ON s.member_id=g.storage_member_id WHERE s.member_id IS NULL`, &report.GlobalMissingOwnerRows},
 		{`SELECT COUNT(*) FROM media_lyric_links l LEFT JOIN media_objects y ON y.media_id=l.lyric_id AND y.object_kind='lyric' WHERE y.media_id IS NULL`, &report.LyricMissingTargetRows},
@@ -352,11 +347,6 @@ func (r *Repository) sealedTreeInventory(ctx context.Context, rowLimit int64) (s
 		`SELECT COUNT(*) FROM karaoke_recordings WHERE state<>'ready'`,
 		`SELECT COUNT(*) FROM karaoke_users WHERE status='deleting'`,
 		`SELECT COUNT(*) FROM cluster_storage_members WHERE reserved_bytes<>0`,
-		`SELECT COUNT(*) FROM migration_tasks WHERE state NOT IN ('completed','cancelled')`,
-		`SELECT COUNT(*) FROM migration_capacity WHERE reserved_bytes<>0`,
-		`SELECT COUNT(*) FROM migration_scopes`,
-		`SELECT COUNT(*) FROM migration_storage_journal WHERE state NOT IN ('published','deleted','aborted')`,
-		`SELECT COUNT(*) FROM migration_peer_bindings b LEFT JOIN migration_storage_journal j ON b.task_id=j.task_id AND b.logical_id=j.logical_id WHERE j.task_id IS NULL`,
 	} {
 		n, countErr := inventoryCount(ctx, tx, query, &remaining)
 		if countErr != nil {

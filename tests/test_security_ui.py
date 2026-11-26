@@ -40,7 +40,7 @@ class SecurityUIContractTests(unittest.TestCase):
 
         self.assertEqual(html.count('class="module-heading"'), html.count('class="admin-module'))
         self.assertEqual(html.count('aria-expanded="true"'), 1)
-        for module in ('security', 'nodeRouting', 'nodeBackups', 'nodeSettings', 'migrations', 'logs'):
+        for module in ('security', 'nodeRouting', 'logs'):
             self.assertEqual(html.count(f'data-admin-module="{module}"'), 1)
         self.assertIn("function expandAdminModule(target)", script)
         self.assertIn("module === target && shouldExpand", script)

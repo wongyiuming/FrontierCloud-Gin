@@ -168,7 +168,7 @@ func TestS3SQLMasterOnlyProbeAndNativeCapabilities(t *testing.T) {
 	if _, err = f.pool.MemberConfiguration(f.ctx, v.ID); !errors.Is(err, store.ErrNodeState) {
 		t.Fatal("native backup/compute config accepted S3", err)
 	}
-	for _, table := range []string{"cluster_compute_members", "cluster_backup_members", "node_relationships"} {
+	for _, table := range []string{"cluster_compute_members", "node_relationships"} {
 		var count int
 		query := "SELECT COUNT(*) FROM " + table + " WHERE member_id=?"
 		if table == "node_relationships" {
@@ -303,7 +303,7 @@ func TestS3SQLConcurrentQuotaCannotOversell(t *testing.T) {
 
 func TestS3SQLQuotaAffinityCryptoAndAdmission(t *testing.T) {
 	f := newS3SQL(t, true)
-	first := f.add(t, "first", true)
+	f.add(t, "first", true)
 	f.add(t, "second", true)
 	meta, err := mediacrypto.NewMetadata(2*store.S3PartBytes + 3)
 	if err != nil {
@@ -355,9 +355,6 @@ func TestS3SQLQuotaAffinityCryptoAndAdmission(t *testing.T) {
 	}
 	if expired, err := f.pool.ExpiredUploads(f.ctx, 100); err != nil || len(expired) != 0 {
 		t.Fatal("S3 leaked into native expiry sweep", expired, err)
-	}
-	if _, err = f.pool.(store.MigrationRepository).MigrationCatalog(f.ctx, first.ID, member.ID); !errors.Is(err, store.ErrMigrationState) {
-		t.Fatal("S3 entered native migration", err)
 	}
 }
 

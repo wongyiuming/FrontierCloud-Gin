@@ -75,7 +75,7 @@ func PrepareEmptyMasterSQLite(ctx context.Context, c config.Config, gate *mainte
 			return nil, "", err
 		}
 		defer data.Close()
-		if err = checkEmptyMediaDestination(data, true); err != nil {
+		if err = checkEmptyMediaDestination(data, true, false); err != nil {
 			return nil, "", err
 		}
 		if err := prepareMediaPremaster(ctx, q, c.DataRoot, true); err != nil {
@@ -157,10 +157,16 @@ func prepareMediaPremaster(ctx context.Context, q *sql.Conn, dataRoot string, fr
 // CheckEmptyStorageDestination permits only the standard bootstrap files and
 // its cooperative media lock. It must be called while maintenance is held.
 func CheckEmptyStorageDestination(data *os.Root) error {
-	return checkEmptyMediaDestination(data, true)
+	return checkEmptyMediaDestination(data, true, false)
 }
 
-func checkEmptyMediaDestination(data *os.Root, allowPreparedOwner bool) error {
+// CheckFreshStorageDestination also accepts the empty alias directory left
+// before the initial Owner binding was created. Use only under bootstrap.
+func CheckFreshStorageDestination(data *os.Root) error {
+	return checkEmptyMediaDestination(data, true, true)
+}
+
+func checkEmptyMediaDestination(data *os.Root, allowPreparedOwner, allowEmptyAlias bool) error {
 	// Known bootstrap directories and the exact internal fallback lyric can
 	// already exist on a fresh Master. Refuse all other physical entries.
 	for _, directory := range []string{"media", "media/music", "media/vido", "media/lyrics", "recordings"} {
@@ -195,7 +201,7 @@ func checkEmptyMediaDestination(data *os.Root, allowPreparedOwner bool) error {
 				opened, openErr := aliasDir.Stat()
 				items, readErr := aliasDir.ReadDir(3)
 				aliasDir.Close()
-				if statErr != nil || openErr != nil || !os.SameFile(original, opened) || opened.Mode().Perm()&0077 != 0 || (readErr != nil && readErr != io.EOF) || len(items) != 2 {
+				if statErr != nil || openErr != nil || !os.SameFile(original, opened) || opened.Mode().Perm()&0077 != 0 || (readErr != nil && readErr != io.EOF) || (len(items) != 2 && !(allowEmptyAlias && len(items) == 0)) {
 					return ErrConflict
 				}
 				for _, item := range items {

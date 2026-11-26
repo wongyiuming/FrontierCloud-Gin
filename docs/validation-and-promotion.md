@@ -30,7 +30,6 @@ Required scopes are:
 | scripts/test-go-business.sh | Actual SQLite/Redis business, auth/API, observation, native drain, Nginx and Go race checks |
 | scripts/test-go-deployment.sh | Actual Compose selection, commands, permissions and immutable image identity |
 | scripts/test-native-default.sh | Fresh default bootstrap/restart, native processes, persistent identities and upstream address changes |
-| tests/operator_recovery_acceptance.py | Actual SQLite operator backup/restore/upgrade |
 | scripts/test-native-matrix.sh | Five Go nodes using SQLite: one Master, two Direct, two Relay |
 | tests/browser_ui_regression.py and tests/*browser.mjs | Real Chromium UI, cache, continuous playback and disconnect recovery |
 | tests/player_touch_seek_browser.py | Native touch seeking over short/wrapped lyrics and the player background, vertical lyric scrolling, mouse and control ownership at phone/tablet/desktop sizes |
@@ -102,7 +101,6 @@ Navigation for reviewing remaining historical assertions (not equivalence proof)
 | IP/security and transactions | internal/security/service_test.go; internal/store/business/security_test.go; internal/httpapi/security_test.go |
 | Nodes, Direct/Relay transport and relationship control | internal/httpapi/node_cluster_test.go, nodes_admin_test.go; internal/node/*_test.go |
 | Backup recovery and schema/data integrity | internal/backup/*_test.go; internal/store/business/*_test.go |
-| Master release provenance and rollback | internal/release/verification_test.go, history_test.go; internal/operator/upgrade_test.go |
 
 The catalog rollback fault test runs against an isolated SQLite store.
 
@@ -121,8 +119,7 @@ The catalog rollback fault test runs against an isolated SQLite store.
    or the missing gate explicitly. When authorized, open only dev -> main,
    require exact-source review and tree equality, and obtain merge authorization.
 5. Production requires separate authorization. On each registered host use
-   `foc upgrade`; it manages version selection, tool refresh, plan and recovery
-   paths. The operator verifies public digests, identity, state backup and schema
+   Docker Compose. Verify the published digest, existing data and schema
    preparation before verified opening. Staged commands remain available.
    Production never builds an absent image or performs implicit DDL rollback.
 6. Verify HTTPS, relationships and representative managed reads, retain recovery

@@ -591,11 +591,6 @@
       },
       "ResourceSettings": {
         "properties": {
-          "backup_enabled": {
-            "default": false,
-            "title": "Backup Enabled",
-            "type": "boolean"
-          },
           "storage_capacity_gib": {
             "maximum": 10240,
             "minimum": 0,

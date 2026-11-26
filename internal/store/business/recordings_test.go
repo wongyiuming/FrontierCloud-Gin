@@ -31,7 +31,7 @@ func TestRecordingQuotaConcurrentFinalizeDeletionAndCrashStates(t *testing.T) {
 		raw.Exec("DELETE FROM karaoke_users WHERE user_id=?", user.ID)
 		raw.Exec("DELETE FROM karaoke_audit_log WHERE client_ip=?", audit.IP)
 		raw.Exec("DELETE FROM karaoke_registration_daily WHERE client_ip=?", audit.IP)
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			raw.Exec("DELETE FROM "+table+" WHERE member_id=?", n.ID)
 		}
 		raw.Exec("UPDATE node_identity SET `role`=?,endpoint=? WHERE singleton=1", n.Role, n.Endpoint)

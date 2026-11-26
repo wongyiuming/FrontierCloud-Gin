@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store/business"
 )
@@ -83,6 +84,10 @@ func (a *Admin) selectedPrepareUpload(c *gin.Context) {
 	defer cancel()
 	ticket, err := a.selectedUpload.PrepareAndIssue(ctx, session(c).Hash, body)
 	if err != nil {
+		if errors.Is(err, sealedtree.ErrNameOccupied) {
+			c.JSON(http.StatusConflict, gin.H{"code": "upload_name_occupied", "detail": "同名资源已存在"})
+			return
+		}
 		logSelectedPrepareFailure(err)
 		selectedRuntimeError(c, err)
 		return

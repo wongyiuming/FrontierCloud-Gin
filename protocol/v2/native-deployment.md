@@ -2,29 +2,16 @@
 
 The root `Dockerfile` and `docker-compose.yaml` select native Go. The retained
 `Dockerfile.gin` build alias is identical. The duplicate `docker-compose.gin.yaml`
-is no longer shipped; foc still recognizes that filename in existing deployments. SQLite is the only
-supported database for business and the independent
-`docker-compose.storage.yaml` appliance. Direct and Relay use that same storage
-file with different environment settings. The separate foc-only installer lives in
-`deploy/compose.foc.yaml` in source; its public operator-bundle path remains
-`compose.foc.yaml`. `foc` is optional administration tooling. Ordinary business
-and storage startup needs no global tool binary, host registry, operator receipt
-or write access to the tool's host installation paths. `foc-host-init` belongs to
-the explicit `operator` profile and is not a dependency of application, storage
-or certificate initialization. Its failure cannot prevent normal Compose startup.
-Install it separately with
-`docker compose --profile operator run --rm --no-deps foc-host-init`; storage
-adds `-f docker-compose.storage.yaml`. Native data/identity admission and its
-runtime receipts remain mandatory independently of operator registration.
-Python deployment is prohibited. Retired app/ and Python application entrypoints have been removed. Python scripts and test drivers remain outside native images. Database selection is not permission to overwrite an existing cluster's database, identity or physical ownership.
+is no longer shipped. SQLite is the sole supported database. Use the business
+Compose file for Master/Standalone and the storage Compose file for a storage
+node. Changing revisions requires a fresh Compose deployment and a verified data restore.
 
 Use a distinct `COMPOSE_PROJECT_NAME`, `DATA_DIRECTORY`, database and secrets
 volume for acceptance fixtures. These are optional overrides, not fresh-start
 requirements. Normal HTTPS startup needs only TLS_ENABLED and SERVER_NAME,
 then `docker compose up -d --wait`. Certificate issuance and renewal are automatic;
-no certificate paths or external certificate tools are accepted. The default
-stack pulls public main-release `latest` images and has no build definitions.
-An optional `FRONTIERCLOUD_REVISION` pins a full published SHA. Local acceptance
+no certificate paths or external certificate tools are accepted. Compose pulls the pinned revision from the registry and has no build definitions.
+Set `FRONTIERCLOUD_REVISION` to the full published SHA. Local acceptance
 may explicitly run `bash scripts/build-native-images.sh` (default commit: HEAD),
 then set that exact revision and use `--pull never`. The builder sends only
 allowlisted immutable Git archive paths, never `.env`, data, keys or mutable
@@ -36,8 +23,8 @@ process is UID/GID 10001, has no Docker socket, drops capabilities and has a
 read-only root filesystem. Default Compose has no updater service, control
 socket or updater maintenance volume. Online upgrade/status/history/rollback
 HTTP routes and AdminGUI controls are removed. Operator-managed Compose
-releases require a database backup and compatible offline migration; see
-[release procedure](../../docs/master-self-release.md). Redis,
+releases require an independently restorable copy and data prepared outside the application; see
+[release procedure](../../docs/compose-rebuild.md). Redis,
 Nginx and coturn retain their established protocol roles.
 
 ## Database selection is durable configuration
@@ -59,7 +46,7 @@ silently select an unrelated store on the next attempt.
 `scripts/test-go-deployment.sh` parses actual Docker Compose JSON and checks
 commands, permissions, source labels, database isolation and project
 selection and rejects updater/Docker/control mounts in normal deployment.
-Current acceptance uses independent native fleets and the host-side operator.
+Development acceptance uses independent native Compose fleets.
 Previous runs remain available as audit evidence.
 
 Compose build labels by themselves do not prove that a mutable build context

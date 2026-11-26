@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -22,26 +24,42 @@ func prepareFreshEncryptedRuntime(ctx context.Context, settings config.Config, g
 	if settings.DatabaseType != config.DatabaseSQLite {
 		return errors.New("fresh encrypted deployment requires SQLite")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	return gate.SerializeBootstrap(ctx, func(ctx context.Context) error {
-		if _, err := os.Lstat(settings.SQLitePath); err == nil {
-			return nil
-		} else if !errors.Is(err, os.ErrNotExist) {
+		resuming, err := gate.Bootstrapping()
+		if err != nil {
 			return err
 		}
-		if enabled, err := gate.Enabled(); err != nil || enabled {
-			return maintenance.ErrState
+		if !resuming {
+			if _, err := os.Lstat(settings.SQLitePath); err == nil {
+				return nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if enabled, err := gate.Enabled(); err != nil || enabled {
+				return maintenance.ErrState
+			}
+			for _, path := range []string{
+				settings.SQLitePath + "-wal", settings.SQLitePath + "-shm", settings.SQLitePath + "-journal",
+				filepath.Join(settings.DataRoot, deployment.Binding),
+				filepath.Join(settings.DataRoot, sealedtree.MasterFenceDirectory),
+				filepath.Join(settings.SecretsDirectory, "node-vault.key"),
+				filepath.Join(settings.SecretsDirectory, sealedtree.MasterKeyFile),
+			} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					return errors.New("database missing from an existing deployment")
+				}
+			}
 		}
-		for _, path := range []string{
-			settings.SQLitePath + "-wal", settings.SQLitePath + "-shm", settings.SQLitePath + "-journal",
-			filepath.Join(settings.DataRoot, deployment.Binding),
-			filepath.Join(settings.DataRoot, sealedtree.MasterFenceDirectory),
-			filepath.Join(settings.SecretsDirectory, "node-vault.key"),
-			filepath.Join(settings.SecretsDirectory, sealedtree.MasterKeyFile),
-		} {
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				return errors.New("database missing from an existing deployment")
+		if !resuming {
+			root, err := os.OpenRoot(settings.DataRoot)
+			if err != nil {
+				return err
+			}
+			err = errors.Join(sealedtree.CheckEmptyStorageDestination(root), root.Close())
+			if err != nil {
+				return err
 			}
 		}
 		local := store.NodePromotion{Role: "Follower", Endpoint: settings.StorageEndpoint}
@@ -53,13 +71,13 @@ func prepareFreshEncryptedRuntime(ctx context.Context, settings config.Config, g
 			local.Role, local.Endpoint, local.Allocation = "Master", origin, store.GiB
 		}
 		var id string
-		if err := gate.Enter(ctx, func(ctx context.Context) error {
+		if err := gate.EnterBootstrap(ctx, func(ctx context.Context) (result error) {
 			root, err := os.OpenRoot(settings.DataRoot)
 			if err != nil {
 				return err
 			}
 			defer root.Close()
-			if err = sealedtree.CheckEmptyStorageDestination(root); err != nil {
+			if err = sealedtree.CheckFreshStorageDestination(root); err != nil {
 				return err
 			}
 			_, local.PhysicalFree, err = fsutil.DiskUsage(root)
@@ -70,13 +88,20 @@ func prepareFreshEncryptedRuntime(ctx context.Context, settings config.Config, g
 			if err != nil {
 				return err
 			}
-			defer db.Close()
-			if err := db.Initialize(ctx); err != nil {
+			defer func() { result = errors.Join(result, db.Close()) }()
+			if err := initializeRuntimeSchema(ctx, db, settings); err != nil {
 				return err
 			}
-			identity, err := node.Initialize(ctx, db.Nodes(), settings.SecretsDirectory)
+			identity, err := freshBootstrapIdentity(ctx, db, settings.SecretsDirectory)
 			if err != nil {
-				return err
+				return fmt.Errorf("read fresh deployment identity: %w", err)
+			}
+			id = identity.ID
+			if identity.Role != "Standalone" {
+				if identity.Role != local.Role || identity.Endpoint != local.Endpoint {
+					return store.ErrNodeState
+				}
+				return identity.CheckNativeRuntime(ctx, settings.DataRoot)
 			}
 			if err = identity.RecordNativeRuntime(ctx, settings.DataRoot); err != nil {
 				return err
@@ -94,6 +119,18 @@ func prepareFreshEncryptedRuntime(ctx context.Context, settings config.Config, g
 		} else if err := prepareEmptyStorageOwner(ctx, settings, gate, id); err != nil {
 			return err
 		}
-		return gate.Resume(ctx, func(context.Context) error { return nil })
+		return gate.ResumeBootstrap(ctx, func(context.Context) error { return nil })
 	})
+}
+
+func freshBootstrapIdentity(ctx context.Context, db store.Store, secrets string) (*node.Identity, error) {
+	_, err := db.Nodes().ReadIdentity(ctx)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return node.Initialize(ctx, db.Nodes(), secrets)
+	case err != nil:
+		return nil, err
+	default:
+		return node.OpenExisting(ctx, db.Nodes(), secrets)
+	}
 }

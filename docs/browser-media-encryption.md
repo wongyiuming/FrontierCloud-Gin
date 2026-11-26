@@ -203,6 +203,6 @@ using its existing verified premaster.
 Encryption descriptors were introduced by schema generation 3; the current
 runtime is generation 7. This historical introduction does not grant a current
 2/3-to-7 operator upgrade. See [schema history](../migrations/README.md),
-[supported upgrades](operator-upgrade.md) and [abandoned-upload recovery](upload-lifecycle.md).
+[Compose rebuild](compose-rebuild.md) and [abandoned-upload recovery](upload-lifecycle.md).
 First activation still requires independent backups and stopped database/file
 writers. Production upgrades remain explicit host-side operator actions.

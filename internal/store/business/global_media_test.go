@@ -30,7 +30,7 @@ func TestGlobalReservationsFolderAffinityIdempotentFinalizeAndCapacity(t *testin
 		for _, memberID := range []string{row.ID, strings.Repeat("6", 32), strings.Repeat("7", 32)} {
 			sqlDB.Exec("DELETE FROM cluster_upload_sessions WHERE storage_member_id=?", memberID)
 			sqlDB.Exec("DELETE FROM global_media_objects WHERE storage_member_id=?", memberID)
-			for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+			for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 				sqlDB.Exec("DELETE FROM "+table+" WHERE member_id=?", memberID)
 			}
 		}

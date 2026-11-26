@@ -79,14 +79,8 @@ try {
     assert.equal(await page.locator('#nodeRelationships .node-card-grid').count(), 0);
     await page.screenshot({path: path.join(output, 'nodes-desktop.png')});
     assert.equal(await page.locator('#nodesPanel .node-resource-panel.backup').count(), 0);
-    assert.equal(await page.locator('#nodeBackupsPanel .node-module-card').count(), 2);
-    await page.locator('#adminModuleLinks button[data-module-target="nodeBackups"]').click();
-    await page.locator('#nodeBackupsPanel .node-module-card summary').first().click();
-    await page.screenshot({path:path.join(output,'backups-desktop.png')});
-    await page.locator('#adminModuleLinks button[data-module-target="nodeSettings"]').click();
-    assert.equal(await page.locator('#nodeSettingsPanel #nodePairingSetup').count(),1);
-    await page.locator('#adminModuleLinks button[data-module-target="nodes"]').click();
-
+    assert.equal(await page.locator('#nodeBackupsPanel, #nodeSettingsPanel, #migrationsPanel').count(), 0);
+    assert.equal(await page.locator('#nodesPanel #nodePairingSetup').count(), 1);
     await search.fill(direct);
     await count(1);
     assert.match(await visibleRows.first().innerText(), /direct\.fixture\.invalid/);
@@ -128,9 +122,8 @@ try {
     await type.selectOption('all');
     await count(4);
 
-    await page.locator('#adminModuleLinks button[data-module-target="nodeSettings"]').click();
-    const directSettings = page.locator('#nodeSettingsPanel .node-module-card').filter({hasText:endpoint});
-    await directSettings.locator('summary').click();
+    const directSettings = visibleRows.filter({hasText: endpoint});
+    await directSettings.locator('.node-card-header').click();
     await directSettings.getByText(/未知文件不能作为清理依据/).waitFor();
     assert.equal(await page.getByRole('button', {name:'执行只读退役检查',exact:true}).count(),0);
     const capacity = directSettings.locator('input[type="number"]').first();
@@ -139,12 +132,6 @@ try {
     await page.waitForTimeout(11000);
     assert.equal(await capacity.inputValue(), '17', 'background refresh must preserve an active configuration edit');
     assert.equal(await page.evaluate(() => window.calls.filter(p => p.endsWith('/observability')).length), whileEditing);
-    await page.locator('#adminModuleLinks button[data-module-target="nodeBackups"]').click();
-    const health = page.locator('#nodeBackupsPanel .node-resource-panel.backup').first();
-    const grid = health.locator('..');
-    assert.ok(await health.evaluate(el => el.getBoundingClientRect().width / el.parentElement.getBoundingClientRect().width > .95), 'single backup card should use its module width');
-    await page.screenshot({path:path.join(output,'backups-wide.png')});
-    await page.locator('#adminModuleLinks button[data-module-target="nodes"]').click();
     await page.setViewportSize({width: 390, height: 900});
     await page.locator('.node-command').scrollIntoViewIfNeeded();
     assert.ok(await page.locator('.node-inventory').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'mobile inventory must fit without horizontal scrolling');

@@ -107,51 +107,6 @@ func TestServingRejectsBadIdentityAndRetainsValidPairOnBrokenRotation(t *testing
 	}
 }
 
-func TestLegacyOwnedGenerationAdoptionRestoresWithoutIssuance(t *testing.T) {
-	opt, ca, _ := fixture(t, Relay)
-	m, err := open(context.Background(), opt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initial := waitView(t, m, func(v certificate.View) bool { return v.State == Active })
-	cert, key, err := readGeneration(opt.published)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clear(key)
-	m.Close()
-	recovery := t.TempDir()
-	for _, entry := range []struct {
-		name string
-		mode os.FileMode
-	}{{"private", 0700}, {"published", 0750}, {"runtime", 0710}} {
-		if err = os.Mkdir(filepath.Join(recovery, entry.name), entry.mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	opt.private = filepath.Join(recovery, "private")
-	opt.published = filepath.Join(recovery, "published")
-	opt.runtime = filepath.Join(recovery, "runtime")
-	if _, err = publish(opt.private, opt.host, cert, key, opt.roots); err != nil {
-		t.Fatal(err)
-	}
-	restored, err := open(context.Background(), opt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restored.Close()
-	view := waitView(t, restored, func(v certificate.View) bool { return v.State == Active })
-	if view.Fingerprint != initial.Fingerprint {
-		t.Fatal("legacy migration changed identity")
-	}
-	ca.mu.Lock()
-	issued := ca.issued
-	ca.mu.Unlock()
-	if issued != 1 {
-		t.Fatal("valid restored legacy generation caused reissuance", issued)
-	}
-}
-
 func TestSymlinkAssetsNeverReadAsManagedCertificate(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "asset")

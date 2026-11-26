@@ -9,7 +9,7 @@ import (
 )
 
 func TestS3JSONCredentialsAndUnknownPhysicalFacts(t *testing.T) {
-	v := S3Member{StorageMember: StorageMember{ID: "fixture", Kind: "S3", Transport: "S3", Allocation: MaxStorageAllocation, Used: 9007199254740993, Compute: map[string]any{"enabled": true}, Backup: map[string]any{"enabled": true}}, Name: "bucket", SealedCredentials: "DO-NOT-SERIALIZE", Revision: 3, CredentialRevision: 2, Location: S3Location{Bucket: "test"}}
+	v := S3Member{StorageMember: StorageMember{ID: "fixture", Kind: "S3", Transport: "S3", Allocation: MaxStorageAllocation, Used: 9007199254740993, Compute: map[string]any{"enabled": true}}, Name: "bucket", SealedCredentials: "DO-NOT-SERIALIZE", Revision: 3, CredentialRevision: 2, Location: S3Location{Bucket: "test"}}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		t.Fatal(err)
@@ -18,7 +18,7 @@ func TestS3JSONCredentialsAndUnknownPhysicalFacts(t *testing.T) {
 	if err = json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"physical_free_bytes", "physical_total_bytes", "compute", "backup"} {
+	for _, key := range []string{"physical_free_bytes", "physical_total_bytes", "compute"} {
 		if string(fields[key]) != "null" {
 			t.Fatal("invented provider fact", key, string(raw))
 		}
@@ -40,6 +40,6 @@ func TestS3JSONCredentialsAndUnknownPhysicalFacts(t *testing.T) {
 	type original StorageMember
 	originalJSON, err := json.Marshal(original(nativeValue))
 	if err != nil || !bytes.Equal(native, originalJSON) {
-		t.Fatal("native migration manifest serialization bytes changed", string(native), string(originalJSON), err)
+		t.Fatal("native storage serialization bytes changed", string(native), string(originalJSON), err)
 	}
 }

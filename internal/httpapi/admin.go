@@ -287,7 +287,7 @@ func (a *Admin) page(c *gin.Context) {
 		internalError(c, err)
 		return
 	}
-	for marker, asset := range map[string]string{"ADMIN_CSS_URL": "css/admin.css", "ADMIN_JS_URL": "js/admin.js", "NODES_JS_URL": "js/nodes.js", "MIGRATIONS_JS_URL": "js/node-migrations.js"} {
+	for marker, asset := range map[string]string{"ADMIN_CSS_URL": "css/admin.css", "ADMIN_JS_URL": "js/admin.js", "NODES_JS_URL": "js/nodes.js"} {
 		url, err := a.asset(asset)
 		if err != nil {
 			internalError(c, err)

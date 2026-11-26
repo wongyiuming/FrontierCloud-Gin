@@ -8,7 +8,7 @@ FrontierCloud runs as one of three roles:
 
 - **Standalone** — one node owns business state and local media.
 - **Master** — the only business authority in a cluster. It is the default public ingress and owns the Admin domain and APIs.
-- **storage node** — a resource node paired to a Master. A storage node provides authenticated health, storage/data-plane, backup, and node-control capabilities; it is not a second business authority.
+- **storage node** — a resource node paired to a Master. A storage node provides authenticated health, storage/data-plane and node-control capabilities; it is not a second business authority.
 
 A cluster has exactly one business Master. Do not introduce multi-Master, implicit leader election, automatic Master failover, or peer-to-peer business writes under an unrelated feature change.
 
@@ -94,7 +94,7 @@ logical allocation and browser encryption rules. It is an adapter rather than a
 native node: it has no pairing identity, relationship credential, heartbeat,
 filesystem capacity observation, Compute or business-Backup capability. Unknown
 provider capacity and traffic must remain explicitly unknown. S3 managed media
-is restricted to music/video; native recording, migration and retirement jobs
+is restricted to music/video; native recording and retirement operations
 must reject it rather than falling through to local files or peer RPC.
 
 The Master seals explicit S3 credentials in its existing private vault and owns
@@ -119,16 +119,13 @@ Changing location is forbidden while data or unresolved intent remains. A
 same-location credential handoff must disable admission, settle old grants,
 clean unresolved uploads, and pass a fresh capability probe before resuming.
 It must preserve existing object IDs, keys, versions, ETags, ownership and quota.
-Business v2 backups export only stable S3 object/location metadata with secrets
-removed and restored members disabled; unresolved intents/grants block that
-snapshot. Full state recovery retains the private vault with the database.
 See the [S3 adapter contract](docs/s3-storage.md).
 
 Site-type colors in Admin are observation aids only: local/primary uses a muted green marker, Direct a muted amber marker, Relay a muted red marker, and S3 a muted blue marker. They must remain low-saturation badges rather than full-row alert colors.
 
 Compute Worker is **retired**. Worker slots, leased compute scheduling, worker UI, or product-level Compute configuration must not be reintroduced accidentally through compatibility code.
 
-## 4. Heartbeat and Backup
+## 4. Heartbeat and encrypted resources
 
 ### Browser encryption boundary
 
@@ -176,17 +173,10 @@ and wraps small file keys through session-scoped asymmetric handshakes; ordinary
 media encryption/decryption runs only in the browser. Fixed authorization expiry
 covers multiple files without per-request ECDH. Obfuscation does not replace
 standard cryptography or prevent authorized users retaining keys or plaintext.
-Premaster recovery is independent of storage-node business backups. See the
+Premaster recovery is independent of the Compose deployment lifecycle. See the
 [browser encryption contract](docs/browser-media-encryption.md).
 
-Heartbeat is node-health control traffic. Backup is asynchronous recovery work. They are independent failure domains:
-
-- a successful heartbeat stays successful even if Backup subsequently fails;
-- Backup work must not block the heartbeat loop;
-- full Backup construction is serialized to avoid multiple large in-memory business backups being built concurrently;
-- interrupted receiving generations are explicitly aborted/cleaned when supported.
-
-Backup artifacts are bounded business-recovery packages. They are **not** online replicas, HA storage, or automatic failover.
+Heartbeats report node health and applied storage configuration independently of background log archival.
 
 ## 5. Managed media mutation
 
@@ -315,20 +305,37 @@ The Admin console order is an intentional product contract and is tested in both
 5. IP security
 6. WebRTC network relations
 7. Nodes
-8. Node resource migration (independent module and polling, adjacent to Nodes)
-9. Site access state
-10. Admin Key
-11. Brand Logo
+8. Public ingress and transport
+9. Log management
+10. Site access state
+11. Admin Key
+12. Brand Logo
 
 Dynamic modules must join this same final DOM/visual order. Reordering code must be idempotent; DOM mutation observers must not create self-triggering reorder loops.
 
 Node management initially shows compact node summaries. Resource, certificate,
-backup and retirement details require explicit expansion; refresh preserves each
+and retirement details require explicit expansion; refresh preserves each
 node's manual expansion state for the current page session.
 In the node list, Direct uses teal and Relay uses violet. Reachability has a
 separate badge and does not determine the transport color.
 Follower details may show system-wide CPU and memory from recent signed
 heartbeats. Missing samples are omitted and cannot affect reachability.
+
+## Deployment version and data ownership
+
+An installation runs one pinned release. Initialization creates only that
+release's schema on empty storage. Startup rejects a different or incomplete
+schema. Release code must not contain cross-version SQL migrations,
+compatibility adapters, Redis conversions, file-layout conversions, or
+in-place upgrade or downgrade commands.
+
+To change releases, initialize a separate deployment using fresh storage.
+The deployment owner exports required data and prepares the target schema,
+Redis state, keys, and file layout outside the product. Restore prepared data
+through the current business interfaces or by copying an already compatible
+database and its related files. A database copy alone cannot restore external
+objects, keys or other volumes. Keep the previous release and data available
+until the rebuilt deployment has been verified.
 
 ## 11. Release topology
 
@@ -344,31 +351,10 @@ Absolute repository policy:
 - after promotion, fast-forward `dev` to the release merge commit;
 - never force-rewrite a canonical branch. Database selection does not change the release profile.
 
-Online upgrade/rollback controls are retired for all roles. Admin has no release
-status/history/upgrade/rollback API, polling UI or upgrade module. Default business
-Compose launches no updater and mounts no Docker/control socket or legacy updater
-maintenance volume. Manual site maintenance works independently; its GUI cannot
-reopen the native offline migration fence. Reviewed releases are deployed by the
-operator through host-side foc/Compose after compatible state-backup/migration checks. The update controller implementation, image and retired CD entry points are removed. Only explicit host-side operator commands manage upgrades. See
-[operator release procedure](docs/master-self-release.md).
-
-Application upgrade recovery and ordinary operator backups default to state-only
-archives: database state, deployment configuration, identity keys, certificates
-and native control state. Media, lyric and recording files remain in their
-original mounts and are excluded. Upgrade approval binds this scope and cannot
-select a full media archive. These recovery points cannot claim fresh-machine
-business restoration; explicit complete disaster-recovery archives and sets
-retain a separate opt-in contract. See [upgrade recovery scope](docs/operator-upgrade.md).
-
-The normal `foc upgrade` entry selects a verified published main release,
-refreshes the operator when needed, and owns its plan and recovery paths.
-Explicit `--revision SHA` remains optional. One confirmation approves preparation
-and subsequent verified opening;
-the existing identity, provenance, capacity, freeze and image checks still apply.
-Recorded resumable stages reuse their original recovery point. Failed phases and
-database restoration remain explicit and never authorize automatic reopening.
-
-GitHub-side ref creation cannot be fully prevented by a unit test. The repository-policy workflow detects non-canonical branch creation after the event, while true pre-creation prevention requires GitHub repository ruleset/administrative enforcement. The no-new-branch invariant must remain documented here, in `CONTRIBUTING.md`, and in the Wiki/ruleset configuration.
+The runtime is deployed using standard Docker Compose. A reviewed release keeps
+the existing Compose project and mounted data; the validated schema transition
+removes retired feature tables transactionally under SQLite. Use the
+[Compose rebuild procedure](docs/compose-rebuild.md) for data restoration.
 
 ## 12. Supported runtime and validation
 
@@ -389,38 +375,9 @@ browser automation do not change this baseline. They must not introduce a
 frontend framework into shipped browser code. A new UI feature, dependency or
 visual redesign is not authorization to change this architecture boundary.
 
-### Operator installation boundary
+Only Gin/Go may serve business APIs. SQLite is the sole database engine for all deployment roles. Explicit alternative database selections are rejected. Preserve historical keys, IDs, passwords, tokens, node relationships when adopting existing data; preserving data formats does not authorize a Python runtime.
 
-`foc` is an optional administration tool, not a FrontierCloud runtime dependency.
-Ordinary business and storage Compose startup must succeed without a `foc`
-binary, host deployment registry, operator receipt or successful tool installer.
-It must not require write access to the tool's host installation paths.
-Application, storage and automatic TLS initialization cannot depend on tool
-installation, registration or discovery. The existing native data/identity
-admission checks remain mandatory; their runtime receipts are separate from
-optional operator metadata.
-
-The short-lived `fc` host client is distributed inside the public Web image's
-operator bundle, alongside the canonical Compose files and environment examples.
-It is not a resident service or a Web request handler. Docker subprocess access
-exists only in `cmd/fc`, never in a linked Web service package. No business
-container receives a Docker socket. Optional guarded storage installation pulls
-the same public Web component as Master; source compilation is a separate
-developer path.
-
-Installation through this optional client verifies one reviewed main revision
-and all selected runtime manifest/config digests, persists every service digest and a project/role/mount/
-database binding before startup, and refuses existing identity/data/volumes.
-Installation pull failure never authorizes compilation. Restart uses only those
-fixed images and rejects changed deployment selection. Doctor does not create
-directories/locks, initialize a database, bind ports, pull or execute images;
-registry/DNS observations do not establish public inbound reachability or write
-permission. Diagnostics use allowlisted facts, excluding arbitrary raw peer
-summaries, errors, credentials, pairing envelopes and signed URLs.
-
-Only Gin/Go may serve business APIs or provide operator CLI commands. SQLite is the sole database engine for all deployment roles. Explicit alternative database selections are rejected. Preserve historical keys, IDs, passwords, tokens, node relationships and backup serialization when adopting existing data; preserving data formats does not authorize a Python runtime.
-
-No Python application or illustrative application source is retained. Python is supported only as a test/script driver; tests call real Gin HTTP endpoints or inspect native source contracts, never import FastAPI/application services. No Python application, tests or Python drivers are packaged into the production Web runtime. Allowlisted POSIX foc launcher/installer scripts remain part of its operator bundle.
+No Python application or illustrative application source is retained. Python is supported only as a test/script driver; tests call real Gin HTTP endpoints or inspect native source contracts, never import FastAPI/application services. No Python application, tests or Python drivers are packaged into the production Web runtime.
 
 Karaoke password work has one non-queuing slot. Atomic Redis admission budgets
 apply before captcha/password validation and cannot be bypassed by correct
@@ -518,31 +475,6 @@ workers. Reports retain the existing maximum eight observed addresses.
 
 All product components are built and run through Docker/Compose. Do not install
 host executables, users, systemd units or invoke systemctl for product services.
-The optional global-operator installation is a limited exception: the one-shot
-`foc-host-init` service under the explicit `operator` profile in business and
-storage Compose, and the separate `deploy/compose.foc.yaml` source installer
-(packaged as `compose.foc.yaml` in the operator bundle), may write
-`/usr/local/bin/foc`, a private backend
-under `/usr/local/lib/frontiercloud/foc`, and `/etc/frontiercloud/foc-deployments`.
-The operator process may run briefly on the host; it is not a resident service
-and does not grant Docker access, create users/systemd units or invoke systemctl.
-It discovers recorded deployments and invokes existing manual operator workflows.
-Ordinary `docker compose up` leaves this profile disabled and starts application
-initializers independently. The explicit installer uses an independently
-published immutable Web bundle. A foreign command, unsafe path or interrupted
-installation fails the tool operation without blocking the application's normal
-startup or runtime. Explicit installation retains an already installed different
-managed backend rather than downgrading it.
-First use verifies marked running public images and provenance before recording
-the deployment receipt and immutable image lock. This installation completion writes only
-operator metadata, never business data, DDL, permissions or service state.
-Unrelated Compose projects are not adopted. Host installation state is excluded
-from business recovery archives and is reproducible from the published bundle.
-Business and certificate processes remain Compose services. The installer has
-three writable install binds plus read-only deployment and `/usr`/`/etc` parent views;
-no host-root/runtime-directory bind, Docker socket or network is attached.
-See `docs/operator-manual.md`.
-
 Enabling TLS requires automatic certificate control in a Compose container using the same Go image,
 a five-percent CPU/128 MiB/no-swap limit, read-only rootfs and dropped capabilities.
 Its exiting initializer touches only explicit volume mount roots. No host PID,
@@ -613,8 +545,7 @@ A fresh HTTPS business deployment requires only `TLS_ENABLED` and `SERVER_NAME`.
 Certificate paths and ACME webroot are not operator configuration. Every other operator setting
 has a usable default. Plain `docker compose up -d` pulls public GHCR `latest`
 Web/Nginx images; it must not require a user-supplied source SHA or run
-local builds. Its default service graph excludes the optional operator installer
-and has no dependency on host operator state or installation permissions.
+local builds. Its default graph starts only product services and their initializers.
 Empty optional values retain their defaults. HTTP without `.env`
 also remains supported. A valid DNS or public-IP identity and reachable standard
 validation/listening ports are prerequisites; DNS resolution is required only
@@ -651,66 +582,15 @@ Expected managed presence resolves at native roots. The Master independently che
 Retained native-state inventory exceptions require native observations: known zero-byte coordination inodes must pass an exclusive nonwaiting OS lease probe with inode/size/mtime checks, and the built-in default lyric must match its canonical bytes. Deleted-recording lease candidates require the local member's SQL tombstone and version digest plus the native idle probe; SQL classification is repeated after the probe and a changed candidate invalidates the session. Unknown, active, nonempty, foreign or malformed material stays blocking. Retained entries remain in physical observation totals and are reported separately. Probes release their leases before returning, so these facts do not replace the durable, held fence required by final retirement.
 
 
-Terminal peer migration ledgers reconcile scalar task/unit/object rosters and role-specific journal outcomes. Cleaned committed units retain source deleted and target published-or-later-deleted history; cancelled uncommitted units retain source receiving and target aborted/deleted history. A terminal task cannot hide missing bindings/units, mismatched counts/bytes, incomplete grace or active runner leases. Resource ownership, reservations, scopes, reads, physical material and recovery retention are independent gates. These readonly diagnostic queries do not substitute for archived binding integrity validation or a final durable revocation fence.
-
-### Paged migration plans and explicit protocol support
-
-Generation 7 stores plan headers, immutable admitted object bindings and target
-path observations separately. Preview records do not drain members, reserve
-capacity or change ownership. Native inventories, content proofs and keyset SQL
-pages bind the complete source catalog to an incremental digest; a page boundary
-must never become an ownership boundary. Start rechecks identity and catalog
-facts, then admits the task with its source drain, scopes and reservation in one
-transaction. Runtime operations page through the same bound roster. Ownership
-still changes for an entire immediate-parent unit in a short commit transaction;
-copying never holds that transaction open. The bounded legacy task representation
-remains readable for already recorded tasks.
-
-Current nodes explicitly advertise `resource-migration-direct-v1`. Missing optional
-capability fields retain only the historical protocol-v2 baseline. Compatibility
-fallback must never grant a newly added migration, release or restore feature.
-
-Master computation and data traffic must be avoided wherever business work can
-run on storage peers. An administrator-selected Relay deployment remains a
-business transport choice; it never authorizes migration data relay. Migration
-bytes travel directly from source Storage to target Storage for every Direct/Relay
-combination. Master only coordinates tasks, public identity grants, progress and
-ownership commits. Neither administrator approval nor connectivity failure can
-enable a Master migration relay. Unreachable peers retain source authority and
-durable target checkpoints until connectivity is repaired. Source cancellation
-proofs hash bytes locally and return only version-bound proof metadata.
-
-Heavy migration work is queued durably and must yield to external business HTTP
-traffic on Master and both peers. Automatic traffic waiting must retain task
-intent and checkpoints separately from an administrator's manual pause. Resume
-requires a sustained low-traffic interval with hysteresis; migration/control
-traffic must not count as external business traffic or prevent its own resume.
-Admin observation must expose the queue, waiting reason, measured rates, stage,
-objects, byte progress and failures. The HTTP process counts actual request-body
-reads and response writes incrementally, including storage business data routes
-used by Relay. Migration/control and its Admin observation traffic are excluded.
-Five-second rates plus a one-second burst observation pause new chunks at
-256 KiB/s; resumption requires rates at or below 64 KiB/s for thirty continuously
-observed seconds. Startup waits for that low interval too. The persisted task
-remains runnable with `waiting_business_traffic`; manual pause remains a separate
-state and invalidates its runner lease. Local disk scans yield at bounded reads,
-without marking traffic deferral as corruption. Deferred destructive operations
-obtain fresh proofs again before applying their grants. Nginx's bounded native
-counter module measures actual request-length/sent-byte deltas without changing
-sendfile or HTTP/2 delivery. A read-only Unix socket shares aggregate rates with
-Web; missing/stale observations fail closed and a new gateway epoch restarts the
-quiet interval. The IPC volume is reconstructible and is not recovery state.
-Full native fleet and load assertions still require coherent-image acceptance.
-
 ### Final retirement admission
 
 Retirement first records a persistent `retiring` relationship and denies normal
 work using that relationship. An independent per-data-root OS request lease joins
-already authenticated internal HTTP requests and asynchronous migration workers.
+already authenticated internal HTTP requests.
 Final peer completion holds its exclusive request lease and both native resource
 mutation barriers while rechecking the SQL ledger and native filesystem. A
 previous successful preflight is never accepted as the final proof. Pending
-transactions, reads, sole recovery points and unknown material remain blocking.
+transactions, reads and unknown material remain blocking.
 
 Only the narrowly authenticated retirement receipt channel remains usable after
 revocation, so a lost acknowledgement can reconcile the same tombstone without

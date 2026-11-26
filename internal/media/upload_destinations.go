@@ -48,7 +48,7 @@ func (s *Service) uploadDestinations(ctx context.Context, members []store.Storag
 	now := time.Now().Unix()
 	for _, member := range members {
 		d := UploadDestination{MemberID: member.ID, Kind: member.Kind, Transport: member.Transport,
-			Writable: member.Enabled != 0 && member.Writable != 0 && member.Health == "online" && !member.Draining && member.Available > 0}
+			Writable: member.Enabled != 0 && member.Writable != 0 && member.Health == "online" && member.Available > 0}
 		switch {
 		case member.Kind == "MasterLocal" && member.ID == identity.ID && member.Transport == "Local":
 			d.Site, d.Address = "primary", storageAddress(identity.Endpoint)

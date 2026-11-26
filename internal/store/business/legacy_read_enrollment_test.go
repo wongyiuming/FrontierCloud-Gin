@@ -315,10 +315,6 @@ func TestLegacyEnrollmentIntentPinsOwnerAndRecoversAtomically(t *testing.T) {
 	if _, err = repo.ConfirmLegacyReadDrain(ctx, identity, v, drainOperation, drainReceipt, drainSignature); err != nil {
 		t.Fatal("late receipt history", err)
 	}
-	emitted := false
-	if err = db.Backups().ExportBusinessSnapshot(ctx, func(string, map[string]any) error { emitted = true; return nil }); !errors.Is(err, store.ErrBackupState) || emitted {
-		t.Fatal("logical backup omitted a pending enrollment intent", err)
-	}
 	if db.Backend() == "sqlite" {
 		var path string
 		if err = raw.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {

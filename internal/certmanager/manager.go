@@ -221,18 +221,12 @@ func open(parent context.Context, opt options) (*Manager, error) {
 				attempt := m.attempt
 				if attempt == nil || attempt.finished {
 					m.mu.Unlock()
-					return nil // Internal validated legacy adoption is not issuance.
+					return nil
 				}
 				m.mu.Unlock()
 				return func(code string) { m.finishAttempt(attempt, code) }
 			},
 		}
-	}
-	if err := m.adoptLegacy(); err != nil {
-		// Invalid historical material is retained for offline recovery, never
-		// trusted or served. Automatic issuance continues with a new identity.
-		m.journal.Error = "legacy_certificate_invalid"
-		slog.Warn("automatic TLS legacy adoption refused", "domain", opt.host, "code", m.journal.Error)
 	}
 	m.updateView()
 	if e = m.saveLocked(); e != nil {

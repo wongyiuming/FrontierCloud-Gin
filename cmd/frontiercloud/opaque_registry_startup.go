@@ -24,7 +24,9 @@ func initializeRuntimeSchema(ctx context.Context, database store.Store, settings
 	} else if err != nil {
 		return err
 	}
-	prepared, ok := database.(interface{ VerifyPreparedRuntime(context.Context) error })
+	prepared, ok := database.(interface {
+		VerifyPreparedRuntime(context.Context) error
+	})
 	if !ok || settings.DatabaseType != config.DatabaseSQLite {
 		return store.ErrNodeState
 	}

@@ -257,66 +257,6 @@ func testLocalMasterLegacy(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	if strings.HasPrefix(mode, "onescope-") {
-		if mode == "onescope-video" {
-			otherID := strings.Repeat("7", 64)
-			otherPath := prefix + "/album/other.mp4"
-			if _, err = db.ExecContext(ctx, `INSERT INTO media_objects(media_id,object_kind,media_path,path_locator,created_at,updated_at) VALUES(?,'video',?,?,?,?)`, otherID, otherPath, localLegacyLocator(otherPath), "created", "updated"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = db.ExecContext(ctx, `INSERT INTO global_media_objects(media_id,storage_member_id,object_id,media_path,path_locator,object_kind,size_bytes,etag,state,created_at,updated_at) VALUES(?,?,?,?,?,'video',?,'legacy-etag','active',12,13)`, otherID, master, otherID, otherPath, localLegacyLocator(otherPath), len(data)); err != nil {
-				t.Fatal(err)
-			}
-			otherFile := filepath.Join(mediaPath, filepath.FromSlash(otherPath))
-			if err = os.Symlink("missing", otherFile); err != nil {
-				t.Fatal(err)
-			}
-			batch, e := migrateLocalMasterBatchOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, "", 2)
-			if e == nil || batch.Processed != 1 || batch.After != videoID {
-				t.Fatal("failed item advanced batch", batch, e)
-			}
-			if err = os.Remove(otherFile); err != nil {
-				t.Fatal(err)
-			}
-			if err = os.WriteFile(otherFile, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-			batch, e = migrateLocalMasterBatchOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, batch.After, 1)
-			if e != nil || batch.Processed != 1 || batch.After != otherID {
-				t.Fatal("failed item did not resume", batch, e)
-			}
-			batch, e = migrateLocalMasterBatchOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, "", 2)
-			if e != nil || batch.Processed != 2 {
-				t.Fatal("full replay did not revalidate both operations", batch, e)
-			}
-			batch, e = migrateLocalMasterBatchOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, "", 1)
-			if e != nil || batch.Processed != 1 || batch.After != videoID || !batch.HasMore {
-				t.Fatal("batch bound was not honored", batch, e)
-			}
-			batch, e = migrateLocalMasterBatchOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, batch.After, 1)
-			if e != nil || batch.Processed != 1 || batch.After != otherID || batch.HasMore {
-				t.Fatal("bounded continuation failed", batch, e)
-			}
-			remoteID, relationID := strings.Repeat("8", 32), strings.Repeat("9", 32)
-			if _, err = db.ExecContext(ctx, `INSERT INTO cluster_storage_members(member_id,relationship_id,member_kind,transport,storage_enabled,allocated_bytes,used_bytes,reserved_bytes,physical_free_bytes,health,writable,updated_at) VALUES(?,?,'Follower','Direct',1,0,0,0,0,'healthy',1,1)`, remoteID, relationID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = db.ExecContext(ctx, `UPDATE global_media_objects SET storage_member_id=? WHERE media_id=?`, remoteID, otherID); err != nil {
-				t.Fatal(err)
-			}
-			batch, e = migrateLocalMasterBatchOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, videoID, 1)
-			if e == nil || batch.Processed != 0 || batch.After != videoID {
-				t.Fatal("remote owner was skipped or treated as local", batch, e)
-			}
-			if _, err = db.ExecContext(ctx, `UPDATE global_media_objects SET storage_member_id=? WHERE media_id=?`, master, otherID); err != nil {
-				t.Fatal(err)
-			}
-			if _, e = migrateLocalMasterBatchOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, "not-an-id", 1); !errors.Is(e, ErrInvalid) {
-				t.Fatal("invalid cursor accepted", e)
-			}
-			if _, e = migrateLocalMasterBatchOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, "", localMasterBatchLimit+1); !errors.Is(e, ErrInvalid) {
-				t.Fatal("oversized batch accepted", e)
-			}
-		}
 		first, err := migrateLocalMasterObjectOffline(ctx, gate, dir, dbPath, s, treeRoot, mediaRoot, owner, v, master, videoID)
 		if err != nil {
 			t.Fatal("same-scope initial migration", err)

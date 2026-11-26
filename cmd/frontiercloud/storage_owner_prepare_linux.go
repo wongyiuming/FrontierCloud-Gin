@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/fsutil"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/maintenance"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/ownerfence"
@@ -112,21 +113,33 @@ func prepareEmptyOwner(ctx context.Context, c config.Config, gate *maintenance.G
 					return store.ErrNodeState
 				}
 			}
-			if sealedtree.CheckEmptyStorageDestination(data) != nil || check() != nil {
+			fresh, err := gate.Bootstrapping()
+			if err != nil || check() != nil {
 				return store.ErrNodeState
 			}
-			if err = root.Mkdir(".opaque-aliases", 0700); err != nil {
+			checkEmpty := sealedtree.CheckEmptyStorageDestination
+			if fresh {
+				checkEmpty = sealedtree.CheckFreshStorageDestination
+			}
+			if err = checkEmpty(data); err != nil {
+				return err
+			}
+			if err = root.Mkdir(".opaque-aliases", 0700); err != nil && !(fresh && errors.Is(err, os.ErrExist)) {
 				return store.ErrNodeState
 			}
-			dir, e := root.Open(".")
-			if e != nil {
-				return e
+			if err = fsutil.SyncDirectory(root, "."); err != nil {
+				return err
 			}
-			e = errors.Join(dir.Sync(), dir.Close())
-			if e != nil {
-				return e
+			if _, err = root.Lstat(".opaque-aliases/.owner-control-binding"); fresh && err == nil {
+				fence, err = ownerfence.Open(root, mediaPath, identity)
+			} else if errors.Is(err, os.ErrNotExist) {
+				fence, err = ownerfence.Create(root, mediaPath, identity)
+			} else {
+				return store.ErrNodeState
 			}
-			fence, err = ownerfence.Create(root, mediaPath, identity)
+			if err != nil {
+				return err
+			}
 		} else {
 			fence, err = ownerfence.Open(root, mediaPath, identity)
 		}

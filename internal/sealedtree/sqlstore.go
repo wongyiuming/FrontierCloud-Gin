@@ -21,6 +21,9 @@ import (
 // It intentionally contains no business name or identifier.
 var ErrConflict = errors.New("sealed tree conflict")
 
+// ErrNameOccupied reports a committed sibling without disclosing its identity.
+var ErrNameOccupied = fmt.Errorf("%w: name already occupied", ErrConflict)
+
 // SQLStore is an isolated SQLite namespace prototype. It is not a migration,
 // does not manage media bytes, and must not be attached to the running product
 // until legacy tables, journals, backups and node protocols are migrated too.

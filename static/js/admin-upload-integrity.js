@@ -600,6 +600,9 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
     let completedUnits = 0;
     let successCount = 0;
     let failedCount = 0;
+    let skippedCount = 0;
+    const knownNames = new Map();
+    const summary = () => `成功 ${successCount}，失败 ${failedCount}${skippedCount ? `，跳过 ${skippedCount}` : ''}`;
     const reservationOutcomes = new Map();
     const heldReservations = new Set();
 
@@ -647,8 +650,29 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
             const fileUnits = Math.max(file.size, 1);
             $('currentFileLabel').textContent = `当前：${displayName}`;
             $('totalTaskLabel').textContent = `任务总进度 ${index + 1}/${files.length}`;
-            $('uploadSummary').textContent = `成功 ${successCount}，失败 ${failedCount}`;
+            $('uploadSummary').textContent = summary();
             setProgress('currentProgress', 'currentPercent', 0);
+
+            const relativeFolder = relativePaths ? relativePaths[index].split('/').slice(0, -1).join('/') : '';
+            const folder = [lyricUpload ? 'lyrics' : currentPath, relativeFolder].filter(Boolean).join('/');
+            if (selectedProtocol) {
+                if (!knownNames.has(folder)) {
+                    const directory = new URL('/api/v1/media/admin/tree', window.location.origin);
+                    directory.searchParams.set('path', folder);
+                    // An unavailable listing does not decide whether a name is occupied.
+                    const view = await api(directory.href, {cache: 'no-store'}).catch(() => null);
+                    knownNames.set(folder, new Set(Array.isArray(view?.items) ? view.items.map(item => item.name) : []));
+                }
+                if (uploadInterrupted) break;
+                if (knownNames.get(folder).has(file.name)) {
+                    skippedCount += 1;
+                    completedUnits += fileUnits;
+                    addUploadResult(displayName, 'skip', '同名资源已存在，已跳过');
+                    setProgress('currentProgress', 'currentPercent', 100);
+                    setProgress('totalProgress', 'totalPercent', completedUnits / totalUnits * 100);
+                    continue;
+                }
+            }
 
             const fileLimit = lyricUpload ? uploadLimits.max_lyric_file_size : uploadLimits.max_upload_file_size;
             if (file.size > fileLimit) {
@@ -678,8 +702,6 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
                 const transferProgress = fraction => progress(0.25 + fraction * 0.75);
                 let result;
                 if (selectedProtocol) {
-                    const relativeFolder = relativePaths ? relativePaths[index].split('/').slice(0, -1).join('/') : '';
-                    const folder = [lyricUpload ? 'lyrics' : currentPath, relativeFolder].filter(Boolean).join('/');
                     selectedUploadID = crypto.randomUUID().replaceAll('-', '');
                     result = await publishSelectedUpload(encrypted, file, {
                         folder, destination: selectedDestination, id: selectedUploadID, displayName,
@@ -721,12 +743,25 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
                         lyricUpload ? '/api/v1/media/admin/upload/lyric' : '/api/v1/media/admin/upload/item');
                 }
                 successCount += 1;
+                if (selectedProtocol) knownNames.get(folder).add(file.name);
                 const siteType = lyricUpload ? null : (reservation?.site_type || result?.site_type || selectedSiteType);
                 const placementDetail = siteType ? `${result.path} · ${uploadSiteLabels[siteType]}` : result.path;
                 addUploadResult(displayName, 'ok', placementDetail);
             } catch (error) {
-                failedCount += 1;
-                addUploadResult(displayName, 'error', error.message);
+                if (selectedUploadID && error.status === 409 && error.responseData?.code === 'upload_name_occupied') {
+                    let message = '同名资源已存在，已跳过';
+                    if (s3Tasks.has(selectedUploadID)) {
+                        try { await forgetS3Task(selectedUploadID); }
+                        catch (_) { message += '，浏览器恢复记录未清理'; }
+                    }
+                    knownNames.get(folder).add(file.name);
+                    skippedCount += 1;
+                    addUploadResult(displayName, 'skip', message);
+                    setProgress('currentProgress', 'currentPercent', 100);
+                } else {
+                    failedCount += 1;
+                    addUploadResult(displayName, 'error', error.message);
+                }
             } finally {
                 const recovery = s3Tasks.get(selectedUploadID || reservation?.upload_id);
                 if (!recovery || recovery.cipherName !== encrypted?.retainedName) await encrypted?.cleanup();
@@ -734,7 +769,7 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
 
             completedUnits += fileUnits;
             // A failed object never presents a successful 100% publication.
-            if (successCount + failedCount === index + 1 && failedCount === 0)
+            if (failedCount === 0)
                 setProgress('currentProgress', 'currentPercent', 100);
             setProgress('totalProgress', 'totalPercent', completedUnits / totalUnits * 100);
         }
@@ -748,8 +783,8 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
         }
         setUploadControlsDisabled(false);
         $('uploadSummary').textContent = uploadInterrupted
-            ? `已中断：成功 ${successCount}，失败 ${failedCount}，未上传 ${files.length - successCount - failedCount}`
-            : `完成：成功 ${successCount}，失败 ${failedCount}`;
+            ? `已中断：${summary()}，未上传 ${files.length - successCount - failedCount - skippedCount}`
+            : `完成：${summary()}`;
         $('currentFileLabel').textContent = '当前文件处理完成';
         await renderTree().catch(() => {});
         if (lyricUpload) await loadLyricCatalog().catch(() => {});

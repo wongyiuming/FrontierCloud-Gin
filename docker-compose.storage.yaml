@@ -2,7 +2,7 @@
 name: ${COMPOSE_PROJECT_NAME:-frontiercloud-storage}
 
 x-storage-image: &storage-image
-  image: ghcr.io/wongyiuming/frontiercloud-gin-web:${FRONTIERCLOUD_REVISION:-latest}
+  image: ghcr.io/wongyiuming/frontiercloud-gin-web:${FRONTIERCLOUD_REVISION:?Set the pinned FrontierCloud image revision}
   env_file:
     - path: .env
       required: false
@@ -24,35 +24,6 @@ x-storage-env: &storage-env
   WEBRTC_STUN_PORT: ${WEBRTC_STUN_PORT:-3478}
 
 services:
-  # Optional host command; install explicitly with --profile operator run.
-  foc-host-init:
-    profiles: [operator]
-    image: ghcr.io/wongyiuming/frontiercloud-gin-web@sha256:591850f193bb314885b44eb499bb38913dbf583a1a11c99e9a201cd286e593b4
-    user: "0:0"
-    entrypoint: ["/bin/sh", "/app/operator/install-foc.sh"]
-    command: ["auto"]
-    environment:
-      FOC_COMPOSE_INSTALL: "1"
-      FOC_AUTOMATIC_PROJECT: "1"
-      FOC_OPERATOR_REVISION: 7fa1be5e6b8e2dde09421b4958e5b689a9e3040b
-    labels:
-      frontiercloud.foc-bootstrap: "1"
-    restart: "no"
-    network_mode: none
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    pids_limit: 32
-    cpus: 0.10
-    mem_limit: 128m
-    memswap_limit: 128m
-    volumes:
-      - {type: bind, source: /usr, target: /host/usr, read_only: true, bind: {create_host_path: false}}
-      - {type: bind, source: /etc, target: /host/etc, read_only: true, bind: {create_host_path: false}}
-      - {type: bind, source: /usr/local/bin, target: /usr/local/bin, bind: {create_host_path: false}}
-      - {type: bind, source: /usr/local/lib/frontiercloud, target: /usr/local/lib/frontiercloud}
-      - {type: bind, source: /etc/frontiercloud, target: /etc/frontiercloud}
-
   secrets-init:
     <<: *storage-image
     user: "0:0"

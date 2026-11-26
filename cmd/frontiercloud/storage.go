@@ -56,35 +56,21 @@ func newStorageHTTP(settings config.Config, s runtimeHTTP) (*gin.Engine, func() 
 	httpapi.RegisterNodeCertificate(router, settings, s.Resolver, s.Control)
 	httpapi.RegisterNodeMedia(router, settings, s.Resolver, s.Control, s.Media)
 	httpapi.RegisterNodeStorage(router, settings, s.Resolver, s.Control, s.Media)
-	closeMigration := func() error { return nil }
-	if peers, ok := s.Database.Pool().(store.MigrationPeerRepository); ok {
-		httpapi.RegisterNodeMigrationControl(router, settings, s.Resolver, s.Control, s.Media, peers)
-		closeMigration = httpapi.RegisterNodeMigrationData(router, settings, s.Resolver, s.Control, s.Media, s.Recordings, peers)
-	}
 	closeInventory, err := httpapi.RegisterNodePhysicalInventory(router, settings, s.Resolver, s.Control, s.Database.Pool().(store.PhysicalInventoryRepository), s.Media.InventoryRoot(), s.Recordings.InventoryRoot())
 	if err != nil {
-		return nil, nil, errors.Join(err, closeMigration(), closeRetirementGate())
-	}
-	closeContent, err := httpapi.RegisterNodeContentObservation(router, settings, s.Resolver, s.Control, s.Database.Pool().(store.ManagedPhysicalRepository), s.Media, s.Recordings)
-	if err != nil {
-		return nil, nil, errors.Join(err, closeInventory(), closeMigration(), closeRetirementGate())
-	}
-	closeBackupObservation, err := httpapi.RegisterNodeBackupObservation(router, settings, s.Resolver, s.Control, s.Database.Backups())
-	if err != nil {
-		return nil, nil, errors.Join(err, closeContent(), closeInventory(), closeMigration(), closeRetirementGate())
+		return nil, nil, errors.Join(err, closeRetirementGate())
 	}
 	closeRetirement, err := httpapi.RegisterNodeRetirementPeer(router, settings, s.Resolver, s.Control, s.Database.Pool(), s.Media, s.Recordings)
 	if err != nil {
-		return nil, nil, errors.Join(err, closeBackupObservation(), closeContent(), closeInventory(), closeMigration(), closeRetirementGate())
+		return nil, nil, errors.Join(err, closeInventory(), closeRetirementGate())
 	}
 	httpapi.RegisterNodeRecordings(router, settings, s.Resolver, s.Control, s.Recordings)
-	httpapi.RegisterNodeBackups(router, settings, s.Resolver, s.Control, s.Database.Backups())
 	if err := installStorageSelectedOwner(settings, s, router); err != nil {
-		return nil, nil, errors.Join(err, closeRetirement(), closeBackupObservation(), closeContent(), closeInventory(), closeMigration(), closeRetirementGate())
+		return nil, nil, errors.Join(err, closeRetirement(), closeInventory(), closeRetirementGate())
 	}
 	logsReady = true
 	return router, func() error {
-		return errors.Join(closeProjectLogs(), closeLogReplica(), closeRetirement(), closeBackupObservation(), closeContent(), closeInventory(), closeMigration(), closeRetirementGate())
+		return errors.Join(closeProjectLogs(), closeLogReplica(), closeRetirement(), closeInventory(), closeRetirementGate())
 	}, nil
 }
 

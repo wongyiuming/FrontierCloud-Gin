@@ -2,12 +2,13 @@ package httpapi
 
 import (
 	"bytes"
-	"github.com/gin-gonic/gin"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 	"io"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 )
 
 func TestBusinessTrafficCountsStreamingBytesBeforeRequestCompletion(t *testing.T) {
@@ -38,14 +39,14 @@ func TestBusinessTrafficCountsStreamingBytesBeforeRequestCompletion(t *testing.T
 	}
 }
 
-func TestMigrationAndObservationTrafficCannotBlockTheirOwnResume(t *testing.T) {
+func TestLogArchiveAndObservationTrafficDoNotAffectBusinessLoad(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	now := time.Unix(1800000000, 0)
 	m := businesstraffic.New(func() time.Time { return now })
 	now = now.Add(businesstraffic.LowInterval)
 	router := gin.New()
 	router.Use(BusinessTrafficMiddleware(m))
-	for _, route := range []string{"/internal/v1/resource-migration/peer-read", "/internal/v1/resource-migration/data/pull", "/api/v1/media/admin/nodes/migrations/task", "/api/v1/media/admin/nodes"} {
+	for _, route := range []string{"/internal/v1/log-archive", "/internal/v1/heartbeat", "/api/v1/media/admin/nodes"} {
 		router.Any(route, func(c *gin.Context) {
 			io.Copy(io.Discard, c.Request.Body)
 			c.Writer.Write(bytes.Repeat([]byte("x"), 1<<20))
@@ -66,6 +67,6 @@ func TestMigrationAndObservationTrafficCannotBlockTheirOwnResume(t *testing.T) {
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", route, nil))
 	}
 	if m.Snapshot().CanRun {
-		t.Fatal("Relay business reads did not yield migration")
+		t.Fatal("Relay business reads did not suspend background archive transfers")
 	}
 }

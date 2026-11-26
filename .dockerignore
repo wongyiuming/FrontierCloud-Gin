@@ -38,14 +38,7 @@ main.py
 pyproject.toml
 tests/
 scripts/
-!scripts/
-scripts/*
-!scripts/foc
-!scripts/install-foc.sh
 docs/
-!docs/operator-manual.md
-!docs/operator-upgrade.md
-!docs/operator-recovery-sets.md
 .fc-deployment.json
 .fc-images.json
 .fc-install.lock/

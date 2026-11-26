@@ -45,6 +45,8 @@ let loseCompleteResponse = false;
 let savedOwnerReceipt;
 let unexpectedTicket = false;
 let losePrepareResponse = false;
+let existingNames = [];
+let occupiedDuringPrepare = false;
 let s3Status = 'published';
 let denyRecoveryWrite = false;
 const recoveryRecords = new Map();
@@ -84,6 +86,7 @@ const context = {
     showModal() {}, clearMediaSelection() {},
     async api(url, options = {}) {
         requests.push({url, body: options.body ? JSON.parse(options.body) : undefined});
+        if (url.includes('/media/admin/tree?')) return {items: existingNames.map(name => ({name}))};
         if (url.endsWith('/storage-pool')) {
             if (initialPool) await initialPool;
             return {standalone: !context.clusterUpload, upload_destinations: destinations, selected_upload: selectedProtocol};
@@ -100,6 +103,9 @@ const context = {
         if (url.includes('/upload/selected/')) {
             const last = requests.findLast(request => request.url.endsWith('/selected/prepare'));
             const id = last.body.upload_id;
+            if (url.endsWith('/prepare') && occupiedDuringPrepare) {
+                throw Object.assign(new Error('同名资源已存在'), {status: 409, responseData: {code: 'upload_name_occupied'}});
+            }
             if (url.endsWith('/prepare') && selectedTransport === 'S3') {
                 const task = storedS3().find(value => value.id === id);
                 assert(task?.selected && retained.has(task.cipherName), 'ciphertext and recovery record precede prepare');
@@ -313,7 +319,26 @@ for (const {options} of selectedTransfers) {
 }
 assert.equal(context.activeUploadRequests.size, 0);
 
+loseOwnerResponse = false;
+loseCompleteResponse = false;
+existingNames = ['a.mp3', 'b.mp3'];
+const beforeDuplicateBatch = {requests: requests.length, encryption: encryptedCalls, transfers: selectedTransfers.length};
+await context.runUploadTask([file, {...file, name: 'b.mp3'}, {...file, name: 'new.mp3'}]);
+assert.deepEqual(results.slice(-3).map(result => result[1]), ['skip', 'skip', 'ok']);
+assert.equal(encryptedCalls, beforeDuplicateBatch.encryption + 1, 'known duplicate files are never encrypted');
+assert.equal(selectedTransfers.length, beforeDuplicateBatch.transfers + 1, 'only the new file reaches storage');
+assert.equal(requests.slice(beforeDuplicateBatch.requests).filter(request => request.url.includes('/media/admin/tree?')).length, 1);
+assert.equal(node('uploadSummary').textContent, '完成：成功 1，失败 0，跳过 2');
+existingNames = [];
+occupiedDuringPrepare = true;
+const transferBeforeRace = selectedTransfers.length;
+await context.runUploadTask([file]);
+assert.equal(results.at(-1)[1], 'skip');
+assert.equal(selectedTransfers.length, transferBeforeRace, 'a new conflicting name never receives bytes');
+occupiedDuringPrepare = false;
+
 selectedTransport = 'Relay';
+loseCompleteResponse = true;
 loseOwnerResponse = false;
 savedOwnerReceipt = {receipt: {blob_id: 'saved-owner-blob'}, signature: 'saved-owner-signature'};
 const replayStart = requests.length;
@@ -374,7 +399,7 @@ losePrepareResponse = true;
 await context.runUploadTask([s3File]);
 const lost = storedS3()[0];
 assert.match(results.at(-1)[2], /prepare response lost/);
-assert.equal(lost.id, requests[beforeLostPrepare].body.upload_id);
+assert.equal(lost.id, requests.slice(beforeLostPrepare).find(request => request.url.endsWith('/selected/prepare')).body.upload_id);
 assert.equal(cleanupCalls, beforeLostCleanup);
 assert(retained.has(lost.cipherName));
 assert(!recoveryRecords.get(recoveryKey).includes('signed-preparation'));

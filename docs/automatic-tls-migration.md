@@ -26,7 +26,7 @@ The first conversion and later updates are operator-maintained Compose
 operations; preserve both certificate services and verify the actual serving
 certificate before reopening traffic. Across an old topology or database
 generation, recovery requires the independent old Compose/database copy. See
-[operator-managed releases](master-self-release.md).
+[operator-managed releases](compose-rebuild.md).
 
 Before changing topology, retain an independent cold recovery copy of database,
 media, runtime secrets, node identity, pairing relationships, original Compose
@@ -35,54 +35,10 @@ uploads, streams and mutations through the existing maintenance commands. A
 certificate backup alone is not a business-data recovery backup. Do not use
 `docker compose down -v`, remove identity files or recreate database volumes.
 
-### Previously product-managed certificate volumes
-
-The controller recognizes the previous private `current.json` generation layout
-inside its fixed private volume. It verifies chain, DNS name, time and key before
-adopting the pair into CertMagic. A valid existing P-256 ACME account is reused;
-invalid assets remain available for offline recovery and are never trusted.
-Preserve the old named volume by mapping the new `certificate_state` volume to
-that exact existing volume. This is storage migration, not a user-selectable
-certificate path. Remove the old optional certificate overlay and run only one
-controller against that volume.
-
-### Previously external certificates
-
-`scripts/ops/stage_legacy_tls.py` is an optional one-time operator script. It
-discovers the current owned container mounts, verifies its currently served
-public-CA HTTPS identity, saves a private recovery archive, and stages that same
-identity in a **new** project certificate volume. It accepts project, exact
-published revision and backup destination; it accepts no certificate/key paths
-or uploaded material. It refuses an existing target volume, ambiguous replicas,
-unmounted assets, untrusted HTTPS or a certificate different from the live leaf.
-It leaves existing services and certificates intact. Run it on the original
-node from a reviewed repository checkout, with the exact target image already
-pulled and verified. The script shares the publisher's current schema-generation
-gate and rejects both old and future-generation images. Go performs final
-chain/key validation during adoption; staging alone is not migration success.
-
-Keep the exact Compose project and all business/storage mounts. Remove retired
-SSL_CERT_PATH, SSL_KEY_PATH, STORAGE_TLS_CERT, STORAGE_TLS_KEY, ACME_WEBROOT and
-old optional certificate overlays. Preserve old configuration only in the
-protected recovery copy. Retired certificate variables produce name-only
-warnings and never select files. Nonstandard HTTP_PORT/HTTPS_PORT values fail
-startup. No certificate upload, path selector or manual renew control is added.
-
-Under maintenance, stop the old certificate controller if present; start the
-new certificate-init/controller and then replace consumers using the new
-Compose definition. Business Nginx remains ACME-only until a verified generation
-is available. Storage remains alive but fails TLS handshakes until ready.
-Require `docker compose exec -T web /app/frontiercloud certificate-ready`, the
-actual public HTTPS fingerprint and application readiness before reopening.
-On failure retain maintenance, stop new components and restore the original
-Compose/images/mounts from the independent copy. Never downgrade to plaintext or
-disable trust checks to finish a migration.
-
-Changing a Direct Storage endpoint from 8443 to 443 additionally requires the
-existing fenced `storage-endpoint` / Master `storage-rebind` operation while
-quiescent. Preserve the same node identity and relationship; update its transport
-profile consistently. Certificate migration does not authorize database edits
-or silently changing resource mode.
+Use the certificate volumes created by the current Compose project. When
+rebuilding a deployment, restore certificate data only when it was prepared
+for the target release, or let the certificate controller obtain a new
+certificate. See [Compose rebuild](compose-rebuild.md).
 
 ## Restore and relocation
 

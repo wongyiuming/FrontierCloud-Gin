@@ -54,7 +54,7 @@ and GID so the normal application account can observe and lock them.
 Native processes check this marker before initialization or schema mutation,
 before each HTTP admission, and periodically during their lifecycle. A closed
 or unsafe marker cancels the runtime context. HTTP requests, startup recovery,
-security publication, global delete, recording and backup workers are drained;
+security publication, global delete, and recording workers are drained;
 handlers and background workers finish cleanup before service resources close
 and the lifecycle lease is released. A handler that ignores cancellation keeps
 the offline command waiting rather than producing a false successful proof.
@@ -88,35 +88,6 @@ recovered database/filesystem atomically, or grants Master/Follower promotion.
 The existing startup refusal for incomplete cluster roles remains unchanged.
 Restore, recording-ledger adoption, operator upgrades and native five-node acceptance are
 separate unfinished gates.
-
-## Registered Follower storage adoption
-
-After stopping **all** legacy/background/remote writers independently, enter
-native maintenance and run with the same configured database and media volume:
-
-```sh
-frontiercloud adopt-storage --relationship <current-active-upstream-id> --confirm-node-id <current-follower-id> --wait-seconds 300
-```
-
-The closed maintenance fence is required and remains closed on success or
-failure. No schema is initialized. A bounded inventory of at most 5000 SQL
-registered audio/video objects must match every regular physical file under
-`music` and `vido`. Symlinks, unregistered/missing files, private staging or
-recovery journals, pending logical operations and conflicting publication
-ledgers reject the operation. Each registered file is hashed with bounded
-buffers under the exclusive native media lease; SQL atomically rechecks the
-current Follower identity, active upstream, complete object set and counters.
-
-Only missing exact-size publication receipts and their audit records are added.
-No bytes or existing media IDs/paths are changed, no quota is recharged/refunded,
-and no relationship is recreated. Identical replay adds zero receipts. Existing
-native receipt conflicts and orphan receipts fail closed. Legacy registered
-objects without an adoption receipt cannot be deleted/refunded by native
-storage; read access does not silently manufacture a deletion ledger.
-
-This proves local registered-file bookkeeping, **not** a digest authenticated by
-a former Master or stopping a writer that ignores native leases. It does not
-adopt historical recordings, change roles, restore a backup or resume service.
 
 ## Completed native rename history
 

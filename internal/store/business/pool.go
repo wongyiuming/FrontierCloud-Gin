@@ -62,8 +62,7 @@ func (r *Repository) initializeAuxMembers(ctx context.Context, q queryer, id str
 	if _, err := q.ExecContext(ctx, r.ignoreInsert()+" INTO cluster_compute_members(member_id,enabled,worker_slots,available_slots,cpu_percent,memory_available_bytes,capabilities,updated_at) VALUES (?,0,0,0,0,0,'[]',?)", id, now); err != nil {
 		return err
 	}
-	_, err := q.ExecContext(ctx, r.ignoreInsert()+" INTO cluster_backup_members(member_id,enabled,generation,last_success,lag_seconds,checksum,state,updated_at) VALUES (?,0,0,0,0,'','disabled',?)", id, now)
-	return err
+	return nil
 }
 func peerInteger(summary map[string]any, name string) int64 {
 	var result int64
@@ -283,8 +282,8 @@ func (r *Repository) ConfigureMember(ctx context.Context, id string, c store.Res
 			return nodeConflict("S3 configuration uses its revision-bound adapter")
 		}
 		if id == node.ID {
-			if !c.Storage.Enabled || c.Backup.Enabled {
-				return nodeConflict("Master Local storage is mandatory and cannot be a backup target")
+			if !c.Storage.Enabled {
+				return nodeConflict("Master Local storage is mandatory")
 			}
 		} else {
 			var state string
@@ -317,14 +316,7 @@ func (r *Repository) ConfigureMember(ctx context.Context, id string, c store.Res
 				return err
 			}
 		}
-		backupEnabled := 0
-		if c.Backup.Enabled {
-			backupEnabled = 1
-		}
-		if _, err = q.ExecContext(ctx, "UPDATE cluster_backup_members SET state=CASE WHEN ?=0 THEN 'disabled' WHEN enabled=0 THEN 'pending' ELSE state END,enabled=?,updated_at=? WHERE member_id=?", backupEnabled, backupEnabled, time.Now().Unix(), id); err != nil {
-			return err
-		}
-		detail := map[string]any{"member_id": id, "storage_enabled": c.Storage.Enabled, "allocated_bytes": c.Storage.Allocation, "compute_enabled": false, "worker_slots": 0, "backup_enabled": c.Backup.Enabled}
+		detail := map[string]any{"member_id": id, "storage_enabled": c.Storage.Enabled, "allocated_bytes": c.Storage.Allocation, "compute_enabled": false, "worker_slots": 0}
 		relation := ""
 		if member.RelationshipID != nil {
 			relation = *member.RelationshipID
@@ -338,15 +330,14 @@ func (r *Repository) MemberConfiguration(ctx context.Context, id string) (c stor
 		return
 	}
 	if kind == "S3" {
-		return c, nodeConflict("S3 storage has no native worker or backup configuration")
+		return c, nodeConflict("S3 storage has no native worker configuration")
 	}
-	var enabled, backup int
-	err = r.db.QueryRowContext(ctx, "SELECT s.storage_enabled,s.allocated_bytes,COALESCE(b.enabled,0) FROM cluster_storage_members s LEFT JOIN cluster_backup_members b ON b.member_id=s.member_id WHERE s.member_id=?", id).Scan(&enabled, &c.Storage.Allocation, &backup)
+	var enabled int
+	err = r.db.QueryRowContext(ctx, "SELECT storage_enabled,allocated_bytes FROM cluster_storage_members WHERE member_id=?", id).Scan(&enabled, &c.Storage.Allocation)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nodeConflict("unknown resource member")
 	}
 	c.Storage.Enabled = enabled != 0
-	c.Backup.Enabled = backup != 0
 	return
 }
 func (r *Repository) AcceptFollowerConfiguration(ctx context.Context, relationID string, c store.ResourceConfiguration, physicalFree int64) error {
@@ -390,12 +381,7 @@ func (r *Repository) AcceptFollowerConfiguration(ctx context.Context, relationID
 		if _, err = q.ExecContext(ctx, "UPDATE cluster_compute_members SET enabled=0,worker_slots=0,available_slots=0,capabilities='[]',updated_at=? WHERE member_id=?", current.UpdatedAt, node.ID); err != nil {
 			return err
 		}
-		backupEnabled := 0
-		if c.Backup.Enabled {
-			backupEnabled = 1
-		}
-		_, err = q.ExecContext(ctx, "UPDATE cluster_backup_members SET state=CASE WHEN ?=0 THEN 'disabled' WHEN enabled=0 THEN 'pending' ELSE state END,enabled=?,updated_at=? WHERE member_id=?", backupEnabled, backupEnabled, current.UpdatedAt, node.ID)
-		return err
+		return nil
 	})
 }
 
@@ -414,12 +400,9 @@ func (r *Repository) refreshUnchangedFollowerConfiguration(ctx context.Context, 
 		return false, err
 	}
 	defer lease.Release()
-	storageEnabled, backupEnabled := 0, 0
+	storageEnabled := 0
 	if c.Storage.Enabled {
 		storageEnabled = 1
-	}
-	if c.Backup.Enabled {
-		backupEnabled = 1
 	}
 	matched := false
 	err = r.withRelation(ctx, relationID, func(q queryer, node store.NodeIdentity, relation store.Relationship) error {
@@ -433,13 +416,11 @@ func (r *Repository) refreshUnchangedFollowerConfiguration(ctx context.Context, 
 		var member string
 		err := q.QueryRowContext(ctx, `SELECT s.member_id FROM cluster_storage_members s
 			JOIN cluster_compute_members c ON c.member_id=s.member_id
-			JOIN cluster_backup_members b ON b.member_id=s.member_id
 			WHERE s.member_id=? AND s.member_kind='Follower' AND s.transport='Local'
 			AND s.storage_enabled=? AND s.writable=? AND s.allocated_bytes=? AND s.health='online'
 			AND s.used_bytes<=s.allocated_bytes AND s.reserved_bytes<=s.allocated_bytes-s.used_bytes
-			AND c.enabled=0 AND c.worker_slots=0 AND c.available_slots=0 AND c.capabilities='[]'
-			AND b.enabled=? AND (b.enabled=1 OR b.state='disabled')`+r.lock(),
-			node.ID, storageEnabled, storageEnabled, c.Storage.Allocation, backupEnabled).Scan(&member)
+			AND c.enabled=0 AND c.worker_slots=0 AND c.available_slots=0 AND c.capabilities='[]'`+r.lock(),
+			node.ID, storageEnabled, storageEnabled, c.Storage.Allocation).Scan(&member)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -483,7 +464,6 @@ func (r *Repository) FollowerSummary(ctx context.Context, physicalFree, physical
 		}
 	}
 	storage := map[string]any{"enabled": false, "allocated_bytes": int64(0), "used_bytes": int64(0), "reserved_bytes": int64(0), "physical_free_bytes": physicalFree, "physical_total_bytes": physicalTotal, "project_used_bytes": int64(0), "current_allocated_bytes": int64(0)}
-	backup := map[string]any{"enabled": false, "generation": 0, "last_success": 0, "lag_seconds": 0, "checksum": "", "state": "disabled", "last_size_bytes": 0, "recovery_points": 0, "last_attempt": 0, "last_attempt_state": "disabled"}
 	if found {
 		storage["enabled"] = member.Enabled != 0
 		storage["allocated_bytes"] = member.Allocation
@@ -491,40 +471,11 @@ func (r *Repository) FollowerSummary(ctx context.Context, physicalFree, physical
 		storage["reserved_bytes"] = member.Reserved
 		storage["project_used_bytes"] = member.Used
 		storage["current_allocated_bytes"] = member.Allocation
-		for k, v := range member.Backup {
-			backup[k] = v
-		}
-		if enabled := peerInteger(backup, "enabled"); enabled != 0 {
-			backup["enabled"] = true
-			backup["lag_seconds"] = max(0, time.Now().Unix()-peerInteger(backup, "last_success"))
-		} else {
-			backup["enabled"] = false
-		}
-		var readyCount int
-		if err = r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM cluster_business_backups WHERE state='ready'").Scan(&readyCount); err != nil {
-			return nil, err
-		}
-		backup["recovery_points"] = readyCount
-		var size, attempt int64
-		var attemptState string
-		err = r.db.QueryRowContext(ctx, "SELECT size_bytes FROM cluster_business_backups WHERE state='ready' ORDER BY updated_at DESC LIMIT 1").Scan(&size)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		backup["last_size_bytes"] = size
-		err = r.db.QueryRowContext(ctx, "SELECT updated_at,state FROM cluster_business_backups ORDER BY updated_at DESC LIMIT 1").Scan(&attempt, &attemptState)
-		if errors.Is(err, sql.ErrNoRows) {
-			attemptState = "pending"
-		} else if err != nil {
-			return nil, err
-		}
-		backup["last_attempt"] = attempt
-		backup["last_attempt_state"] = attemptState
 		if _, err = r.db.ExecContext(ctx, "UPDATE cluster_storage_members SET physical_free_bytes=?,updated_at=? WHERE member_id=?", physicalFree, time.Now().Unix(), row.ID); err != nil {
 			return nil, err
 		}
 	}
-	return map[string]any{"storage": storage, "compute": map[string]any{"enabled": false, "worker_slots": 0, "available_slots": 0, "cpu_percent": 0, "memory_available_bytes": 0, "capabilities": []string{}}, "backup": backup}, nil
+	return map[string]any{"storage": storage, "compute": map[string]any{"enabled": false, "worker_slots": 0, "available_slots": 0, "cpu_percent": 0, "memory_available_bytes": 0, "capabilities": []string{}}}, nil
 }
 func (r *Repository) Members(ctx context.Context) ([]store.StorageMember, error) {
 	rows, err := r.db.QueryContext(ctx, "SELECT "+memberColumns+" FROM cluster_storage_members ORDER BY member_kind,member_id")
@@ -555,13 +506,8 @@ func (r *Repository) Members(ctx context.Context) ([]store.StorageMember, error)
 			*v = member.StorageMember
 			continue
 		}
-		v.Draining, err = r.migrationDraining(ctx, r.db, v.ID)
-		if err != nil {
-			return nil, err
-		}
 		v.CurrentAllocation, v.ProjectUsed = v.Allocation, v.Used
 		v.Compute = map[string]any{}
-		v.Backup = map[string]any{}
 		var enabled, slots, available, cpu int
 		var memory, updated int64
 		var capabilities []byte
@@ -572,18 +518,6 @@ func (r *Repository) Members(ctx context.Context) ([]store.StorageMember, error)
 				return nil, err
 			}
 			v.Compute = map[string]any{"member_id": v.ID, "enabled": enabled, "worker_slots": slots, "available_slots": available, "cpu_percent": cpu, "memory_available_bytes": memory, "capabilities": values, "updated_at": updated}
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		var generation, lastSuccess, lag int64
-		var checksum, state string
-		err = r.db.QueryRowContext(ctx, "SELECT enabled,generation,last_success,lag_seconds,checksum,state,updated_at FROM cluster_backup_members WHERE member_id=?", v.ID).Scan(&enabled, &generation, &lastSuccess, &lag, &checksum, &state, &updated)
-		if err == nil {
-			v.Backup = map[string]any{"member_id": v.ID, "enabled": enabled, "generation": generation, "last_success": lastSuccess, "lag_seconds": lag, "checksum": checksum, "state": state, "updated_at": updated}
-			if state == "receiving" || state == "failed" || state == "ready" {
-				v.Backup["last_attempt"] = updated
-				v.Backup["last_attempt_state"] = state
-			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}

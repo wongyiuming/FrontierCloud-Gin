@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const elements = new Map();
 class Element {
     constructor(tag = 'div') {
-        this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.value = '';
+        this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.style = {}; this.value = '';
         this.classList = {toggle() {}, contains: () => false}; this.textContent = '';
     }
     set id(value) { this._id = value; elements.set(value, this); }
@@ -41,7 +41,7 @@ let pool = {members: [native, member], physical_total_bytes: null, physical_free
 let s3Unavailable = false;
 let s3Gate = null;
 let s3Mode = 'legacy';
-const dynamicIDs = new Set(['nodeS3Creation', 'nodeRoutingCards', 'nodeBackupCards', 'nodeSettingsCards']);
+const dynamicIDs = new Set(['nodeS3Creation', 'nodeRoutingCards']);
 const context = {document: {getElementById: id => dynamicIDs.has(id) ? (elements.get(id) || null) : node(id), createElement: tag => new Element(tag), createTextNode: text => ({textContent: text})},
     console, Date, Map, Set, AbortController, setTimeout, setInterval, clearInterval,
     requestHeaders: () => ({'X-CSRF-Token': 'control-only'}), window: {confirm: () => true, getSelection: () => ''},
@@ -69,6 +69,12 @@ assert.equal(node('storagePoolSummary').textContent,
     'Storage Pool · 物理容量未知 · 已使用 / 已分配 1.00 GiB / 4.00 GiB',
     'unknown aggregate physical capacity must retain independent logical usage and allocation');
 assert(!node('nodeIdentity').textContent.includes('private-master-id'));
+const nativeCard = node('nodeRelationships').children.find(value => walk(value).some(child => child.textContent === 'Master Local'));
+const nativeHeader = walk(nativeCard).find(value => value.tagName === 'HEADER');
+assert(!walk(nativeCard).some(value => value.textContent === '更新本机配额'));
+nativeHeader.onclick();
+assert(walk(nativeCard).some(value => value.textContent === '更新本机配额'), 'native settings are inside the owning node card');
+
 const card = node('nodeRelationships').children.find(value => walk(value).some(child => child.textContent === '上海对象存储'));
 assert(walk(card).some(value => value.textContent === '上海对象存储'));
 assert(walk(card).some(value => value.textContent === 'https://s3.example.cn'));

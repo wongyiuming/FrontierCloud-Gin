@@ -60,7 +60,7 @@ func TestFollowerHeartbeatRefreshesCapacityDuringOwnerStream(t *testing.T) {
 	var applied store.ResourceConfiguration
 	applied.Storage.Enabled = true
 	applied.Storage.Allocation = 3 * store.GiB
-	applied.Backup.Enabled = true
+	applied.Storage.Allocation += store.GiB
 	if err := repo.AcceptFollowerConfiguration(ctx, relID, applied, 10*store.GiB); err != nil {
 		t.Fatal(err)
 	}

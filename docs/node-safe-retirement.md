@@ -1,42 +1,14 @@
 # Safe node retirement
 
-The expanded Nodes details and `foc node retire` use the same Master service.
-Retirement applies to one exact downstream Storage NodeID. It retains the node
-identity, database, audit history, containers and volumes. It never uninstalls a
-node, wipes storage, reassigns a backup or rotates the local identity.
+Retire an exact downstream Storage NodeID from the Admin GUI. Retirement retains
+the node identity, database, audit history, containers and volumes.
 
-## Operator workflow
-
-1. Complete or cancel migrations through their ordinary task controls. Resolve
-   uploads, recordings, migration workers, reservations and active read dependencies.
-2. Run the node card's read-only retirement check, or:
-
-   ```text
-   fc --json node retire check NODE_ID --master https://master.example --credential-stdin
-   ```
-
-   Supply the existing Admin or temporary credential through standard input.
-   `--ca-file FILE` adds an explicit trusted public CA; TLS verification remains
-   enabled. Credentials and private keys are never command arguments.
-3. Inspect every reported blocker. Unknown files require investigation, not
-   manual deletion just to make the report pass. Backup generations, chunks and
-   placement remain blockers: an observed backup checksum alone does not prove
-   that replacement and retention requirements have been met.
-4. Use the safe retirement confirmation button and enter the exact source NodeID, or:
-
-   ```text
-   fc --json node retire apply NODE_ID --confirm-node-id NODE_ID --master https://master.example --credential-stdin
-   ```
-
-   The server performs a fresh observation. A previous report is not an approval
-   token and is never accepted as physical clearance.
-
-Apply exits `0` only for a completed, identity-bound retirement receipt. Exit `1`
-means the operation is blocked or incomplete; any established fence remains in
-place. Exit `2` means invalid input, authentication, transport or an invalid
-response. The GUI shows a retry action for a fenced relationship. Use the same
-Master, relationship and NodeID to retry. A lost response does not authorize
-resetting, re-pairing or clearing the fence.
+1. Resolve active uploads, recordings and any remaining assigned resources.
+2. Run the read-only retirement check in the node card and investigate all
+   blockers, including unknown files.
+3. Select safe retirement and enter the exact NodeID. The Master runs a fresh
+   inspection before fencing the relationship. Use the retry action on the same
+   relationship if the operation was interrupted.
 
 ## Durable protocol
 
@@ -55,7 +27,7 @@ durable resource admission reject this state. Failed observations leave the
 fence in SQL; neither a timeout nor a restart reopens it.
 
 The peer's `complete` action joins all previously admitted internal HTTP work
-and queued native migration jobs through a pinned OS request lease. It then
+through a pinned OS request lease. It then
 holds the native media and recording mutation barriers while scanning the real
 data/media/recording roots and rechecking the database under the writer
 transaction. Native readers and writers must finish before completion. Owned
@@ -65,7 +37,7 @@ that authenticated before fencing cannot create a new stage after completion.
 Completion stores a durable `revoked` tombstone with `fenced_at`, `completed_at`,
 Master, member and relationship identities. The Master commits its corresponding
 tombstone only after verifying the peer's authenticated receipt. The old
-credential cannot resume heartbeat, uploads, recordings, migration or other
+credential cannot resume heartbeat, uploads, recordings or other
 ordinary work. Its narrowly scoped retirement authentication can retrieve or
 replay the existing receipt after a lost acknowledgement. Nonces still prevent
 request replay; retries sign fresh requests. Repeated completion does not create
@@ -95,19 +67,6 @@ locks must be idle. The long-lived node control lock is recognized only when
 this service holds the exact scanned inode; foreign lock owners, changed bytes,
 replacement inodes and a missing held filename remain blockers.
 
-Terminal migration checkpoints additionally require strict native journal
-decoding, idle blob leases, absent staging leftovers and matching durable
-task/unit/object receipts. Published checkpoints must have retired their private
-anchor after the configured grace. Cancellation-only receipts cannot be used as
-publication evidence. Merely setting a task's label to completed or cancelled
-does not satisfy these checks.
-
-Generation-seven migration history is reconciled in bounded pages. Admitted
-plan headers, immutable bindings, object and proof digests, unit counts, bytes
-and terminal checkpoints must agree with the task. Orphan headers, bindings or
-path indexes block retirement. Preview caches have no migration authority and
-may remain after expiry; valid terminal bindings remain as audit history.
-
 The three inventory roots are the actual runtime mounts. Old copies left behind
 after a mount change remain visible blockers. Filesystem free-space observations
 may share one underlying device and must not be added together. Retained bytes
@@ -123,36 +82,8 @@ Nginx-served media is rejected by final retirement because its readers do not
 participate in the native service barriers. Offline peers and older peers that
 cannot produce the required inventory or retirement receipt cannot complete.
 
-## Validation evidence
+## Validation
 
-The isolated development run in
-[the joint race log](audits/2026-10-12-paged-migration-second.txt) passed the
-actual HMAC handler test that pauses after authorization, persists the fence,
-refuses completion while the handler is active, and rejects its subsequently
-created unknown file during the final scan. It also passed independent-runtime
-lease exclusion, changed-inode rejection, held native readers, lost peer commit
-acknowledgement, retained key tampering and the already-admitted upload test that
-checks for zero new stage files after retirement. Native upload recovery and
-cancellation regressions ran in the same batch.
-
-[The client and CLI race log](audits/2026-10-12-parallel-retirement-second.txt)
-covers TLS/cookie/CSRF use, exact NodeID confirmation, valid completed-history
-retries and rejection of foreign, future or unfinished receipts. The local
-`node tests/node_retirement_ui_smoke.mjs` DOM fixture exercises confirmation,
-the shared apply API, persisted-fence retry and the completed history display.
-That fixture does not constitute native browser acceptance.
-
-[The subsequent TLS and Redis integration log](audits/2026-10-12-paged-cli-retirement-tls.txt)
-records the Admin retirement tests against actual Redis, including anonymous and
-CSRF rejection, exact confirmation, bounded requests and shared busy admission.
-It also records the generation-seven plan-history test: preview caches remain
-legal, corrupted admitted manifests and orphaned rows block, and valid terminal
-bindings remain retained. Native fleet acceptance is recorded separately by the
-integration run.
-
-[The retained-native marker tests](audits/2026-10-12-retirement-native-markers.txt)
-and [the held-control-lock regression](audits/2026-10-12-retirement-native-markers-second.txt)
-verify actual vault-sealed startup provenance and fixed file identities, including
-same-byte replacements, foreign NodeIDs, busy startup locks and disappearance of
-the scheduler's held lock. Native receipt recording precedes HTTP registration,
-so legitimate startup files are pinned without accepting arbitrary filenames.
+Run the native node retirement tests and the Admin GUI fixture
+`node tests/node_retirement_ui_smoke.mjs`. The DOM fixture covers exact NodeID
+confirmation, fence retry and the completed history display.

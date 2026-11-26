@@ -214,9 +214,6 @@ func inspectRetirementRoots(ctx context.Context, data, mediaRoot, recordingRoot 
 							}
 							fact.Blocking = false
 						} else {
-							if fact.Category == "migration_material" {
-								fact, _ = retirementCheckpointInventory(ctx, roots[scope], repo, relationship, member, master, scope, entry, fact)
-							}
 							if scope == "media" {
 								var owned bool
 								fact, owned = nativeState.controlLease(roots[scope], entry, fact)

@@ -15,13 +15,7 @@ fi
 test "$(git rev-parse --verify "$revision^{commit}")" = "$revision"
 git cat-file -e "$revision:Dockerfile.gin"
 # Never send .env, data, keys, untracked files, .git or mutable source changes.
-paths=(Dockerfile Dockerfile.gin go.mod go.sum cmd internal migrations protocol static nginx docker-compose.yaml docker-compose.storage.yaml .env.example .env.storage.example docs/operator-manual.md docs/operator-upgrade.md docs/operator-recovery-sets.md scripts/foc scripts/install-foc.sh)
-if git cat-file -e "$revision:deploy/compose.foc.yaml" 2>/dev/null; then
-  paths+=(deploy/compose.foc.yaml)
-else
-  # Historical committed Dockerfiles select the old installer location.
-  paths+=(compose.foc.yaml)
-fi
+paths=(Dockerfile Dockerfile.gin go.mod go.sum cmd internal migrations protocol static nginx docker-compose.yaml docker-compose.storage.yaml .env.example .env.storage.example)
 components=(web nginx)
 if [[ "$selection" == web-only ]]; then components=(web); fi
 for component in "${components[@]}"; do

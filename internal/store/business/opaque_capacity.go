@@ -280,16 +280,10 @@ func (r *Repository) reserveOpaqueCapacityTx(ctx context.Context, q queryer, key
 				return store.ErrStorageCapacity
 			}
 		}
-		if member.Kind != "S3" {
-			draining, err := r.migrationDraining(ctx, q, member.ID)
-			if err != nil || draining {
-				return store.ErrStorageCapacity
-			}
-		}
 		if member.Allocation < 0 || member.Used < 0 || member.Reserved < 0 || member.PhysicalFree < 0 || member.Used > member.Allocation || member.Reserved > member.Allocation-member.Used {
 			return store.ErrStorageCapacity
 		}
-		if member.Enabled == 0 || member.Writable == 0 || member.Health != "online" || member.Draining || (member.Kind != "S3" && (member.PhysicalFree < store.PhysicalReserve || member.Reserved > member.PhysicalFree-store.PhysicalReserve)) || capacity(member) < intent.Bytes {
+		if member.Enabled == 0 || member.Writable == 0 || member.Health != "online" || (member.Kind != "S3" && (member.PhysicalFree < store.PhysicalReserve || member.Reserved > member.PhysicalFree-store.PhysicalReserve)) || capacity(member) < intent.Bytes {
 			return store.ErrStorageCapacity
 		}
 		account, previousID, exists, err := r.readOpaqueCapacityAccount(ctx, q, key, member.ID, r.lock())

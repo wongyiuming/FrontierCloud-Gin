@@ -85,7 +85,7 @@ func (r *Repository) recordingAudioOwnerBinding(ctx context.Context, q queryer, 
 		return "", store.ErrNodeState
 	}
 	member, err := scanMember(q.QueryRowContext(ctx, "SELECT "+memberColumns+" FROM cluster_storage_members WHERE member_id=?"+r.lock(), memberID))
-	if err != nil || member.ID != memberID || member.Kind == "S3" || member.Enabled == 0 || member.Health != "online" || member.Draining {
+	if err != nil || member.ID != memberID || member.Kind == "S3" || member.Enabled == 0 || member.Health != "online" {
 		return "", store.ErrStorageCapacity
 	}
 	state := struct {

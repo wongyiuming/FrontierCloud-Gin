@@ -700,6 +700,25 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	if status.Code != 200 || !strings.Contains(status.Body.String(), `"completed"`) {
 		t.Fatal("status", status.Code, status.Body.String())
 	}
+	// A new upload ID must never reserve, transfer, or overwrite a committed sibling.
+	duplicate := request
+	var duplicatePrepared struct {
+		Encryption mediacrypto.Metadata `json:"encryption"`
+		Token      string               `json:"preparation_token"`
+	}
+	duplicatePreparation := requestAdmin("POST", base+"/crypto/prepare", map[string]any{"session_id": cryptoSession.SessionID, "plaintext_size": len(plain)})
+	if duplicatePreparation.Code != http.StatusOK || json.Unmarshal(duplicatePreparation.Body.Bytes(), &duplicatePrepared) != nil || duplicatePrepared.Token == "" {
+		t.Fatal("duplicate crypto prepare", duplicatePreparation.Code, duplicatePreparation.Body.String())
+	}
+	duplicate.Encryption, duplicate.Preparation = duplicatePrepared.Encryption, duplicatePrepared.Token
+	if _, err = rand.Read(idBytes); err != nil {
+		t.Fatal(err)
+	}
+	duplicate.UploadID = hex.EncodeToString(idBytes)
+	clash := requestAdmin("POST", base+"/upload/selected/prepare", duplicate)
+	if clash.Code != http.StatusConflict || !strings.Contains(clash.Body.String(), "upload_name_occupied") {
+		t.Fatalf("duplicate upload should be identified before transferring bytes: HTTP %d %s", clash.Code, clash.Body.String())
+	}
 	blobPath, err := sealedtree.BlobPath(receipt.Receipt.BlobID)
 	if err != nil {
 		t.Fatal(err)

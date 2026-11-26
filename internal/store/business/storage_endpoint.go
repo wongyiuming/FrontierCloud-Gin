@@ -30,7 +30,6 @@ func endpointIdle(ctx context.Context, q queryer) error {
 		"SELECT COUNT(*) FROM karaoke_recordings WHERE state NOT IN ('ready','deleted')",
 		"SELECT COUNT(*) FROM karaoke_users WHERE status NOT IN ('active','banned','deleted')",
 		"SELECT COUNT(*) FROM cluster_storage_members WHERE reserved_bytes<>0",
-		"SELECT COUNT(*) FROM cluster_business_backups WHERE state NOT IN ('ready','failed')",
 		"SELECT COUNT(*) FROM cluster_worker_jobs WHERE state NOT IN ('queued','complete')",
 	} {
 		var count int64
@@ -38,7 +37,7 @@ func endpointIdle(ctx context.Context, q queryer) error {
 			return err
 		}
 		if count != 0 {
-			return store.ErrBackupBusy
+			return store.ErrMaintenanceBusy
 		}
 	}
 	return nil

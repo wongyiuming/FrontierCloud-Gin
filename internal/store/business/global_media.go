@@ -127,7 +127,7 @@ func memberSite(v store.StorageMember) string {
 	return ""
 }
 func capacity(v store.StorageMember) int64 {
-	if v.Enabled == 0 || v.Writable == 0 || v.Health != "online" || v.Draining {
+	if v.Enabled == 0 || v.Writable == 0 || v.Health != "online" {
 		return 0
 	}
 	if v.Kind == "S3" && v.Transport == "S3" {
@@ -297,13 +297,6 @@ func (r *Repository) reserveEncryptedUpload(ctx context.Context, name, site, sel
 					current.SealedCredentials == "" || current.CredentialExpiresAt != 0 && current.CredentialExpiresAt <= now {
 					v.Writable = 0
 				}
-			}
-			draining, err := r.migrationDraining(ctx, q, v.ID)
-			if err != nil {
-				return err
-			}
-			if draining {
-				continue
 			}
 			if v.ID == node.ID && v.Kind == "MasterLocal" {
 				v.PhysicalFree = localPhysicalFree

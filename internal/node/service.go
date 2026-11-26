@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/backup"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certificate"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/filelease"
@@ -26,6 +25,7 @@ import (
 
 type Service struct {
 	logPolicyMu  sync.Mutex
+	traffic      *businesstraffic.Monitor
 	logHeartbeat interface {
 		Outgoing(context.Context, store.Relationship, map[string]any)
 		Incoming(context.Context, store.Relationship, map[string]any)
@@ -38,8 +38,6 @@ type Service struct {
 	pool                    store.PoolRepository
 	volume                  BusinessVolume
 	recordings              *os.Root
-	backupBuilder           *backup.Builder
-	backups                 store.BackupRepository
 	wakeup                  chan struct{}
 	certificateClient       certificate.Client
 	certificateStatus       func() certificate.View
@@ -49,7 +47,6 @@ type Service struct {
 	hostUsage               hostUsageSampler
 	storageTransport        string
 	retirementGate          *retirementRequestGate
-	traffic                 *businesstraffic.Monitor
 	peerIngressMu           sync.RWMutex
 	peerIngress             peerIngressState
 	masterAdminOrigin       string
@@ -72,14 +69,12 @@ type Service struct {
 }
 
 // Startup-only: the HTTP process owns one monitor shared by control and data.
-func (s *Service) ConfigureBusinessTraffic(m *businesstraffic.Monitor) { s.traffic = m }
 func (s *Service) ConfigureLogHeartbeat(bridge interface {
 	Outgoing(context.Context, store.Relationship, map[string]any)
 	Incoming(context.Context, store.Relationship, map[string]any)
 }) {
 	s.logHeartbeat = bridge
 }
-func (s *Service) BusinessTraffic() businesstraffic.View { return s.traffic.Snapshot() }
 
 var ErrAuthentication = errors.New("invalid relationship authentication")
 
@@ -267,7 +262,7 @@ func (s *Service) Promote(ctx context.Context, role, origin string, allocation i
 }
 
 func resourceWire(c store.ResourceConfiguration) map[string]any {
-	return map[string]any{"storage": map[string]any{"enabled": c.Storage.Enabled, "allocated_bytes": c.Storage.Allocation}, "compute": map[string]any{"enabled": false, "worker_slots": 0}, "backup": map[string]any{"enabled": c.Backup.Enabled}}
+	return map[string]any{"storage": map[string]any{"enabled": c.Storage.Enabled, "allocated_bytes": c.Storage.Allocation}, "compute": map[string]any{"enabled": false, "worker_slots": 0}}
 }
 func resourceValue(raw any) (store.ResourceConfiguration, error) {
 	var c store.ResourceConfiguration
@@ -277,18 +272,15 @@ func resourceValue(raw any) (store.ResourceConfiguration, error) {
 	}
 	storage, ok1 := v["storage"].(map[string]any)
 	compute, ok2 := v["compute"].(map[string]any)
-	backup, ok3 := v["backup"].(map[string]any)
 	enabled, ok4 := storage["enabled"].(bool)
 	allocated, ok5 := intField(storage, "allocated_bytes")
 	_, ok6 := compute["enabled"].(bool)
 	slots, ok7 := intField(compute, "worker_slots")
-	backupEnabled, ok8 := backup["enabled"].(bool)
-	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 || !ok8 || allocated < 0 || allocated > store.MaxStorageAllocation || slots < 0 || slots > 256 {
+	if !ok1 || !ok2 || !ok4 || !ok5 || !ok6 || !ok7 || allocated < 0 || allocated > store.MaxStorageAllocation || slots < 0 || slots > 256 {
 		return c, errors.New("invalid resource configuration")
 	}
 	c.Storage.Enabled = enabled
 	c.Storage.Allocation = allocated
-	c.Backup.Enabled = backupEnabled
 	return c, nil
 }
 
@@ -673,3 +665,7 @@ func (s *Service) Status(ctx context.Context) (map[string]any, error) {
 	}
 	return result, nil
 }
+
+func (s *Service) ConfigureBusinessTraffic(m *businesstraffic.Monitor) { s.traffic = m }
+
+func (s *Service) BusinessTraffic() businesstraffic.View { return s.traffic.Snapshot() }

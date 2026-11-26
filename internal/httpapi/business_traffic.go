@@ -43,16 +43,16 @@ func (w *businessWriter) WriteString(p string) (int, error) {
 
 func businessDataRequest(r *http.Request) bool {
 	p := r.URL.Path
-	if r.Method == "GET" && (p == "/api/v1/media/admin/nodes" || strings.HasPrefix(p, "/api/v1/media/admin/nodes/migrations") || strings.HasPrefix(p, "/api/v1/media/admin/nodes/migration-plans")) {
+	if r.Method == "GET" && p == "/api/v1/media/admin/nodes" {
 		return false
 	}
 	if !strings.HasPrefix(p, "/internal/v1/") {
 		return !strings.HasPrefix(p, "/health/") && p != "/health" && p != "/healthz" && p != "/readyz"
 	}
 	// Relay business reads/uploads reach Storage through internal data routes.
-	// Count those bytes too; migration, heartbeat, scans and JSON stat calls are
+	// Count those bytes too; heartbeat, scans and JSON stat calls are
 	// excluded so background transfer cannot hold its own low-traffic gate shut.
-	if strings.HasPrefix(p, "/internal/v1/media/") {
+	if strings.HasPrefix(p, "/internal/v1/media/") || strings.HasPrefix(p, "/internal/v1/opaque-media/") {
 		return r.Method == "GET" || r.Method == "HEAD"
 	}
 	if strings.HasPrefix(p, "/internal/v1/storage/") {

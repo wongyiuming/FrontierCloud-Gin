@@ -33,12 +33,11 @@ func (r *Repository) DeleteEmptySealedUser(ctx context.Context, tree *sealedtree
 			expected != nil && (current.Status != "active" || current.CreatedAt != expected.CreatedAt || current.PasswordHash != expected.PasswordHash) {
 			return store.ErrAccountConflict
 		}
-		var hasRecordings, migrating bool
-		if err = q.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM karaoke_recordings WHERE user_id=? AND state<>'deleted'),
-			EXISTS(SELECT 1 FROM migration_scopes WHERE resource_kind='recording' AND parent_path=?)`, id, id).Scan(&hasRecordings, &migrating); err != nil {
+		var hasRecordings bool
+		if err = q.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM karaoke_recordings WHERE user_id=? AND state<>'deleted')`, id).Scan(&hasRecordings); err != nil {
 			return err
 		}
-		if current.Used != 0 || hasRecordings || migrating {
+		if current.Used != 0 || hasRecordings {
 			return store.ErrUserHasRecordings
 		}
 		result, err := q.ExecContext(c, `UPDATE karaoke_users SET username='已注销',username_key=?,password_hash='!',status='deleted',quota_bytes=0,updated_at=? WHERE user_id=? AND used_bytes=0`, "deleted:"+id, time.Now().Unix(), id)
@@ -77,13 +76,6 @@ func (r *Repository) StageUserDeletion(ctx context.Context, id string, a store.K
 		found = true
 		if v.Status == "deleting" {
 			return nil
-		}
-		var migrating int
-		if err = q.QueryRowContext(ctx, "SELECT COUNT(*) FROM migration_scopes WHERE resource_kind='recording' AND parent_path=?", id).Scan(&migrating); err != nil {
-			return err
-		}
-		if migrating != 0 {
-			return store.ErrMigrationState
 		}
 		now := time.Now().Unix()
 		if _, err := q.ExecContext(ctx, "UPDATE karaoke_users SET status='deleting',updated_at=? WHERE user_id=?", now, id); err != nil {

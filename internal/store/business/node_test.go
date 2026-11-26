@@ -24,7 +24,7 @@ func TestNodePairConsumptionNonceRevocationAndHeartbeatTransactions(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			sqlDB.Exec("DELETE FROM "+table+" WHERE member_id=?", strings.Repeat("4", 32))
 		}
 		sqlDB.Exec("DELETE FROM node_request_nonces WHERE relationship_id IN (?,?)", strings.Repeat("2", 32), strings.Repeat("3", 32))

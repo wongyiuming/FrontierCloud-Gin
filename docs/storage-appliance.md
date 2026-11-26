@@ -22,22 +22,14 @@ security publisher or business-backup builder.
 
 ## Fresh installation
 
-1. Extract the public operator bundle with `scripts/get-fc.sh`; see the
-   [operator manual](operator-manual.md). No source checkout or host compilation
-   environment is required. Explicit developer builds remain separate.
-2. Copy `.env.storage.example` to `.env` and set the domain and endpoint.
-3. Point the node domain at this host and allow public HTTP-01 on TCP 80.
-   TLS_ENABLED=true automatically issues and persists its certificate; no
-   certificate paths, external tools or manually prepared keys are required.
-4. Run `./fc --role storage doctor`, then `./fc install storage`. The source-repo
-   `scripts/deploy-storage.sh` delegates to the same client. Installation refuses
-   existing state, verifies public images and pins digests before initialization.
-   After HTTPS readiness, retrieve the one-use pairing package privately with
-   `docker compose -f docker-compose.storage.yaml -f .fc-images.json exec -T web /app/frontiercloud storage-pair`.
-   Import it on the Master within five minutes. Treat it as a temporary credential.
-5. Master Admin sets storage enablement/capacity and backup enablement.
-   Direct/Relay follows the signed deployment transport profile; changing
-   transport requires an explicit quiescent redeployment and endpoint handover.
+1. Copy the reviewed revision's storage Compose file and environment example.
+2. Set the domain and endpoint in the deployment's own .env.
+3. Allow HTTP-01 on public TCP 80, then start the storage project with
+   docker compose -f docker-compose.storage.yaml up -d --wait.
+4. After verified HTTPS is ready, retrieve the five-minute pairing package using
+   docker compose -f docker-compose.storage.yaml exec -T web /app/frontiercloud storage-pair.
+5. Set storage enablement and capacity in Master Admin. Direct/Relay depends on
+   the verified deployment transport and endpoint.
 
 On fresh volumes, Compose prepares encrypted storage before starting Web.
 A Direct appliance defaults its resource origin to its verified HTTPS storage
@@ -85,25 +77,6 @@ resume the Master until the storage is healthy and its endpoint/key proof passes
 Production use requires a validated release and an operator-reviewed mount plan.
 For deliberately emptied nodes, revoke their empty relationships through Master
 Admin before removing their projects; old revocation tombstones are retained.
-
-## Cold backup
-
-The Master produces a fenced, consistent business recovery artifact. Storage
-receives bounded chunks, checks order, length and SHA-256, then atomically
-publishes a complete file under `DATA_DIRECTORY/.cold-backups`. SQLite holds
-small receiving markers and manifest metadata, not the completed backup bytes.
-The newest two ready generations are retained. A failed receive never replaces
-the previous ready generation; replay and checksum failures fail closed.
-
-This artifact is **not** full disaster recovery: it excludes private identity
-keys, node relationships and mutation journals, and does not include media.
-Keep an independent complete offline backup before migration. For SQLite,
-stop all writers and close connections before copying, or use SQLite's backup
-API / `VACUUM INTO` for a live snapshot. Copying only the `.db` file while WAL
-is active can lose committed data. For MySQL business deployments, use a
-consistent logical export; never hot-copy its data directory. InnoDB
-`mysqldump --single-transaction` requires avoiding concurrent schema changes.
-Do not start a database container on storage merely to hold a backup file.
 
 ## Retired RN preproduction
 

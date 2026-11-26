@@ -5,25 +5,17 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/backup"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/deployment"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/maintenance"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/media"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/runtimefacts"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/sitecontrol"
 	sqlitestore "github.com/wongyiuming/FrontierCloud-Gin/internal/store/sqlite"
 )
 
@@ -81,23 +73,8 @@ func TestOpaqueMasterStartupAuthenticatesIndependentSecretsVolume(t *testing.T) 
 		output.Reset()
 		return sealedTreePrepareCommand([]string{identity.ID}, &output)
 	}
-	mounts, err := inspectRetainedTreeMounts([2]string{c.DataRoot, c.SecretsDirectory})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mountProof, err := json.Marshal([2]runtimefacts.TreeBackupMount{mounts.Data, mounts.Secrets})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prepareBusiness := func(proof string) error {
-		output.Reset()
-		return prepareBusinessStateCommand([]string{"--target-master-id", identity.ID, "--mount-proof", proof}, &output)
-	}
 	if err = prepare(); err == nil {
 		t.Fatal("preparation accepted a deployment outside maintenance")
-	}
-	if err = prepareBusiness(string(mountProof)); err == nil || output.Len() != 0 {
-		t.Fatal("business preparation accepted a deployment outside maintenance")
 	}
 	if err = gate.Enter(ctx, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
@@ -118,9 +95,6 @@ func TestOpaqueMasterStartupAuthenticatesIndependentSecretsVolume(t *testing.T) 
 	if err = prepare(); err == nil {
 		t.Fatal("preparation accepted existing media")
 	}
-	if err = prepareBusiness(string(mountProof)); err == nil || output.Len() != 0 {
-		t.Fatal("business preparation accepted existing media")
-	}
 	if data, err := os.ReadFile(legacy); err != nil || string(data) != "legacy fixture" {
 		t.Fatal("refusal modified the fixture media", err)
 	}
@@ -131,27 +105,8 @@ func TestOpaqueMasterStartupAuthenticatesIndependentSecretsVolume(t *testing.T) 
 	if err = os.Remove(legacy); err != nil {
 		t.Fatal(err)
 	}
-	if err = prepareBusiness(`[]`); err == nil || output.Len() != 0 {
-		t.Fatal("business preparation accepted an invalid mount proof")
-	}
-	hold := filepath.Join(c.DataRoot, maintenance.OwnerImportHold)
-	if err := os.WriteFile(hold, nil, 0600); err != nil {
+	if err = prepare(); err != nil {
 		t.Fatal(err)
-	}
-	if err = prepareBusiness(string(mountProof)); err == nil || output.Len() != 0 {
-		t.Fatal("business preparation accepted an existing recovery hold")
-	}
-	if err := os.Remove(hold); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err = prepareBusiness(string(mountProof)); err != nil {
-			t.Fatal("prepare business with independently mounted secrets", err)
-		}
-		var result runtimefacts.BusinessPreparationReport
-		if err := json.Unmarshal(output.Bytes(), &result); err != nil || result != (runtimefacts.BusinessPreparationReport{TargetMasterID: identity.ID, Prepared: true}) {
-			t.Fatal("unexpected preparation receipt", output.String(), err)
-		}
 	}
 	controlPath := filepath.Join(c.DataRoot, ".selected-s3-control", "control.lock")
 	control, err := os.Lstat(controlPath)
@@ -200,104 +155,6 @@ func TestOpaqueMasterStartupAuthenticatesIndependentSecretsVolume(t *testing.T) 
 	if enabled, err := gate.Enabled(); err != nil || !enabled {
 		t.Fatal("preparation released maintenance", err)
 	}
-	t.Run("ImportBusinessStateOnPreparedMaster", func(t *testing.T) {
-		artifact := `{"kind":"header","version":2,"generation":1}
-{"kind":"row","table":"ip_permanent_whitelist","value":{"ip_address":"192.0.2.18","created_at":"2026-10-02 12:34:56.123456","created_by_session_hash":null,"note":null}}
-{"kind":"end"}
-`
-		mounts, err := inspectRetainedTreeMounts([2]string{c.DataRoot, c.SecretsDirectory})
-		if err != nil {
-			t.Fatal(err)
-		}
-		proof, err := json.Marshal([2]runtimefacts.TreeBackupMount{mounts.Data, mounts.Secrets})
-		if err != nil {
-			t.Fatal(err)
-		}
-		args := []string{"--generation", "1", "--sha256", fmt.Sprintf("%x", sha256.Sum256([]byte(artifact))), "--bytes", fmt.Sprint(len(artifact)), "--target-master-id", identity.ID, "--mount-proof", string(proof)}
-		wrong := append([]string(nil), args...)
-		swapped, err := json.Marshal([2]runtimefacts.TreeBackupMount{mounts.Secrets, mounts.Data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		wrong[len(wrong)-1] = string(swapped)
-		if err := importBusinessStateCommand(wrong, strings.NewReader(artifact), &bytes.Buffer{}); err == nil {
-			t.Fatal("import accepted an invalid mount proof")
-		}
-		for _, retry := range []bool{false, true} {
-			var result bytes.Buffer
-			if err := importBusinessStateCommand(args, strings.NewReader(artifact), &result); err != nil {
-				t.Fatal(err)
-			}
-			var report backup.BusinessStateReport
-			if err := json.Unmarshal(result.Bytes(), &report); err != nil || report.TargetMasterID != identity.ID || report.RestoreReady || report.AlreadyApplied != retry || report.ImportedRows["ip_permanent_whitelist"] != 1 {
-				t.Fatal("unexpected import receipt", result.String(), err)
-			}
-		}
-		manual := filepath.Join(c.DataRoot, sitecontrol.Manual)
-		forceOpen := filepath.Join(c.DataRoot, sitecontrol.ForceOpen)
-		resume := func(markerProof string) (result bytes.Buffer, err error) {
-			err = resumeBusinessStateCommand([]string{"--target-master-id", identity.ID, "--mount-proof", string(proof), "--manual-proof", markerProof}, &result)
-			return result, err
-		}
-		if reply, err := resume("0:1"); err == nil || reply.Len() != 0 {
-			t.Fatal("resume accepted a missing manual marker")
-		}
-		if err := os.WriteFile(manual, []byte("manual\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(manual, 0644); err != nil {
-			t.Fatal(err)
-		}
-		manualInfo, err := os.Lstat(manual)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stat := manualInfo.Sys().(*syscall.Stat_t)
-		manualProof := fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
-		if reply, err := resume(fmt.Sprintf("%d:%d", stat.Dev, stat.Ino+1)); err == nil || reply.Len() != 0 {
-			t.Fatal("resume accepted a different manual marker inode")
-		}
-		if err := os.WriteFile(forceOpen, []byte("release-failure-override\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if reply, err := resume(manualProof); err == nil || reply.Len() != 0 {
-			t.Fatal("resume accepted force-open state")
-		}
-		if err := os.Remove(forceOpen); err != nil {
-			t.Fatal(err)
-		}
-		reply, err := resume(manualProof)
-		var resumed runtimefacts.BusinessNativeResumeReport
-		if err != nil || json.Unmarshal(reply.Bytes(), &resumed) != nil || resumed != (runtimefacts.BusinessNativeResumeReport{TargetMasterID: identity.ID, Resumed: true}) {
-			t.Fatal("resume did not verify the prepared Master", err, reply.String())
-		}
-		if found, err := os.Lstat(manual); err != nil || !os.SameFile(manualInfo, found) {
-			t.Fatal("resume changed public maintenance", err)
-		}
-		if enabled, err := gate.Enabled(); err != nil || enabled {
-			t.Fatal("resume left native maintenance enabled", err)
-		}
-		if err := importBusinessStateCommand(args, strings.NewReader(artifact), &bytes.Buffer{}); err == nil {
-			t.Fatal("import accepted a Master outside maintenance")
-		}
-		if err := gate.Enter(ctx, func(context.Context) error { return nil }); err != nil {
-			t.Fatal(err)
-		}
-		tree, closeTree, err := sealedtree.OpenMasterSQLite(ctx, db.Database(), c.DataRoot, c.SecretsDirectory, identity.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, createErr := tree.EnsureSelectedDirectories(ctx, "music/existing-directory")
-		if closeErr := closeTree(); createErr != nil || closeErr != nil {
-			t.Fatal(createErr, closeErr)
-		}
-		if err := importBusinessStateCommand(args, strings.NewReader(artifact), &bytes.Buffer{}); !errors.Is(err, backup.ErrBusinessStateTarget) {
-			t.Fatal("import accepted an existing encrypted catalog directory", err)
-		}
-		if reply, err := resume(manualProof); !errors.Is(err, backup.ErrBusinessStateTarget) || reply.Len() != 0 {
-			t.Fatal("resume accepted an occupied reingest target", err)
-		}
-	})
 	if err = db.Initialize(ctx); err == nil {
 		t.Fatal("unprepared schema initializer accepted live tree tables")
 	}

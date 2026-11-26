@@ -50,9 +50,6 @@ func TestMaintenanceCommandsPreserveRoleKeepFailureClosedAndNeverRestore(t *test
 	if err := guardedCommand(settings, func(context.Context) error { called = true; return nil }); !errors.Is(err, maintenance.ErrEnabled) || called {
 		t.Fatal("initializer bypassed gate", err)
 	}
-	if err := command([]string{"migrate"}); !errors.Is(err, maintenance.ErrEnabled) {
-		t.Fatal("schema migration bypassed fence", err)
-	}
 	output.Reset()
 	if err := maintenanceCommand([]string{"status"}, &output); err != nil {
 		t.Fatal(err)

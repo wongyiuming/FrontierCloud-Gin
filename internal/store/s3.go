@@ -213,7 +213,7 @@ func (v StorageMember) MarshalJSON() ([]byte, error) {
 	if v.Kind == "S3" {
 		result["physical_capacity_known"] = json.RawMessage("false")
 		result["physical_free_bytes"], result["physical_total_bytes"] = json.RawMessage("null"), json.RawMessage("null")
-		result["compute"], result["backup"] = json.RawMessage("null"), json.RawMessage("null")
+		result["compute"] = json.RawMessage("null")
 		result["external_traffic_known"] = json.RawMessage("false")
 	}
 	return json.Marshal(result)

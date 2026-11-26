@@ -30,24 +30,6 @@
     ]
   },
   {
-    "path": "/internal/v1/backup/begin",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/internal/v1/backup/chunk",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/internal/v1/backup/commit",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
     "path": "/internal/v1/storage/{original}",
     "methods": [
       "OPTIONS"
@@ -107,12 +89,6 @@
   },
   {
     "path": "/internal/v1/storage/{original}/stat",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/internal/v1/backup/abort",
     "methods": [
       "POST"
     ]

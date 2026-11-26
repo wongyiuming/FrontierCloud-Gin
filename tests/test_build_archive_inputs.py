@@ -94,56 +94,7 @@ class ArchivedBuildInputs(unittest.TestCase):
                 capture, target = self.capture(ROOT, script, revision, Path(directory))
                 self.assert_copy_inputs(capture, target)
 
-    def test_archive_builders_select_the_historical_installer_layout(self):
-        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-        with tempfile.TemporaryDirectory(prefix='fc-context-check-') as directory:
-            root = Path(directory)
-            context = root / 'current'
-            context.mkdir()
-            capture, _ = self.capture(ROOT, 'scripts/build-native-images.sh', revision, context)
-            historical = root / 'historical'
-            historical.mkdir()
-            with tarfile.open(capture) as archive:
-                archive.extractall(historical, filter='data')
-            (historical / 'deploy/compose.foc.yaml').rename(historical / 'compose.foc.yaml')
-            for filename in ('Dockerfile', 'Dockerfile.gin'):
-                path = historical / filename
-                path.write_text(path.read_text().replace('deploy/compose.foc.yaml', 'compose.foc.yaml'))
-            for script in self.builders:
-                path = historical / script
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text((ROOT / script).read_text())
-            subprocess.run(['git', 'init', '-q', '-b', 'dev'], cwd=historical, check=True, capture_output=True)
-            subprocess.run(['git', 'add', '.'], cwd=historical, check=True, capture_output=True)
-            subprocess.run(['git', '-c', 'user.name=Archive fixture', '-c', 'user.email=archive@invalid',
-                            '-c', 'commit.gpgsign=false', 'commit', '-qm', 'historical layout fixture'],
-                           cwd=historical, check=True, capture_output=True)
-            old_revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=historical, text=True).strip()
-            for index, script in enumerate(sorted(self.builders)):
-                with self.subTest(script=script):
-                    output = root / ('legacy-' + str(index))
-                    output.mkdir()
-                    capture, target = self.capture(historical, script, old_revision, output)
-                    self.assert_copy_inputs(capture, target)
-                    with tarfile.open(capture) as archive:
-                        self.assertIn('compose.foc.yaml', archive.getnames())
-                        self.assertNotIn('deploy/compose.foc.yaml', archive.getnames())
-
-    def test_build_target_check_rejects_an_omitted_installer_copy_input(self):
-        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-        with tempfile.TemporaryDirectory(prefix='fc-context-check-') as directory:
-            root = Path(directory)
-            capture, target = self.capture(ROOT, 'scripts/test-storage-certificate-containers.sh', revision, root)
-            self.assertEqual(target, 'build')
-            incomplete = root / 'incomplete.tar'
-            with tarfile.open(capture) as source, tarfile.open(incomplete, 'w') as output:
-                self.assertIn('deploy/compose.foc.yaml', source.getnames())
-                for member in source:
-                    if member.name != 'deploy/compose.foc.yaml':
-                        output.addfile(member, source.extractfile(member) if member.isfile() else None)
-            with self.assertRaisesRegex(AssertionError, r'deploy/compose\.foc\.yaml'):
-                self.assert_copy_inputs(incomplete, target)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

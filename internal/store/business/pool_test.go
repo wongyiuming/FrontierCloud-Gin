@@ -38,7 +38,7 @@ func TestMasterPromotionStableIdentityAllocationAndFollowerCapacity(t *testing.T
 	t.Cleanup(func() {
 		sqlDB.Exec("DELETE FROM global_media_objects WHERE path_locator=?", hashPath(path))
 		sqlDB.Exec("DELETE FROM media_objects WHERE media_id=?", id)
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			sqlDB.Exec("DELETE FROM "+table+" WHERE member_id IN (?,?)", row.ID, memberID)
 		}
 		sqlDB.Exec("DELETE FROM node_relationships WHERE relationship_id=?", relationID)
@@ -89,12 +89,11 @@ func TestMasterPromotionStableIdentityAllocationAndFollowerCapacity(t *testing.T
 	config.Storage.Allocation = 2 * store.GiB
 	config.Compute.Enabled = true
 	config.Compute.Slots = 32
-	config.Backup.Enabled = true
 	if err = pool.ConfigureMember(ctx, memberID, config, store.NodeAudit{Actor: "admin"}); err != nil {
 		t.Fatal(err)
 	}
 	desired, err := pool.MemberConfiguration(ctx, memberID)
-	if err != nil || !desired.Storage.Enabled || !desired.Backup.Enabled || desired.Compute.Enabled || desired.Compute.Slots != 0 {
+	if err != nil || !desired.Storage.Enabled || desired.Compute.Enabled || desired.Compute.Slots != 0 {
 		t.Fatalf("retired compute desired %+v %v", desired, err)
 	}
 	if err = nodes.RecordHeartbeat(ctx, v.ID, true, 8, map[string]any{"storage": map[string]any{"physical_free_bytes": int64(3 * store.GiB), "physical_total_bytes": int64(8 * store.GiB)}}, time.Now().Unix()); err != nil {
@@ -182,12 +181,11 @@ func TestFollowerConfigurationPreservesReservationsAndBackupReady(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			sqlDB.Exec("DELETE FROM "+table+" WHERE member_id=?", row.ID)
 		}
 		sqlDB.Exec("DELETE FROM node_relationships WHERE relationship_id=?", strings.Repeat("d", 32))
 		sqlDB.Exec("DELETE FROM node_pair_packages WHERE nonce=?", strings.Repeat("b", 32))
-		sqlDB.Exec("DELETE FROM cluster_business_backups WHERE master_id=? AND generation=5", strings.Repeat("e", 32))
 		sqlDB.Exec("UPDATE node_identity SET `role`=?,endpoint=? WHERE singleton=1", row.Role, row.Endpoint)
 	})
 	now := time.Now().Unix()
@@ -205,7 +203,6 @@ func TestFollowerConfigurationPreservesReservationsAndBackupReady(t *testing.T) 
 	c := store.ResourceConfiguration{}
 	c.Storage.Enabled = true
 	c.Storage.Allocation = 3 * store.GiB
-	c.Backup.Enabled = true
 	c.Compute.Enabled = true
 	c.Compute.Slots = 8
 	if err = pool.AcceptFollowerConfiguration(ctx, v.ID, c, 10*store.GiB); err != nil {
@@ -214,13 +211,7 @@ func TestFollowerConfigurationPreservesReservationsAndBackupReady(t *testing.T) 
 	if _, err = sqlDB.Exec("UPDATE cluster_storage_members SET used_bytes=?,reserved_bytes=? WHERE member_id=?", store.GiB, store.GiB, row.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = sqlDB.Exec("UPDATE cluster_backup_members SET state='ready',generation=5,last_success=? WHERE member_id=?", now, row.ID); err != nil {
-		t.Fatal(err)
-	}
 	if err = pool.AcceptFollowerConfiguration(ctx, v.ID, c, 9*store.GiB); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = sqlDB.Exec("INSERT INTO cluster_business_backups(master_id,generation,checksum,size_bytes,chunk_count,state,created_at,updated_at) VALUES (?,5,?,123,1,'ready',?,?)", v.PeerID, strings.Repeat("f", 64), now, now); err != nil {
 		t.Fatal(err)
 	}
 	summary, err := pool.FollowerSummary(ctx, 9*store.GiB, 20*store.GiB)
@@ -228,8 +219,7 @@ func TestFollowerConfigurationPreservesReservationsAndBackupReady(t *testing.T) 
 		t.Fatal(err)
 	}
 	storage := summary["storage"].(map[string]any)
-	backup := summary["backup"].(map[string]any)
-	if storage["reserved_bytes"] != store.GiB || storage["used_bytes"] != store.GiB || backup["state"] != "ready" || backup["generation"] != int64(5) || backup["last_size_bytes"] != int64(123) || backup["recovery_points"] != 1 {
+	if storage["reserved_bytes"] != store.GiB || storage["used_bytes"] != store.GiB {
 		t.Fatalf("heartbeat erased state %+v", summary)
 	}
 	c.Storage.Allocation = store.GiB

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/backup"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/bootstrap"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certificate"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certmanager"
@@ -52,21 +51,6 @@ func command(arguments []string) error {
 		return serve()
 	case "log-query":
 		return logQueryCommand(arguments[1:], os.Stdout)
-	case "migrate":
-		settings, err := config.Load()
-		if err != nil {
-			return err
-		}
-		return guardedCommand(settings, func(parent context.Context) error {
-			database, err := openRuntimeStore(parent, settings)
-			if err != nil {
-				return err
-			}
-			defer database.Close()
-			ctx, cancel := context.WithTimeout(parent, 90*time.Second)
-			defer cancel()
-			return database.Initialize(ctx)
-		})
 	case "init-secrets":
 		settings, err := config.Load()
 		if err != nil {
@@ -127,27 +111,6 @@ func command(arguments []string) error {
 		return storageStatusCommand(os.Stdout)
 	case "storage-owner-prepare":
 		return storageOwnerPrepareCommand(arguments[1:], os.Stdout)
-	case "operator-status":
-		if len(arguments) != 1 {
-			return errors.New("operator-status accepts no arguments")
-		}
-		return operatorStatusCommand(os.Stdout)
-	case "tree-backup-runtime-inspect":
-		return treeBackupRuntimeInspect(arguments[1:], os.Stdout)
-	case "tree-backup-capture":
-		if len(arguments) != 1 {
-			return errors.New("tree-backup-capture accepts no arguments")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		return treeBackupCapture(ctx, os.Stdin, os.Stdout, [3]string{"/fc-tree-data", "/fc-tree-secrets", "/fc-tree-tmp"})
-	case "tree-retained-recovery":
-		if len(arguments) != 1 {
-			return errors.New("tree-retained-recovery accepts no arguments")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		return treeRetainedRecovery(ctx, os.Stdin, os.Stdout, [2]string{"/fc-tree-data", "/fc-tree-secrets"})
 	case "sealed-tree-inventory":
 		if len(arguments) != 1 {
 			return errors.New("sealed-tree-inventory accepts no arguments")
@@ -168,30 +131,10 @@ func command(arguments []string) error {
 		return deleteStorageRecordingCommand(arguments[1:], os.Stdout)
 	case "delete-owned-recording":
 		return deleteOwnedRecordingCommand(arguments[1:], os.Stdout)
-	case "verify-business-point":
-		return verifyBusinessPointCommand(arguments[1:], os.Stdout)
-	case "verify-backup":
-		return verifyBackupCommand(arguments[1:], os.Stdout)
-	case "prepare-business-state":
-		return prepareBusinessStateCommand(arguments[1:], os.Stdout)
-	case "import-business-state":
-		return importBusinessStateCommand(arguments[1:], os.Stdin, os.Stdout)
-	case "resume-business-state":
-		return resumeBusinessStateCommand(arguments[1:], os.Stdout)
-	case "cleanup-backup-cache":
-		return cleanupBackupCacheCommand(arguments[1:], os.Stdout)
 	case "maintenance":
 		return maintenanceCommand(arguments[1:], os.Stdout)
-	case "adopt-storage":
-		return adoptStorageCommand(arguments[1:], os.Stdout)
-	case "adopt-recordings":
-		return recordingAdoptionCommand(arguments[1:], os.Stdout, false)
-	case "recording-inventory":
-		return recordingAdoptionCommand(arguments[1:], os.Stdout, true)
 	case "drain-rename-history":
 		return drainRenameCommand(arguments[1:], os.Stdout)
-	case "prepare-release":
-		return prepareReleaseCommand(arguments[1:])
 	default:
 		return fmt.Errorf("unknown command %q", name)
 	}
@@ -367,17 +310,6 @@ func serve() error {
 	}
 	defer recordingsRoot.Close()
 	controlService.ConfigureVolumes(database.Pool(), mediaService, recordingsRoot)
-	if settings.DeploymentMode != config.DeploymentStorage {
-		backupBuilder, err := backup.New(database.Backups(), mediaService, filepath.Join(settings.DataRoot, ".business-backups"))
-		if err != nil {
-			return err
-		}
-		defer backupBuilder.Close()
-		if err := configureBusinessCheckpoint(settings, database, tree, backupBuilder, identity.ID); err != nil {
-			return err
-		}
-		controlService.ConfigureBackups(database.Backups(), backupBuilder)
-	}
 	var recordingStorage *recording.Storage
 	if tree != nil {
 		recordingStorage, err = recording.NewSealedContext(initialization, recordingsRoot, database.Recordings(), database.Nodes(), tree)
@@ -551,13 +483,6 @@ func serve() error {
 			recordingManager.Run(shutdown)
 		}
 	}()
-	backupDone := make(chan struct{})
-	go func() {
-		defer close(backupDone)
-		if waitIngressRecovery(shutdown, sealed) {
-			controlService.RunBackups(shutdown)
-		}
-	}()
 	controlDone := make(chan struct{})
 	go func() {
 		defer close(controlDone)
@@ -575,7 +500,6 @@ func serve() error {
 		<-uploadRecoveryDone
 		<-s3RecoveryDone
 		<-recordingDone
-		<-backupDone
 		<-controlDone
 	}()
 	// Cancel handlers, close network bodies, then join them BEFORE service roots
@@ -731,12 +655,6 @@ func openStore(settings config.Config) (storecontract.Store, error) {
 	db, err := sqlitestore.Open(settings.SQLitePath)
 	if err != nil {
 		return nil, err
-	}
-	if settings.DeploymentMode == config.DeploymentStorage {
-		if err := db.ConfigureFileBackups(filepath.Join(settings.DataRoot, ".cold-backups")); err != nil {
-			db.Close()
-			return nil, err
-		}
 	}
 	return db, nil
 }

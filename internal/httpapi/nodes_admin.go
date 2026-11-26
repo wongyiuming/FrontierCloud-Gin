@@ -38,7 +38,6 @@ func RegisterAdminNodes(router *gin.Engine, a *Admin, service *node.Service) {
 				return
 			}
 			result["storage_pool"] = pool
-			result["migration_planning_available"] = a.migrationPlanningAvailable()
 		}
 		c.JSON(200, result)
 	})
@@ -215,7 +214,6 @@ func RegisterAdminNodes(router *gin.Engine, a *Admin, service *node.Service) {
 		var body struct {
 			Storage  bool   `json:"storage_enabled"`
 			Capacity *int64 `json:"storage_capacity_gib"`
-			Backup   bool   `json:"backup_enabled"`
 		}
 		if !decodeNodeAdmin(c, &body) {
 			return
@@ -225,7 +223,7 @@ func RegisterAdminNodes(router *gin.Engine, a *Admin, service *node.Service) {
 			return
 		}
 		var config store.ResourceConfiguration
-		config.Storage.Enabled, config.Backup.Enabled = body.Storage, body.Backup
+		config.Storage.Enabled = body.Storage
 		if body.Storage {
 			config.Storage.Allocation = *body.Capacity * store.GiB
 		}
@@ -257,7 +255,10 @@ func decodeNodeAdmin(c *gin.Context, target any) bool {
 	return true
 }
 func nodeAdminError(c *gin.Context, err error) {
-	if errors.Is(err,node.ErrLogArchiveNodePinned){c.JSON(409,gin.H{"code":"log_archive_node_in_use","detail":"该节点仍承载日志或日志迁移任务；请先在日志管理中完成节点移动，期间不能改为中继"});return}
+	if errors.Is(err, node.ErrLogArchiveNodePinned) {
+		c.JSON(409, gin.H{"code": "log_archive_node_in_use", "detail": "该节点仍承载日志或日志迁移任务；请先在日志管理中完成节点移动，期间不能改为中继"})
+		return
+	}
 	if errors.Is(err, node.ErrIngressEndpointUnprepared) {
 		c.JSON(409, gin.H{"code": "ingress_endpoint_unprepared", "detail": "该节点尚未准备并上报可验证的公共入口端点；请完成节点入口部署并等待心跳确认，当前入口未改变"})
 		return

@@ -19,7 +19,6 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/observation"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/publicproxy"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/recording"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/resourcemigration"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/security"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sitecontrol"
@@ -78,16 +77,13 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 		return result
 	}
 	ready := false
-	traffic := businesstraffic.New(nil)
-	if settings.NginxMedia {
-		closers = append(closers, traffic.WatchGateway(context.Background()))
-	}
-	controlService.ConfigureBusinessTraffic(traffic)
 	defer func() {
 		if !ready {
-			closeHTTP()
+			_ = closeHTTP()
 		}
 	}()
+	traffic := businesstraffic.New(nil)
+	controlService.ConfigureBusinessTraffic(traffic)
 	handler := httpapi.NewWithResolver(func(ctx context.Context) error {
 		if err := database.Ping(ctx); err != nil {
 			return err
@@ -149,7 +145,7 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 		}
 	}
 	httpapi.RegisterAdminNodes(handler, adminHTTP, controlService)
-	closers=append(closers,configureProjectLogs(settings,services,handler,adminHTTP))
+	closers = append(closers, configureProjectLogs(settings, services, handler, adminHTTP))
 	httpapi.RegisterAdminRetirement(handler, adminHTTP, &noderetirement.Service{Repository: database.Pool().(store.RetirementRepository), Nodes: database.Nodes(), Client: controlService})
 	httpapi.RegisterOperational(handler, adminHTTP)
 	httpapi.RegisterPlaybackDiagnostics(handler, settings, resolver, controlService, adminHTTP, diagnostics.New())
@@ -165,67 +161,18 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 	httpapi.RegisterNodeRecordings(handler, settings, resolver, controlService, recordingStorage)
 	httpapi.RegisterNodeIdentity(handler, settings, resolver, controlService)
 	httpapi.RegisterNodeControl(handler, settings, resolver, controlService)
-	httpapi.RegisterNodeBackups(handler, settings, resolver, controlService, database.Backups())
 	httpapi.RegisterNodeMedia(handler, settings, resolver, controlService, mediaService)
 	httpapi.RegisterNodeStorage(handler, settings, resolver, controlService, mediaService)
-	if peers, ok := database.Pool().(store.MigrationPeerRepository); ok {
-		httpapi.RegisterNodeMigrationControl(handler, settings, resolver, controlService, mediaService, peers)
-		closers = append(closers, httpapi.RegisterNodeMigrationData(handler, settings, resolver, controlService, mediaService, recordingStorage, peers))
-	}
 	closeInventory, err := httpapi.RegisterNodePhysicalInventory(handler, settings, resolver, controlService, database.Pool().(store.PhysicalInventoryRepository), mediaService.InventoryRoot(), recordingStorage.InventoryRoot())
 	if err != nil {
 		return nil, nil, err
 	}
 	closers = append(closers, closeInventory)
-	closeContent, err := httpapi.RegisterNodeContentObservation(handler, settings, resolver, controlService, database.Pool().(store.ManagedPhysicalRepository), mediaService, recordingStorage)
-	if err != nil {
-		return nil, nil, err
-	}
-	closers = append(closers, closeContent)
-	closeBackupObservation, err := httpapi.RegisterNodeBackupObservation(handler, settings, resolver, controlService, database.Backups())
-	if err != nil {
-		return nil, nil, err
-	}
-	closers = append(closers, closeBackupObservation)
 	closeRetirement, err := httpapi.RegisterNodeRetirementPeer(handler, settings, resolver, controlService, database.Pool(), mediaService, recordingStorage)
 	if err != nil {
 		return nil, nil, err
 	}
 	closers = append(closers, closeRetirement)
-	if migrations, ok := database.Pool().(store.MigrationRepository); ok {
-		runner := &resourcemigration.Runner{Repository: migrations, Nodes: database.Nodes(), Client: controlService, Traffic: traffic}
-		httpapi.RegisterAdminMigrations(handler, adminHTTP, database.Pool().(store.MigrationAdminRepository), runner)
-		if services.Sealed != nil && services.Sealed.recovery != nil {
-			waitCtx, cancel := context.WithCancel(services.Sealed.runtime.Context())
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				if !waitIngressRecovery(waitCtx, services.Sealed) {
-					return
-				}
-				stop, e := runner.Start(waitCtx)
-				if e != nil {
-					slog.Error("migration runner failed after ingress recovery")
-					return
-				}
-				<-waitCtx.Done()
-				_ = stop()
-			}()
-			closers = append(closers, func() error { cancel(); <-done; return nil })
-		} else {
-			stop, err := runner.Start(context.Background())
-			if err != nil {
-				return nil, nil, err
-			}
-			closers = append(closers, stop)
-		}
-		planner, err := resourcemigration.NewPlanner(context.Background(), runner)
-		if err != nil {
-			return nil, nil, err
-		}
-		closers = append(closers, planner.Close)
-		httpapi.RegisterAdminMigrationPlanning(handler, adminHTTP, planner)
-	}
 	httpapi.RegisterObservations(handler, adminHTTP, observation.New(database.Observations(), redisClient, settings.WebRTCCooldown), resolver)
 	if settings.TLSEnabled {
 		controlService.ConfigureMasterRelayObservation(controlService.MasterRelayObservationValid)

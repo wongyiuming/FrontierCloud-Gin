@@ -21,7 +21,7 @@ func (s *Service) WithSelectedProvider(ctx context.Context, expected store.S3Mem
 		return err
 	}
 	current, err := s.repository.S3Member(ctx, expected.ID)
-	if err != nil || current.ID != expected.ID || current.Kind != "S3" || current.Transport != "S3" || current.RelationshipID != nil || current.Enabled == 0 || current.Writable == 0 || current.Health != "online" || current.Draining || current.CleanupOnly || current.Revision != expected.Revision || current.CredentialRevision != expected.CredentialRevision || current.SealedCredentials != expected.SealedCredentials || current.CredentialExpiresAt != expected.CredentialExpiresAt || current.Location != expected.Location || current.ProbeState != "ready" || current.ProbeRevision != current.Revision || current.CredentialExpiresAt != 0 && current.CredentialExpiresAt <= time.Now().Unix() {
+	if err != nil || current.ID != expected.ID || current.Kind != "S3" || current.Transport != "S3" || current.RelationshipID != nil || current.Enabled == 0 || current.Writable == 0 || current.Health != "online" || current.CleanupOnly || current.Revision != expected.Revision || current.CredentialRevision != expected.CredentialRevision || current.SealedCredentials != expected.SealedCredentials || current.CredentialExpiresAt != expected.CredentialExpiresAt || current.Location != expected.Location || current.ProbeState != "ready" || current.ProbeRevision != current.Revision || current.CredentialExpiresAt != 0 && current.CredentialExpiresAt <= time.Now().Unix() {
 		return ErrUnavailable
 	}
 	provider, closeProvider, err := s.provider(current)

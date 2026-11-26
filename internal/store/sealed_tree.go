@@ -35,11 +35,6 @@ type SealedTreeInventory struct {
 	PathDerivedLyricIDValues int64 `json:"path_derived_lyric_id_values"`
 	UnkeyedPathLocatorValues int64 `json:"unkeyed_path_locator_values"`
 	OtherPathLocatorValues   int64 `json:"other_path_locator_values"`
-	MigrationPathIndexRows   int64 `json:"migration_path_index_rows"`
-	MigrationScopePathRows   int64 `json:"migration_scope_path_rows"`
-	MigrationUnitPathRows    int64 `json:"migration_unit_path_rows"`
-	MigrationObjectPathRows  int64 `json:"migration_object_path_rows"`
-	MigrationJournalPathRows int64 `json:"migration_journal_path_rows"`
 	GlobalMissingOwnerRows   int64 `json:"global_missing_owner_rows"`
 	DeleteJournalRows        int64 `json:"delete_journal_rows"`
 	NodeAuditRows            int64 `json:"node_audit_rows"`

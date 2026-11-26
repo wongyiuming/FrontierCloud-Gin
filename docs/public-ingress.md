@@ -8,8 +8,7 @@ business authority and writer, and keeps the media premaster, catalog, resource
 ownership, permissions, audit and Admin services. Public ingress is a separate
 responsibility, selected explicitly by the administrator through the Master.
 It is not Master migration, election, failover or a second business database.
-Resource migration, backup, recovery and safe retirement remain independent
-capabilities.
+Safe retirement is a separate node operation.
 
 The ingress configuration and native transport policy model are separate from
 the existing placement fields. Prepared Linux SQLite Master startup installs
@@ -26,7 +25,7 @@ legacy paths remain subject to their own contracts and are not automatically
 migrated or used as a fallback when a new path is unavailable.
 
 Activation requires all supported new-format uploads, public and Admin reads,
-owner grant revocation and backup/recovery to pass together. The Master uses
+and owner grant revocation to pass together. The Master uses
 the same encrypted content and physical object format as every other owner.
 The ingress changes the route to an object and leaves its format intact. Use
 the normal download and reupload workflow for old media. Real-browser
@@ -330,26 +329,12 @@ not authorize the handoff. If public origin changes, cookies, browser
 workers and crypto sessions follow the new origin and may require a fresh
 authorization. No cross-origin seamless-session guarantee is implied.
 
-## Schema, upgrade and recovery
+## Schema and deployment rebuild
 
-The new state is additive and Master-owned. SQLite and MySQL must advance under
-the same reviewed schema generation and journal, preserving historical schema
-snapshots and testing upgrade, incomplete-DDL recovery and future-generation
-refusal. The migration must not infer the Master's Direct/Relay choice or
-rewrite resource ownership, IDs, object versions, paths, encryption metadata,
-node identity or control endpoints. Runtime upgrades and rollback continue to
-follow the existing exact-source, backup and operator procedures; policy hot
-application is not an upgrade mechanism.
-
-Full deployment recovery must retain the ingress and policy state with the
-matching Master database and identity material. Business backup is a separate
-bounded recovery artifact and does not contain node credentials or establish
-live relationships. Any export of the new state must preserve old artifact
-readability, validate configuration and references, and require explicit
-identity/relationship reconciliation before activation. A restored or stale
-record alone cannot promote a node or grant ingress authority. Until backup
-format support and recovery tests are completed, do not claim that a business
-snapshot independently restores these settings or a live ingress.
+The active ingress and transport policy are stored in the Master database.
+Preserve them alongside the matching node identity and keys when preparing
+data for a [Compose rebuild](compose-rebuild.md). A copied ingress record
+does not establish authority without the matching identity and peer state.
 
 Acceptance of later stages must independently control browser-to-Master,
 ingress-to-Master and Master-to-owner connectivity, verify Direct failure stays

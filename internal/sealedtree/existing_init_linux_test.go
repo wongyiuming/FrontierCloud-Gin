@@ -137,15 +137,6 @@ func TestExistingBusinessTreeInitializationRequiresOfflineBinding(t *testing.T) 
 	if _, err = db.ExecContext(ctx, `UPDATE frontiercloud_schema SET generation=? WHERE singleton=1`, migrations.Generation); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.ExecContext(ctx, `UPDATE frontiercloud_schema_migrations SET checksum='invalid' WHERE generation=12`); err != nil {
-		t.Fatal(err)
-	}
-	if err = run(); err == nil {
-		t.Fatal("invalid generation 12 journal accepted")
-	}
-	if _, err = db.ExecContext(ctx, `UPDATE frontiercloud_schema_migrations SET checksum=? WHERE generation=12`, migrations.SelectedUploadIntentChecksum); err != nil {
-		t.Fatal(err)
-	}
 	if _, err = db.ExecContext(ctx, `INSERT INTO selected_upload_cancellations(operation_id,object_index,blob_index,cancellation_mac) VALUES(?,?,?,?)`, strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64)); err != nil {
 		t.Fatal(err)
 	}

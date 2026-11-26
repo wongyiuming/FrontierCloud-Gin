@@ -101,7 +101,6 @@ func (s *Store) Nodes() store.NodeRepository           { return s.repo() }
 func (s *Store) Pool() store.PoolRepository            { return s.repo() }
 func (s *Store) Karaoke() store.KaraokeRepository      { return s.repo() }
 func (s *Store) Recordings() store.RecordingRepository { return s.repo() }
-func (s *Store) Backups() store.BackupRepository       { return s.repo() }
 func (s *Store) Maintenance() store.MaintenanceRepository {
 	return s.repo()
 }

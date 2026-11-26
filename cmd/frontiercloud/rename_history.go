@@ -59,7 +59,7 @@ func drainRenameCommand(arguments []string, output io.Writer) error {
 			return err
 		}
 		if !snapshot.LogicalIdle {
-			return store.ErrBackupBusy
+			return store.ErrMaintenanceBusy
 		}
 		drained, err = media.DrainRenameHistory(ctx, filepath.Join(settings.DataRoot, "media"), db.Maintenance(), db.Media(), *confirmation)
 		return err

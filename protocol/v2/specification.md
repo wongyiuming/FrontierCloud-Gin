@@ -12,7 +12,7 @@ document, the shared vectors, and native conformance tests together.
 
 Protocol v2 covers node identity, pairing, confirmation, relationship
 authentication, heartbeat, revocation, media transfer, storage control,
-recording control, backup control, and cluster control under `/internal/v1/`.
+recording control and cluster control under `/internal/v1/`.
 The HTTP path remains `/internal/v1/` for compatibility; the signed payloads
 carry `protocol: 2` or `v: 2`.
 
@@ -36,7 +36,7 @@ occurs only after existing protocol-v2 signature/HMAC validation; the list grant
 neither role nor relationship authority.
 
 Existing protocol-v2 peers lacking the field retain only the established baseline:
-`backup-v2`, `media-v2`, `node-auth-v2`, `recordings-v2`, `storage-v2`. An explicit
+`media-v2`, `node-auth-v2`, `recordings-v2`, `storage-v2`. An explicit
 empty list advertises no optional operation. New features, including release
 manifest or restore, are never inferred from the baseline, app version, language
 or database. Required operations must belong to the intersection of both peers'
@@ -216,20 +216,14 @@ signed `request_id` and `trace_id` provenance. Storage tokens bind `upload` or
 
 The current v2 compatibility surface includes:
 
-- `/internal/v1/backup/*` for begin, chunk, commit, and abort
 - `/internal/v1/storage/*` for upload, stat, and delete
 - `/internal/v1/media/*` for Direct and Relay media access
 - `/internal/v1/recordings/*` for upload, stream, stat, and delete
 - `/internal/v1/media-control/*` for directory mutation
-- Cross-node update control/status RPCs are retired. Only the Master exposes its local Admin release manager.
 - `/internal/v1/playback-continuity-diagnostics` (temporary, retires 2026-10-15)
 
 Endpoint-specific authorization always includes relationship direction, role,
 and resource ownership checks in addition to a valid MAC or capability token.
-
-The existing cold backup transfer messages and limits are described in
-[`backup-transfer.md`](backup-transfer.md). This does not define a new backup
-artifact format or permit online reads from a recovery artifact.
 
 ## 10. Conformance and evolution
 
@@ -237,8 +231,5 @@ All maintained runtimes MUST consume the shared vectors directly in tests.
 Changes to canonical bytes, signed fields, headers, expiry rules, status codes,
 or endpoint paths are protocol changes, even if decoded JSON looks equivalent.
 
-Capabilities negotiation, a database-independent backup format, and a
-runtime-independent release manifest are required evolution work but are not
-silently invented by this baseline. They must be added compatibly, documented,
-and covered by cross-runtime vectors before use.
+Additional capabilities must be documented and covered by maintained vectors.
 

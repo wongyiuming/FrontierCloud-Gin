@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/migrationdata"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
@@ -49,25 +48,6 @@ func TestLegacyUploadPhysicalWritesRejectPersistedTree(t *testing.T) {
 		t.Fatal("legacy sweeper accepted", err)
 	}
 	legacyGrants := []func() error{
-		func() error { _, err := svc.MigrationReceiver(ctx); return err },
-		func() error { _, err := svc.MigrationChunk(ctx, "", "", 0, 0, 0); return err },
-		func() error { _, err := svc.MigrationPublish(ctx, migrationdata.Spec{}, nil, nil); return err },
-		func() error { _, err := svc.MigrationRetireAnchor(ctx, migrationdata.Spec{}, nil); return err },
-		func() error {
-			return svc.MigrationCancelPublication(ctx, "", store.MigrationLease{}, store.MigrationShadowGrant{}, nil, store.NodeAudit{})
-		},
-		func() error {
-			return svc.MigrationCleanup(ctx, "", store.MigrationLease{}, store.MigrationCleanupGrant{}, nil, store.NodeAudit{})
-		},
-		func() error {
-			return svc.MigrationShadowCleanup(ctx, "", store.MigrationLease{}, store.MigrationShadowGrant{}, nil, store.NodeAudit{})
-		},
-		func() error {
-			return svc.MigrationCleanupAuthorized(ctx, "", store.MigrationLease{}, "", nil, store.NodeAudit{})
-		},
-		func() error {
-			return svc.MigrationShadowCleanupAuthorized(ctx, "", store.MigrationLease{}, "", nil, store.NodeAudit{})
-		},
 		func() error { _, err := svc.Rename(ctx, "music/artist", "new", store.AdminAudit{}); return err },
 		func() error {
 			_, err := svc.OwnedRename(ctx, "", "music/artist", "music/new", "", store.NodeAudit{})

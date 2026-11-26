@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"strings"
 	"testing"
 
@@ -31,35 +30,6 @@ func TestObservedResourceSyncRequiresActualMatchingFacts(t *testing.T) {
 				t.Fatalf("%s want %s", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestObservedBackupHealthPrecedenceBoundsAndFallback(t *testing.T) {
-	now := int64(200000)
-	for _, tc := range []struct {
-		enabled              bool
-		last                 int64
-		state, attempt, want string
-	}{
-		{false, 0, "receiving", "failed", "disabled"},
-		{true, 0, "receiving", "failed", "running"},
-		{true, now, "ready", "failed", "failed"},
-		{true, 0, "waiting", "", "waiting-first-backup"},
-		{true, now - 30*3600, "ready", "", "healthy"},
-		{true, now - 30*3600 - 1, "ready", "", "stale"},
-		{true, math.MaxInt64, "ready", "", "healthy"},
-	} {
-		observed := map[string]any{"state": tc.state, "last_success": tc.last, "generation": 7, "checksum": strings.Repeat("a", 80), "last_size_bytes": -1}
-		if tc.attempt != "" {
-			observed["last_attempt_state"] = tc.attempt
-		}
-		got := backupView(map[string]any{"enabled": tc.enabled}, observed, now)
-		if got["health"] != tc.want || got["generation"] != int64(7) || len(got["checksum"].(string)) != 64 || got["last_size_bytes"] != int64(0) {
-			t.Fatal(got)
-		}
-		if tc.last == math.MaxInt64 && (got["next_due"] != int64(math.MaxInt64) || got["lag_seconds"] != int64(0)) {
-			t.Fatal("overflow", got)
-		}
 	}
 }
 
@@ -104,7 +74,7 @@ func TestObservabilityProjectsHeartbeatWithoutNetworkOrCredentials(t *testing.T)
 		t.Fatal(view)
 	}
 	v := members[0]
-	if v["member_id"] != r.PeerID || v["sync"].(map[string]any)["storage"] != "effective" || v["backup"].(map[string]any)["health"] != "disabled" {
+	if v["member_id"] != r.PeerID || v["sync"].(map[string]any)["storage"] != "effective" {
 		t.Fatal(v)
 	}
 	r, _ = md.Nodes().Relationship(ctx, id)
@@ -149,12 +119,5 @@ func TestObservabilityProjectsHeartbeatWithoutNetworkOrCredentials(t *testing.T)
 	view, err = m.Observability(ctx)
 	if err != nil || view["role"] != "Standalone" || len(view["members"].([]map[string]any)) != 0 {
 		t.Fatal(view, err)
-	}
-}
-
-func TestNewMasterBackupFailureOverridesOldPeerReceipt(t *testing.T) {
-	got := backupView(map[string]any{"enabled": true, "last_attempt": int64(200), "last_attempt_state": "failed", "generation": int64(7), "last_success": int64(100)}, map[string]any{"state": "receiving", "last_attempt": int64(150), "last_attempt_state": "receiving", "recovery_points": int64(2)}, 201)
-	if got["health"] != "failed" || got["generation"] != int64(7) || got["recovery_points"] != int64(2) || got["next_due"] != int64(500) {
-		t.Fatal(got)
 	}
 }

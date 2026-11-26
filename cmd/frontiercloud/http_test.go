@@ -154,6 +154,21 @@ func TestProductionHTTPHasNoOnlineUpgradeRoutes(t *testing.T) {
 	}
 }
 
+func TestRuntimeDoesNotRegisterRetiredNodeOperations(t *testing.T) {
+	for _, mode := range []string{config.DeploymentBusiness, config.DeploymentStorage} {
+		t.Run(mode, func(t *testing.T) {
+			router := nativeHTTPFixtureMode(t, mode)
+			for _, route := range router.Routes() {
+				for _, prefix := range []string{"/api/v1/media/admin/nodes/migration", "/internal/v1/resource-migration", "/internal/v1/backup/"} {
+					if strings.HasPrefix(route.Path, prefix) {
+						t.Fatal("retired operation route registered", route)
+					}
+				}
+			}
+		})
+	}
+}
+
 func pathShape(path string) string {
 	parts := strings.Split(path, "/")
 	for i, v := range parts {

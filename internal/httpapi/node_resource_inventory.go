@@ -221,9 +221,6 @@ func RegisterNodePhysicalInventory(router *gin.Engine, settings config.Config, r
 				indices := []int{}
 				for i, entry := range observed.Page.Entries {
 					handled := false
-					if facts[i].Category == "migration_material" {
-						facts[i], handled = retirementCheckpointInventory(ctx, roots[request.Scope], repository, rel.ID, identity.ID, rel.PeerID, request.Scope, entry, facts[i])
-					}
 					if request.Scope == "media" {
 						var native bool
 						facts[i], native = nativeState.controlLease(roots[request.Scope], entry, facts[i])
@@ -303,14 +300,6 @@ func RegisterNodePhysicalInventory(router *gin.Engine, settings config.Config, r
 			}
 			observations := make([]resourceinventory.Presence, 0, len(manifest.Items))
 			for _, item := range manifest.Items {
-				if item.Backing == "database" || item.Backing == "pending" {
-					state := "database_backed_unverified"
-					if item.Backing == "pending" {
-						state = "pending_backup"
-					}
-					observations = append(observations, resourceinventory.Presence{State: state})
-					continue
-				}
 				presenceRoot, name := root, item.Path
 				for _, scope := range []string{"media", "recordings"} {
 					if roots[scope] != nil && strings.HasPrefix(name, scope+"/") {

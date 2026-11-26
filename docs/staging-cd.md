@@ -22,5 +22,5 @@ This does not reinstate the old deployment, receiver, credentials or identities.
 Development-host acceptance, exact-source CI, automatic review and authorized
 dev-to-main promotion remain separate gates. Feature-specific staging acceptance
 applies when required by the owner; report it unavailable or unexecuted honestly.
-Production uses the [operator upgrade workflow](operator-upgrade.md) only with
+Production uses the [Compose rebuild workflow](compose-rebuild.md) only with
 separate authorization. Historical evidence retains its recorded dates/scope.

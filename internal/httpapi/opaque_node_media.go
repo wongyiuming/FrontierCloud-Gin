@@ -184,17 +184,7 @@ func RegisterOpaqueNodeMedia(router *gin.Engine, settings config.Config, resolve
 			}
 			defer lease.Release()
 		}
-		logical, _ := claims["g"].(string)
-		// Both identities are the opaque wire alias. Before this route can be
-		// activated, lifecycle/recovery/deletion fences must use the same alias;
-		// legacy ID keyed migration fences alone do not prove that property.
-		readCtx, release, err := control.ProtectOwnedRead(bounded, relation.ID, logical, c.Param("object"), "media", func() {})
-		if err != nil {
-			detail(c, http.StatusConflict, "Resource read is fenced by migration or node state")
-			return
-		}
-		defer release()
-		c.Request = c.Request.WithContext(readCtx)
+		c.Request = c.Request.WithContext(bounded)
 		binding := media.OpaqueOwnerBinding{MasterID: masterID, OwnerID: ownerID, RelationshipID: relation.ID, Alias: c.Param("object"), Blob: blob, Revision: revision, Digest: digest, Descriptor: descriptor, Size: size}
 		plainDescriptor, descriptorErr := protocol.IngressMediaDescriptor(size, nil)
 		var reader io.ReadSeeker
@@ -202,13 +192,13 @@ func RegisterOpaqueNodeMedia(router *gin.Engine, settings config.Config, resolve
 		var closeStream func()
 		if descriptorErr == nil && descriptor != plainDescriptor && opaqueBrowserCipherRange(c.Request, size) {
 			var stream *media.OpaqueBrowserCipher
-			stream, err = volume.OpenAuthorizedOpaqueBrowserCipher(readCtx, binding)
+			stream, err = volume.OpenAuthorizedOpaqueBrowserCipher(bounded, binding)
 			if err == nil {
 				reader, info, closeStream = stream.Reader, stream.Info, stream.Close
 			}
 		} else {
 			var stream *media.VerifiedOpaqueBlob
-			stream, err = volume.OpenAuthorizedOpaqueBlob(readCtx, binding)
+			stream, err = volume.OpenAuthorizedOpaqueBlob(bounded, binding)
 			if err == nil {
 				reader, info, closeStream = stream.Reader, stream.Info, stream.Close
 			}

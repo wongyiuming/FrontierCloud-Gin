@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
@@ -95,12 +94,6 @@ func openExistingStore(ctx context.Context, settings config.Config) (store.Store
 	db, err := sqlitestore.OpenReadOnly(ctx, settings.SQLitePath)
 	if err != nil {
 		return nil, err
-	}
-	if settings.DeploymentMode == config.DeploymentStorage {
-		if err := db.OpenFileBackupsReadOnly(filepath.Join(settings.DataRoot, ".cold-backups")); err != nil {
-			db.Close()
-			return nil, err
-		}
 	}
 	return db, nil
 }

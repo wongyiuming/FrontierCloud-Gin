@@ -58,10 +58,6 @@ func (s *SelectedUploadRuntime) recordingAudioDirectOwner(ctx context.Context, q
 	if err != nil || member.Kind != "Follower" || member.RelationshipID == nil {
 		return owner, store.ErrStorageCapacity
 	}
-	draining, err := s.repo.migrationDraining(ctx, q, memberID)
-	if err != nil || draining {
-		return owner, store.ErrStorageCapacity
-	}
 	binding, err := s.repo.recordingAudioOwnerBinding(ctx, q, s.key, master, memberID)
 	if err != nil {
 		return owner, err

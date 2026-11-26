@@ -17,10 +17,9 @@
     const retirementViews = new Map();
     const expandedNodes = new Set();
     const expandedOperations = new Set();
-    const modulePanels = [panel, $('nodeRoutingPanel'), $('nodeBackupsPanel'), $('nodeSettingsPanel')].filter(Boolean);
-    const setStatus = text => { for (const id of ['nodeOperationStatus','nodeRoutingStatus','nodeBackupsStatus','nodeSettingsStatus']) if ($(id)) $(id).textContent = text || ''; };
+    const modulePanels = [panel, $('nodeRoutingPanel')].filter(Boolean);
+    const setStatus = text => { for (const id of ['nodeOperationStatus','nodeRoutingStatus']) if ($(id)) $(id).textContent = text || ''; };
     $('nodeRoutingContent')?.append(panel.querySelector('.node-ingress-card'));
-    $('nodeSettingsContent')?.append(panel.querySelector('.node-setup'));
     const visible = (id, show) => $(id).classList.toggle('hidden', !show);
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const gib = value => `${(Number(value || 0) / 1073741824).toFixed(2)} GiB`;
@@ -32,7 +31,6 @@
         return `${Math.round(bytes)} B`;
     };
     const localTime = stamp => stamp ? new Date(Number(stamp) * 1000).toLocaleString() : '从未';
-    const shortId = value => value ? String(value).slice(0, 12) : '-';
     const post = (path, value = {}) => api(`/api/v1/media/admin/nodes${path}`, {
         method: 'POST', headers: requestHeaders(), body: JSON.stringify(value),
     });
@@ -371,14 +369,10 @@
         const relations = new Map((node.relationships || []).map(item => [item.relationship_id, item]));
         const followers = (pool.members || []).filter(item => item.member_kind === 'Follower');
         const online = followers.filter(item => nodeConnection(relations.get(item.relationship_id), members.get(item.member_id)).category === 'ready').length;
-        const backups = followers.map(item => members.get(item.member_id)?.backup || item.backup);
-        const backupEnabled = backups.filter(item => item?.enabled).length;
-        const backupHealthy = backups.filter(item => item?.enabled && item.health === 'healthy').length;
         const poolFacts = storageFacts(pool);
         overview.append(
             overviewCard('原生存储节点', `${online} / ${followers.length}`, !followers.length ? '尚未配对存储节点' : online === followers.length ? '全部在线' : '存在离线或待确认节点', online === followers.length ? 'good' : 'compute'),
             overviewCard('Storage', physicalStorageText(poolFacts), `${poolFacts.physicalKnown ? '物理 used / all · ' : ''}已使用 / 已分配 ${gib(poolFacts.used)} / ${gib(poolFacts.allocated)}`, 'storage'),
-            overviewCard('Backup', `${backupHealthy} / ${backupEnabled}`, backupEnabled ? '健康 / 已启用备份节点' : '尚未启用备份节点', 'backup'),
         );
     }
 
@@ -425,27 +419,6 @@
         return section;
     }
 
-    function backupPanel(member, observed) {
-        const backup = observed?.backup || member.backup || {};
-        const health = backup.health || 'disabled';
-        const labels = {healthy: 'Healthy', running: 'Backing up', failed: 'Failed', stale: 'Stale', 'waiting-first-backup': 'Waiting first backup', disabled: 'Disabled'};
-        const tone = health === 'healthy' ? 'good' : (health === 'running' || health === 'waiting-first-backup' ? 'warn' : (health === 'failed' || health === 'stale') ? 'bad' : 'muted');
-        const section = make('section', 'node-resource-panel backup');
-        const heading = make('div', 'node-resource-heading');
-        heading.append(make('strong', '', 'Backup'), pill(labels[health] || backup.raw_state || 'Unknown', tone));
-        section.append(heading, make('div', 'node-metric-primary', backup.last_success ? relativeTime(backup.last_success) : (backup.enabled ? '尚未成功' : '未启用')), kv([
-            ['最近成功', localTime(backup.last_success)],
-            ['距今', backup.last_success ? duration(backup.lag_seconds) : '-'],
-            ['最近大小', backup.last_size_bytes ? dataSize(backup.last_size_bytes) : '-'],
-            ['恢复点', `${backup.recovery_points || 0} 个`],
-            ['最近尝试', backup.last_attempt ? `${localTime(backup.last_attempt)} · ${backup.last_attempt_state || '-'}` : '-'],
-            ['下次计划', backup.next_due ? `${localTime(backup.next_due)} · ${relativeTime(backup.next_due)}` : '-'],
-            ['最近校验', backup.checksum ? `SHA256 ${shortId(backup.checksum)}…` : '-'],
-        ]), syncLine(observed?.sync?.backup || (member.member_kind === 'MasterLocal' ? 'effective' : 'awaiting')),
-        make('div', 'node-note', 'Master 每 24 小时写入加密状态恢复点，包含数据库与歌词；失败约 5 分钟后重试。恢复仍需保留主站密钥和原媒体资源。'));
-        return section;
-    }
-
     function configBox(member) {
         const grid = make('div', 'node-config-grid');
         const storageBox = make('div', 'node-config-box');
@@ -460,13 +433,8 @@
         const inputs = make('div', 'node-config-inputs'); inputs.append(capacity, make('span', '', 'GiB 配额'));
         storageBox.append(storageLabel, make('small', '', '关闭后停止新写入；已有数据不会自动迁走。'), inputs);
 
-        const backupBox = make('div', 'node-config-box');
-        const backupEnabled = document.createElement('input');
-        backupEnabled.type = 'checkbox'; backupEnabled.checked = Boolean(member.backup?.enabled);
-        const backupLabel = make('label'); backupLabel.append(backupEnabled, document.createTextNode(' Backup 恢复点'));
-        backupBox.append(backupLabel, make('small', '', 'Master 每 24h 发送业务恢复包；失败后约 5 分钟重试。'));
-        grid.append(storageBox, backupBox);
-        return {grid, storageEnabled, capacity, backupEnabled};
+        grid.append(storageBox);
+        return {grid, storageEnabled, capacity};
     }
 
     async function waitForEffective(memberId, timeoutMs = 75000) {
@@ -476,7 +444,7 @@
             const data = await api('/api/v1/media/admin/nodes/observability');
             const member = (data.members || []).find(item => item.member_id === memberId);
             if (!member) continue;
-            if (member.sync?.storage === 'effective' && member.sync?.backup === 'effective') return `配置已在 存储节点生效 · ${new Date().toLocaleTimeString()}`;
+            if (member.sync?.storage === 'effective') return `配置已在 存储节点生效 · ${new Date().toLocaleTimeString()}`;
             if (member.connection?.status === 'offline') return 'Master 已保存配置，但 存储节点当前离线，尚未生效';
         }
         return 'Master 已保存配置；存储节点尚未在心跳中确认，请检查连接状态';
@@ -490,7 +458,7 @@
                 input.type = 'number'; input.min = '1'; input.max = '10240'; input.style.width = '90px';
                 input.value = String(Math.max(1, Math.ceil(Number(member.allocated_bytes || 0) / 1073741824)));
                 const actions = make('div', 'node-card-actions');
-                actions.append(input, button('更新本机配额', () => post(`/${member.member_id}/resources`, {storage_enabled: true, storage_capacity_gib: Number(input.value), backup_enabled: false}), 'apply'));
+                actions.append(input, button('更新本机配额', () => post(`/${member.member_id}/resources`, {storage_enabled: true, storage_capacity_gib: Number(input.value)}), 'apply'));
                 shell.append(make('div', 'node-note', 'Master Local 是本机固定资源，仅允许调整 Storage 配额。'), actions);
             }
             return shell;
@@ -501,7 +469,6 @@
             await post(`/${relation.relationship_id}/resources`, {
                 storage_enabled: config.storageEnabled.checked,
                 storage_capacity_gib: config.storageEnabled.checked ? Number(config.capacity.value) : 0,
-                backup_enabled: config.backupEnabled.checked,
             });
             return await waitForEffective(member.member_id);
         }, 'apply', '只有 存储节点回报的 Observed 配置与 Desired 一致才显示已生效。'));
@@ -618,7 +585,7 @@
         return section;
     }
 
-    function memberCard(member, relation, observed, localCertificate, policy, ingress, selectionEnabled, masterPublicOrigin) {
+    function memberCard(member, relation, observed, localCertificate, ingress) {
         const row = document.createElement('tr'); row.className = 'node-card-row';
         const cell = document.createElement('td');
         const card = make('article', 'node-card');
@@ -635,13 +602,19 @@
         header.append(nodeHeading(local ? 'local' : 'follower', local ? 'Master Local' : name || endpoint || '存储节点',
             local ? '主站本机存储' : name && endpoint ? endpoint : '', local ? '' : member.member_id), badges);
         const facts = storageFacts(observed?.storage || member);
-        const backup = observed?.backup || member.backup;
-        const backupStatus = {healthy: '健康', running: '备份中', failed: '失败', stale: '过期', 'waiting-first-backup': '等待首份备份'};
         collapsibleNodeCard(card, header, member.member_id, [
             ['控制面 RTT', local ? '本机' : connection.latency], ['已使用 / 已分配', `${gib(facts.used)} / ${gib(facts.allocated)}`],
         ], () => {
             const grid = make('div', 'node-card-grid');
             grid.append(connectionPanel(relation, observed), storagePanel(member, observed));
+            if (local || relation?.state === 'active') {
+                const settings = make('section', 'node-resource-panel');
+                settings.append(make('strong', '', '资源配置'), controls(member, relation));
+                grid.append(settings);
+            }
+            if (local && localCertificate) grid.append(certificatePanel(localCertificate));
+            if (relation?.direction === 'downstream' && relation.state === 'active') grid.append(certificatePanel(relation));
+            if (relation?.direction === 'downstream' && ['active', 'retiring', 'revoked'].includes(relation.state)) grid.append(retirementPanel(member, relation));
             return [grid];
         });
         cell.append(card); row.append(cell);
@@ -660,7 +633,7 @@
             section.append(make('p', 'node-note', '当前部署尚不支持完整退役盘点，检查与退役暂不可用。请保留节点及数据；未知文件不能作为清理依据。'));
             return section;
         }
-        section.append(make('p', 'node-note', '盘点资源、事务与备份。检查完成后仍需最终复核；不会撤销节点或删除磁盘。'));
+        section.append(make('p', 'node-note', '盘点资源和未完成的事务。检查完成后仍需最终复核；不会撤销节点或删除磁盘。'));
         if (relation.state === 'retiring') section.append(make('p', 'node-note', '退役正在对账：持久写入隔离已生效，重启后仍保留。处理阻断项后重试完成退役。'));
         const saved = retirementViews.get(relation.relationship_id);
         if (saved) {
@@ -678,21 +651,12 @@
                 const list = make('ul');
                 const steps = {
                     finish_or_reconcile_worker_jobs: '完成或对账后台任务及其有效执行租约。',
-                    migrate_or_resolve_media: '迁移受管理媒体，或通过业务恢复流程对账。',
-                    migrate_or_resolve_recordings: '迁移录音，或处理未完成录音事务。',
+                    resolve_media: '迁移受管理媒体，或通过业务恢复流程对账。',
+                    resolve_recordings: '迁移录音，或处理未完成录音事务。',
                     finish_or_cancel_uploads: '等待上传安全完成，或取消未完成上传。',
                     reconcile_used_and_reserved_bytes: '核对已用容量、预留容量及对应业务事务。',
-                    finish_or_resolve_migration: '完成迁移，或处理失败、取消和清理待办。',
-                    wait_for_or_resolve_migration_runner: '等待迁移执行租约结束，或通过任务控制完成对账。',
-                    reconcile_terminal_task_unit_and_object_rosters: '核对终态任务、归属单元和对象清单的数量、字节及完成回执。',
-                    reconcile_task_scope_receipts: '核对迁移范围锁与双方完成回执。',
-                    reconcile_task_reservations: '核对迁移预留与清理回执。',
                     wait_for_or_resolve_read_dependencies: '等待有效读取结束，再重新检查。',
-                    retain_or_replace_verified_recovery_points: '保留备份，或验证满足保留要求的替代恢复点。',
-                    reconcile_receiving_or_orphan_backup_material: '核对接收中的备份和残留备份分块。',
                     finish_native_file_recovery: '完成节点文件事务恢复。',
-                    reconcile_peer_task_and_file_receipts: '核对节点任务、文件事务与双方回执。',
-                    verify_replacement_backup_and_stop_delivery: '验证替代备份，并停止向待退役节点继续投递。',
                     restore_connectivity_for_final_reconciliation: '恢复节点连接后执行最终对账。',
                 };
                 const add = (label, count, samples, advice) => {
@@ -706,9 +670,8 @@
                 }
                 for (const concern of (report.concerns || []).slice(0, 64)) {
                     let advice = '核对对象与未完成事务，处理后重新检查。不要直接删除未知文件。';
-                    if (concern.code.includes('backup')) advice = '先验证替代恢复点与保留要求，再处理备份资源。';
-                    else if (concern.code.includes('missing')) advice = '核对挂载和原始数据；缺失文件需要恢复或人工对账。';
-                    else if (concern.code.startsWith('physical_managed_')) advice = '受管理资源需通过迁移或业务事务处理。';
+                    if (concern.code.includes('missing')) advice = '核对挂载和原始数据；缺失文件需要恢复或人工对账。';
+                    else if (concern.code.startsWith('physical_managed_')) advice = '请通过业务操作处理节点上的受管理资源。';
                     add(concern.code, concern.count, concern.samples, advice);
                 }
                 section.append(list);
@@ -832,19 +795,18 @@
             return current.length === 1 ? current[0] : null;
         };
         const observedMembers = new Map((observed.members || []).map(item => [item.member_id, item]));
-        const policies = new Map((routing?.native_transport_policies || []).map(item => [item.member_id, item]));
         if (node.storage_pool) {
             for (const member of node.storage_pool.members || []) {
                 if (member.member_id === 'auto' || member.member_kind === 'Auto' || member.member_kind === 'S3') continue;
                 const relation = memberRelation(member);
                 const observation = observedMembers.get(member.member_id);
                 const local = member.member_kind === 'MasterLocal';
-                const row = memberCard(member, relation, observation, localCertificate, policies.get(member.member_id), routing?.ingress, routing?.selection_enabled, routing?.master_public_origin);
+                const row = memberCard(member, relation, observation, localCertificate, routing?.ingress);
                 addInventoryRow(row, local ? 'local' : 'follower', local ? 'ready' : nodeConnection(relation, observation).category,
                     local ? 'Master Local 本机' : member.member_id, member.name, relation?.summary?.servername, relation?.peer_endpoint, local ? node.endpoint : '');
             }
         }
-        renderOperationalModules(node, observed, routing, memberRelation, localCertificate);
+        renderRoutingCards(node, routing, memberRelation);
         if (localCertificate && !(node.storage_pool?.members || []).some(member => member.member_kind === 'MasterLocal')) {
             const row = make('tr', 'node-card-row'), cell = make('td');
             const card = make('article', 'node-card');
@@ -860,50 +822,33 @@
     }
 
 
-    function renderOperationalModules(node, observed, routing, memberRelation, localCertificate) {
-        for (const id of ['nodeRoutingCards', 'nodeBackupCards', 'nodeSettingsCards']) $(id)?.remove();
-        const targets = {};
-        for (const [key, id] of [['routing','nodeRouting'],['backup','nodeBackups'],['settings','nodeSettings']]) {
-            const list = make('div', 'node-module-list');
-            list.id = key === 'routing' ? 'nodeRoutingCards' : key === 'backup' ? 'nodeBackupCards' : 'nodeSettingsCards';
-            $(id + 'Content')?.append(list); targets[key] = list;
-        }
-        const observations = new Map((observed.members || []).map(item => [item.member_id,item]));
+    function renderRoutingCards(node, routing, memberRelation) {
+        $('nodeRoutingCards')?.remove();
+        const list = make('div', 'node-module-list');
+        list.id = 'nodeRoutingCards';
+        $('nodeRoutingContent')?.append(list);
         const policies = new Map((routing?.native_transport_policies || []).map(item => [item.member_id,item]));
-        function append(key, member, build) {
+        function append(member, build) {
             const box = make('details', 'node-module-card');
             const summary = make('summary');
             const relation = memberRelation(member);
             const name = member.name || relation?.summary?.servername || (member.member_kind === 'MasterLocal' ? '主站本机' : '存储节点');
             summary.textContent = `${name} · ${relation?.peer_endpoint || routing?.master_public_origin || ''} · ID ${member.member_id}`;
-            if (key === 'backup') {
-                const backup = observations.get(member.member_id)?.backup || {};
-                summary.append(make('span','node-note', ` · ${backup.enabled ? '已开启' : '未开启'} · 恢复点 ${backup.recovery_points || 0} · ${backup.last_success ? '最近成功 '+localTime(backup.last_success) : '尚无成功备份'}`));
-            }
             box.append(summary);
             let rendered = false;
-            const stateKey = key + ':' + member.member_id;
+            const stateKey = member.member_id;
             box.ontoggle = () => {
                 if (box.open) expandedOperations.add(stateKey); else expandedOperations.delete(stateKey);
                 if (box.open && !rendered) { const content=make('div','node-card-grid'); content.append(...build()); box.append(content); rendered=true; }
             };
             box.open = expandedOperations.has(stateKey);
-            targets[key].append(box);
+            list.append(box);
         }
         for (const member of node.storage_pool?.members || []) {
             if (['S3','Auto'].includes(member.member_kind) || member.member_id === 'auto') continue;
-            const relation=memberRelation(member), observation=observations.get(member.member_id), policy=policies.get(member.member_id);
-            if (policy) append('routing', member, () => [transportPolicyPanel(member,policy,routing?.ingress,routing?.selection_enabled,member.member_kind==='MasterLocal'?routing?.master_public_origin:relation?.summary?.public_ingress_candidate_origin)]);
-            if (member.member_kind !== 'MasterLocal') append('backup',member,()=>[backupPanel(member,observation)]);
-            append('settings',member,()=>{
-                const parts=[controls(member,relation)];
-                if(member.member_kind==='MasterLocal' && localCertificate) parts.push(certificatePanel(localCertificate));
-                if(relation?.direction==='downstream' && relation.state==='active') parts.push(certificatePanel(relation));
-                if(relation?.direction==='downstream' && ['active','retiring','revoked'].includes(relation.state)) parts.push(retirementPanel(member,relation));
-                return parts;
-            });
+            const relation=memberRelation(member), policy=policies.get(member.member_id);
+            if (policy) append(member, () => [transportPolicyPanel(member,policy,routing?.ingress,routing?.selection_enabled,member.member_kind==='MasterLocal'?routing?.master_public_origin:relation?.summary?.public_ingress_candidate_origin)]);
         }
-        if (!targets.backup.children.length) targets.backup.append(make('p','node-note','尚无可配置备份的存储节点。'));
     }
     async function refresh() {
         const generation = ++s3RefreshGeneration;

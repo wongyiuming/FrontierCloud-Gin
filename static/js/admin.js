@@ -472,7 +472,8 @@ function setProgress(elementId, percentId, value) {
 function addUploadResult(name, status, message) {
     const row = document.createElement('div');
     row.className = `upload-result ${status}`;
-    row.textContent = `${status === 'ok' ? '✓' : '✗'} ${name}${message ? ` — ${message}` : ''}`;
+    const marker = status === 'ok' ? '✓' : status === 'skip' ? '–' : '✗';
+    row.textContent = `${marker} ${name}${message ? ` — ${message}` : ''}`;
     $('uploadResults').appendChild(row);
     $('uploadResults').scrollTop = $('uploadResults').scrollHeight;
 }

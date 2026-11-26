@@ -20,12 +20,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/noderetirement"
 )
 
 const fleetNodeCount = 5
@@ -174,7 +174,7 @@ func fleetCertificates(t *testing.T, directory string) (*x509.CertPool, *x509.Ce
 }
 
 // This fleet exercises real private-CA processes, control, media, recordings and
-// logical backup transfer, outage recovery and durable role/database/cache
+// outage recovery and durable role/database/cache
 // restart. Master self-release and physical restore remain separate gates;
 // no existing deployment is reused.
 func TestRealNativeMatrixFleetControl(t *testing.T) {
@@ -212,13 +212,13 @@ func TestRealNativeMatrixFleetControl(t *testing.T) {
 	}
 }
 
-func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix, driver, kind string, migrationCase ...string) {
+func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix, driver, kind string) {
 	t.Helper()
 	sealedPeer := os.Getenv("FRONTIERCLOUD_TEST_SEALED_PEER_RESTART") == "1"
 	sealedRelay := sealedPeer && os.Getenv("FRONTIERCLOUD_TEST_SEALED_PEER_RELAY") == "1"
 	siteCount := fleetNodeCount
 	if sealedPeer {
-		if kind != "go-sqlite" || len(migrationCase) != 0 || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_CGROUP") == "" || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NATIVE_BINARY") == "" || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NGINX_EXTRA") == "" {
+		if kind != "go-sqlite" || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_CGROUP") == "" || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NATIVE_BINARY") == "" || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NGINX_EXTRA") == "" {
 			t.Fatal("sealed peer test requires a bounded two-node SQLite fixture")
 		}
 		siteCount = 2
@@ -392,7 +392,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		if err := os.Mkdir(folder, 0755); err != nil {
 			t.Fatal(err)
 		}
-		for _, child := range []string{"data", "secrets", "certificate-state", "certificate-runtime", "certificate-published", "traffic-runtime"} {
+		for _, child := range []string{"data", "secrets", "certificate-state", "certificate-runtime", "certificate-published"} {
 			if err := os.Mkdir(filepath.Join(folder, child), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -411,7 +411,6 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		binds := []string{filepath.Join(folder, "data") + ":/app/data", filepath.Join(folder, "secrets") + ":/run/frontiercloud-secrets", certs + ":/certs:ro"}
 
 		if i == 0 {
-			binds = append(binds, filepath.Join(folder, "traffic-runtime")+":/run/frontiercloud-traffic:ro")
 
 		} else {
 			port, profile := "8443", "relay"
@@ -514,7 +513,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 			edgeEndpoints := sharedEndpoint(domain)
 			edgeImage := edge
 			edgeEndpoints[privateName] = map[string]any{"Aliases": []string{"edge", "nginx"}}
-			edgeBinds := []string{filepath.Join(folder, "data") + ":/app/data:ro", filepath.Join(folder, "maintenance") + ":/run/frontiercloud-maintenance:ro", filepath.Join(folder, "certificate-published") + ":/run/frontiercloud-tls:ro", filepath.Join(folder, "traffic-runtime") + ":/run/frontiercloud-traffic", filepath.Join(certs, "ca.pem") + ":/etc/ssl/certs/ca-certificates.crt:ro"}
+			edgeBinds := []string{filepath.Join(folder, "data") + ":/app/data:ro", filepath.Join(folder, "maintenance") + ":/run/frontiercloud-maintenance:ro", filepath.Join(folder, "certificate-published") + ":/run/frontiercloud-tls:ro", filepath.Join(folder) + ":/run/frontiercloud-traffic", filepath.Join(certs, "ca.pem") + ":/etc/ssl/certs/ca-certificates.crt:ro"}
 			if sealedPeer {
 				edgeBinds = append(edgeBinds, os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NGINX_EXTRA")+":/etc/nginx/transport/https/extra-servers.conf:ro")
 			}
@@ -588,14 +587,6 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		return out
 	}
 	master := sites[0]
-	if len(migrationCase) == 1 {
-		// Normal migration must use the shared peer network. The isolated
-		// unreachable-peer gate opts in before pairing so existing pools cannot
-		// disguise the topology; it must assert refusal, never a relay fallback.
-		if os.Getenv("FRONTIERCLOUD_TEST_MIGRATION_NO_DIRECT") == "1" {
-			fleetSeparateStorageNetworks(t, ctx, e, sites)
-		}
-	}
 	perform(master, "POST", "/nodes/promote", map[string]any{"role": "Master", "endpoint": master.origin, "local_capacity_gib": 1})
 	relations := make([]string, siteCount-1)
 	for i, follower := range sites[1:] {
@@ -608,7 +599,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 			mode = "Direct"
 		}
 		perform(master, "POST", "/nodes/"+relation+"/mode", map[string]any{"mode": mode})
-		perform(master, "POST", "/nodes/"+relation+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1, "backup_enabled": false})
+		perform(master, "POST", "/nodes/"+relation+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1})
 	}
 	deadline := time.Now().Add(90 * time.Second)
 	for {
@@ -875,7 +866,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 	}
 	t.Log("real private-CA native matrix fleet pairing/confirmation/configuration/heartbeat passed", kind, "2 Direct / 2 Relay")
 	if os.Getenv("FRONTIERCLOUD_TEST_MEDIA_BROWSER") == "1" {
-		if len(migrationCase) != 0 || os.Getenv("FRONTIERCLOUD_TEST_ENCRYPTED_QUEUE_BROWSER") != "" {
+		if os.Getenv("FRONTIERCLOUD_TEST_ENCRYPTED_QUEUE_BROWSER") != "" {
 			t.Fatal("normal-TLS browser is additional to the default control matrix only")
 		}
 		fleetMediaBrowserGate(t, ctx, e, project, sites, perform)
@@ -968,7 +959,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		}
 		relations[index-1] = fresh
 		perform(master, "POST", "/nodes/"+fresh+"/mode", map[string]any{"mode": "Direct"})
-		perform(master, "POST", "/nodes/"+fresh+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1, "backup_enabled": false})
+		perform(master, "POST", "/nodes/"+fresh+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1})
 	}
 	t.Log("real native matrix SQLite revocation and re-pair passed", kind)
 	// This is business/control acceptance, not fleet release execution. Native
@@ -994,11 +985,6 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		time.Sleep(time.Second)
 	}
 	placements := map[string]bool{}
-	if len(migrationCase) == 1 {
-		fleetMigrationScenario(t, ctx, e, sites, relations, perform, migrationCase[0])
-		fleetIdleCPU(t, ctx, e, sites)
-		return
-	}
 	var mediaPaths []string
 	var encryptedFixtures []fleetEncryptedFixture
 	browserCrypto := newFleetBrowserCrypto(t, ctx, master)
@@ -1156,62 +1142,6 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 	if anonymous.StatusCode != 401 {
 		t.Fatal("private recording bytes exposed without an account", anonymous.StatusCode)
 	}
-	masterID, _ := perform(master, "GET", "/nodes", nil)["node_id"].(string)
-	for _, index := range []int{1, 2} {
-		perform(master, "POST", "/nodes/"+relations[index-1]+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1, "backup_enabled": true})
-	}
-	deadline = time.Now().Add(90 * time.Second)
-	generations := map[string]string{}
-	for {
-		pool := perform(master, "GET", "/storage-pool", nil)
-		members, _ := pool["members"].([]any)
-		for _, raw := range members {
-			member := raw.(map[string]any)
-			backup, _ := member["backup"].(map[string]any)
-			generation, ok := backup["generation"].(json.Number)
-			checksum, _ := backup["checksum"].(string)
-			if ok && generation.String() != "0" && backup["state"] == "ready" && len(checksum) == 64 {
-				id, _ := member["member_id"].(string)
-				generations[id] = generation.String()
-			}
-		}
-		if len(generations) == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("real native matrix cold backup did not converge", len(generations))
-		}
-		time.Sleep(time.Second)
-	}
-	for _, index := range []int{1, 2} {
-		follower := sites[index]
-		id, _ := perform(follower, "GET", "/nodes", nil)["node_id"].(string)
-		generation, ok := generations[id]
-		if !ok {
-			t.Fatal("native matrix backup landed on wrong member")
-		}
-		binds := append([]string{}, follower.binds...)
-		for i := range binds {
-			if strings.HasSuffix(binds[i], ":/app/data") {
-				binds[i] += ":ro"
-			}
-		}
-		check := create("backup-proof-site"+big.NewInt(int64(index)).String(), native, []string{"verify-backup", "--master-id", masterID, "--generation", generation, "--scratch-dir", "/tmp/backup-proof"}, follower.environment, binds, "10001:10001", sharedEndpoint("backup-proof-site"+big.NewInt(int64(index)).String()), nil)
-		if err := e.Wait(ctx, check.ID); err != nil {
-			if logs, logErr := e.request(ctx, "GET", "/containers/"+check.ID+"/logs?stdout=true&stderr=true&tail=10", nil, ""); logErr == nil {
-				raw, _ := io.ReadAll(io.LimitReader(logs.Body, 4096))
-				logs.Body.Close()
-				// Extract fixed public classifications only, never row contents,
-				// credentials, database connection strings or private IDs.
-				classification := regexp.MustCompile(`invalid or incomplete business backup(?:: (?:record [0-9]+|[a-z-]+(?: check failed)?))?|operation not permitted|permission denied|read-only database|no such table: [a-z_]+`).Find(raw)
-				if len(classification) > 0 {
-					t.Log("private native backup proof classification", string(classification))
-				}
-			}
-			t.Fatal("real native matrix backup failed independent read-only logical preflight", follower.runtime, follower.database, err)
-		}
-	}
-	t.Log("real native matrix cold backups passed transfer and independent logical preflight", kind, "SQLite storage followers")
 
 	// A follower outage must become visible while the Master remains live; an
 	// all-services restart alone would not prove offline admission/recovery.
@@ -1488,5 +1418,22 @@ func fleetIdleCPU(t *testing.T, parent context.Context, e *Engine, sites []*flee
 			t.Log("five Web services passed five consecutive one-second idle CPU samples below 20 percent")
 			return
 		}
+	}
+}
+
+func fleetDecode(t *testing.T, value any, out any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil || json.Unmarshal(raw, out) != nil {
+		t.Fatal("invalid native response shape")
+	}
+}
+
+func fleetRequireRetirementClear(t *testing.T, value map[string]any) {
+	t.Helper()
+	var report noderetirement.Report
+	fleetDecode(t, value, &report)
+	if !report.ObservationComplete || !report.Master.DatabaseClear || !report.Peer.DatabaseClear || len(report.Concerns) != 0 || report.ExpectedItems != 0 {
+		t.Fatal("empty native follower retirement remains blocked", report.Master.Blockers, report.Peer.Blockers, report.Concerns)
 	}
 }

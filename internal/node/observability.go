@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
@@ -109,55 +108,6 @@ func resourceSync(desired, observed map[string]any, keys []string, online bool) 
 	}
 	return "effective"
 }
-func backupView(configured, observed map[string]any, now int64) map[string]any {
-	enabled := observedBool(configured["enabled"])
-	last := observedInteger(configured, "last_success")
-	if last == 0 {
-		last = observedInteger(observed, "last_success")
-	}
-	state := observedText(observed, "state", observedText(configured, "state", "disabled"))
-	attemptState := observedText(observed, "last_attempt_state", state)
-	attempt := observedInteger(observed, "last_attempt")
-	running := state == "receiving"
-	if configuredAttempt := observedInteger(configured, "last_attempt"); configuredAttempt > attempt {
-		attempt = configuredAttempt
-		attemptState = observedText(configured, "last_attempt_state", state)
-		running = attemptState == "receiving"
-	}
-	lag := int64(0)
-	if enabled && last != 0 {
-		lag = max(0, now-last)
-	}
-	health := "healthy"
-	switch {
-	case !enabled:
-		health = "disabled"
-	case running || attemptState == "receiving":
-		health = "running"
-	case attemptState == "failed":
-		health = "failed"
-	case last == 0:
-		health = "waiting-first-backup"
-	case lag > 30*60*60:
-		health = "stale"
-	}
-	generation := observedInteger(configured, "generation")
-	if generation == 0 {
-		generation = observedInteger(observed, "generation")
-	}
-	checksum := observedText(configured, "checksum", observedText(observed, "checksum", ""))
-	if len(checksum) > 64 {
-		checksum = checksum[:64]
-	}
-	due := int64(0)
-	if enabled && last > 0 {
-		due = min(last, math.MaxInt64-24*60*60) + 24*60*60
-	}
-	if enabled && attemptState == "failed" && attempt > 0 {
-		due = min(attempt, math.MaxInt64-5*60) + 5*60
-	}
-	return map[string]any{"enabled": enabled, "health": health, "raw_state": state, "generation": generation, "last_success": last, "lag_seconds": lag, "next_due": due, "checksum": checksum, "last_size_bytes": observedInteger(observed, "last_size_bytes"), "recovery_points": observedInteger(observed, "recovery_points"), "last_attempt": attempt, "last_attempt_state": attemptState}
-}
 
 // Observability projects existing authoritative members and heartbeat facts.
 // It never probes peers, invents liveness, or exposes relationship credentials.
@@ -197,26 +147,22 @@ func (s *Service) Observability(ctx context.Context) (map[string]any, error) {
 				break
 			}
 		}
-		storage, observedBackup := map[string]any{}, map[string]any{}
+		storage := map[string]any{}
 		if relation != nil {
 			if v, ok := relation.Summary["storage"].(map[string]any); ok {
 				storage = v
 			}
-			if v, ok := relation.Summary["backup"].(map[string]any); ok {
-				observedBackup = v
-			}
 		}
 		online := member.Kind == "MasterLocal" || relation != nil && relation.Status == "online"
 		storageSync := resourceSync(map[string]any{"enabled": member.Enabled != 0, "allocated_bytes": member.Allocation}, storage, []string{"enabled", "allocated_bytes"}, online)
-		backupSync := resourceSync(map[string]any{"enabled": observedBool(member.Backup["enabled"])}, observedBackup, []string{"enabled"}, online)
 		if member.Kind == "MasterLocal" {
-			storageSync, backupSync = "effective", "effective"
+			storageSync = "effective"
 		}
-		observed := map[string]any{"storage": storage, "backup": observedBackup}
+		observed := map[string]any{"storage": storage}
 		if usage := hostUsageView(relation, now); len(usage) != 0 {
 			observed["host_usage"] = usage
 		}
-		views = append(views, map[string]any{"member_id": member.ID, "member_kind": member.Kind, "relationship_id": member.RelationshipID, "connection": connectionView(relation), "sync": map[string]any{"storage": storageSync, "backup": backupSync}, "observed": observed, "backup": backupView(member.Backup, observedBackup, now)})
+		views = append(views, map[string]any{"member_id": member.ID, "member_kind": member.Kind, "relationship_id": member.RelationshipID, "connection": connectionView(relation), "sync": map[string]any{"storage": storageSync}, "observed": observed})
 	}
 	// A concurrent reset cannot turn a stale Master projection into authority.
 	current, err := s.repo.ReadIdentity(ctx)

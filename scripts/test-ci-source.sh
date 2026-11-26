@@ -20,7 +20,6 @@ node tests/public_admin_handoff_smoke.mjs
 node tests/admin_media_address_smoke.mjs
 node tests/priority_conflict_smoke.mjs
 node tests/node_retirement_ui_smoke.mjs
-node tests/node_migration_ui_smoke.mjs
 node tests/admin_crypto_upload_smoke.mjs
 node tests/s3_frontend_smoke.mjs
 node tests/s3_nodes_smoke.mjs

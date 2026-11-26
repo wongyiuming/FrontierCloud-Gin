@@ -1,12 +1,11 @@
 # FrontierCloud
 
-FrontierCloud is a self-hosted media browsing, continuous-audio playback, karaoke, cluster-storage, backup, and administration system. Go (Gin) provides the default business/control plane with SQLite, the sole supported database. Python is used only for test and operational scripts; the retired application and display references have been removed. Browser JavaScript, Nginx, Redis and coturn retain their existing roles.
+FrontierCloud is a self-hosted media browsing, continuous-audio playback, karaoke, cluster storage and administration system. Go (Gin) provides the default business/control plane with SQLite, the sole supported database. Python is used only for test and operational scripts; the retired application and display references have been removed. Browser JavaScript, Nginx, Redis and coturn retain their existing roles.
 
-The core product model is deliberately small: one business Master owns business truth, storage nodes provide Storage and/or Backup resources, and every managed media object has one complete physical owner.
+The core product model is deliberately small: one business Master owns business truth, storage nodes provide storage capacity, and every managed media object has one complete physical owner.
 
 This independent repository is `FrontierCloud-Gin`, with Go-only `dev` and
-`main` branches inherited from the old native reconstruction. Default startup uses the latest published main release; reviewed upgrades still
-require exact-source proof. Bootstrap history alone is not release proof.
+`main` branches inherited from the old native reconstruction. Deploy an exact published image revision. Releases require exact-source proof.
 
 ## Current capabilities
 
@@ -23,29 +22,15 @@ require exact-source proof. Bootstrap history alone is not release proof.
   storage modes, session-scoped key envelopes and authenticated streaming decryption.
 - [Abandoned-upload recovery](docs/upload-lifecycle.md): expiry triggers physical
   reconciliation, never blind deletion; live streams and complete files are protected.
-- Asynchronous bounded Backup artifacts, node health/control, Admin audit facts, and reviewed operator-managed releases.
-- Compact node summaries and an independent Storage-to-Storage migration module;
-  migration bytes never relay through Master and retirement remains separate.
+- Node health, certificate and retirement controls, plus encrypted log archives.
 
 ## Quick start
 
-`foc` is an optional host administration tool. FrontierCloud starts and runs
-through Docker Compose without it, a host deployment registry or an operator
-receipt. Already have a registered global `foc` deployment? Use the separate
-[daily foc guide](docs/foc-quickstart.md) for status and the one-command `foc upgrade`
-path; installation and advanced recovery remain in the complete manual.
-
-For the optional guarded installation path without a source checkout, use the public
-[operator bundle](docs/operator-manual.md): download `scripts/get-fc.sh`, extract
-one published main release, configure the DNS hostname or public IP and run `./fc doctor` followed
-by `./fc install master` (or `storage`). Its receipt pins all component digests
-and rejects existing state. Ordinary Compose startup initializes the application
-directly; global tool installation is a separate, explicit action.
-
 For a fresh HTTPS node, point public DNS at this host or use the host's public IP.
-Create `.env` with only these two values (replace the example hostname):
+Set the image revision and hostname in `.env`:
 
 ```dotenv
+FRONTIERCLOUD_REVISION=<published-full-SHA>
 TLS_ENABLED=true
 SERVER_NAME=4399.com
 ```
@@ -60,19 +45,10 @@ port ownership and renewal behavior.
 docker compose up -d --wait
 ```
 
-All other settings have defaults: public GHCR `latest` images from the newest
-successfully published **main** release, SQLite, `./data`, generated persistent
-secrets, the `frontiercloud-gin` project and ports 80/443/3478. No source SHA,
-host Python, local image preparation or compilation is required. With no `.env`,
-the same command starts HTTP at `http://localhost`. The `operator` profile stays
-disabled, so no `foc` binary or write access to its host installation paths is
-required. Public TCP 80/443 must be reachable and available. Go obtains,
-validates and renews certificates; no
-prepared certificate or Certbot is required. Public HTTP/HTTPS ports are fixed
-at 80/443. Startup does not migrate an old store.
-
-Compiled images are available in the repository's [public Packages](https://github.com/wongyiuming/FrontierCloud-Gin/packages).
-Advanced deployments may set `FRONTIERCLOUD_REVISION` to an exact published SHA.
+Defaults include SQLite, `./data`, generated persistent secrets and ports
+80/443/3478. Use the [Compose rebuild procedure](docs/compose-rebuild.md)
+to change releases. Compiled images are available in
+[public Packages](https://github.com/wongyiuming/FrontierCloud-Gin/packages).
 See [image delivery](docs/public-image-delivery.md) for immutable digest checks,
 local development builds and release gates. The default stack has no build
 instructions; failed image pulls stop startup. The initializer creates
@@ -106,9 +82,7 @@ Storage exports are encrypted to a fresh browser key before crossing the Master.
 Fresh storage deployments use `.env.storage.example` and
 `docker-compose.storage.yaml` alone. After preparing that deployment's `.env`,
 run `docker compose -f docker-compose.storage.yaml up -d --wait`.
-The optional public operator bundle also provides `./fc install storage`;
-the repository's `scripts/deploy-storage.sh` delegates to that guarded path.
-`STORAGE_TRANSPORT=direct` uses public HTTPS 443. Relay deployments explicitly set
+STORAGE_TRANSPORT=direct` uses public HTTPS 443. Relay deployments explicitly set
 `STORAGE_TRANSPORT=relay`, `STORAGE_PORT=8443` and the corresponding HTTPS endpoint;
 8443 carries authenticated Master communication without idle listeners on 80/443.
 Both storage types temporarily bind 80 for HTTP-01 and release it after validation.
@@ -118,27 +92,6 @@ nodes serially. See [storage appliance operations](docs/storage-appliance.md)
 before touching an existing owned disk.
 
 Detailed configuration, generated-secret recovery, first Admin access, role initialization, and persistent-volume guidance live in [Deployment and Configuration](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Deployment-and-Configuration).
-
-The root has `docker-compose.yaml` for business deployment and
-`docker-compose.storage.yaml` for either Direct or Relay. The `foc-host-init`
-service is available only through the explicit `operator` profile. To install
-the optional global tool for a running standard business deployment:
-
-```bash
-docker compose --profile operator run --rm --no-deps foc-host-init
-```
-
-For storage, add `-f docker-compose.storage.yaml` to that command. Tool installation
-or registration failure does not block business, storage or automatic TLS startup.
-The [separate foc installer](deploy/compose.foc.yaml) remains available for existing
-deployments; it is not another business stack. See the
-[operator manual](docs/operator-manual.md#global-host-command) for installation
-permissions and registration checks.
-
-On registered hosts, `foc upgrade` selects a verified published release, refreshes
-the tool when needed, captures state recovery material and verifies the deployment
-before opening. Run it independently on each host. AdminGUI has no upgrade or
-rollback API. See [operator release procedure](docs/master-self-release.md).
 
 The [public security baseline](docs/public-security-baseline.md) documents
 nonce-based CSP, TLS/HTTP/2, crawler privacy, real reporting contacts and

@@ -55,7 +55,7 @@ const selectedS3IntentBytes = 8192
 // selectedS3MemberBinding is computed inside the reservation transaction from
 // the current Master-owned configuration, never from a browser request.
 func selectedS3MemberBinding(key []byte, member store.S3Member, now int64) (string, error) {
-	if !validCapacityKey(key) || !nodeIDPattern.MatchString(member.ID) || member.Kind != "S3" || member.Transport != "S3" || member.RelationshipID != nil || member.Enabled == 0 || member.Writable == 0 || member.Health != "online" || member.Draining || member.CleanupOnly || member.SealedCredentials == "" || member.Revision < 1 || member.CredentialRevision < 1 || member.ProbeState != "ready" || member.ProbeRevision != member.Revision || member.CredentialExpiresAt != 0 && member.CredentialExpiresAt <= now {
+	if !validCapacityKey(key) || !nodeIDPattern.MatchString(member.ID) || member.Kind != "S3" || member.Transport != "S3" || member.RelationshipID != nil || member.Enabled == 0 || member.Writable == 0 || member.Health != "online" || member.CleanupOnly || member.SealedCredentials == "" || member.Revision < 1 || member.CredentialRevision < 1 || member.ProbeState != "ready" || member.ProbeRevision != member.Revision || member.CredentialExpiresAt != 0 && member.CredentialExpiresAt <= now {
 		return "", store.ErrNodeState
 	}
 	return selectedS3MemberIdentityBinding(key, member)

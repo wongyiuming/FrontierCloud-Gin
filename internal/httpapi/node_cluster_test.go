@@ -33,7 +33,6 @@ import (
 // transport socket/private CA/hostname checks have separate real TLS tests.
 type clusterHTTP struct {
 	routers          map[string]*gin.Engine
-	peerReadHook     func(string, any)
 	mediaReadHook    func(string)
 	controlHook      func(string, http.Header, []byte)
 	dropControlReply func(string) bool
@@ -129,9 +128,6 @@ func (t *clusterHTTP) Identity(ctx context.Context, origin, id, key, role string
 	return node.Peer{ID: text("node_id"), Endpoint: origin, PublicKey: public, Role: text("role"), AppVersion: text("app_version")}, nil
 }
 func (t *clusterHTTP) Request(ctx context.Context, origin, route, method string, value any, relationship, credential string) (map[string]any, error) {
-	if route == "/internal/v1/resource-migration/peer-read" && t.peerReadHook != nil {
-		t.peerReadHook(origin, value)
-	}
 	router := t.routers[origin]
 	if router == nil {
 		return nil, errors.New("offline")
@@ -292,10 +288,8 @@ func clusterFixtureRoots(t *testing.T, origin string, transport *clusterHTTP, em
 	t.Cleanup(func() { closeAdmission() })
 	RegisterNodeIdentity(router, public.settings, resolver, service)
 	RegisterNodeControl(router, public.settings, resolver, service)
-	RegisterNodeBackups(router, public.settings, resolver, service, db.Backups())
 	RegisterNodeMedia(router, public.settings, resolver, service, public.media)
 	RegisterNodeStorage(router, public.settings, resolver, service, public.media)
-	RegisterNodeMigrationControl(router, public.settings, resolver, service, public.media, db.Pool().(store.MigrationPeerRepository))
 	var privateRecordings *recording.Storage
 	if len(withRecordings) > 0 && withRecordings[0] {
 		privateRecordings, err = recording.New(recordingRoot, db.Recordings(), db.Nodes())
@@ -309,27 +303,11 @@ func clusterFixtureRoots(t *testing.T, origin string, transport *clusterHTTP, em
 		}
 		t.Cleanup(func() { closeRetirement() })
 	}
-	closeMigration := RegisterNodeMigrationData(router, public.settings, resolver, service, public.media, privateRecordings, db.Pool().(store.MigrationPeerRepository))
-	t.Cleanup(func() { closeMigration() })
 	closeInventory, err := RegisterNodePhysicalInventory(router, public.settings, resolver, service, db.Pool().(store.PhysicalInventoryRepository), public.media.InventoryRoot(), recordingRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeInventory() })
-	var recordingReader managedContentReader
-	if privateRecordings != nil {
-		recordingReader = privateRecordings
-	}
-	closeContent, err := RegisterNodeContentObservation(router, public.settings, resolver, service, db.Pool().(store.ManagedPhysicalRepository), public.media, recordingReader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closeContent() })
-	closeBackupObservation, err := RegisterNodeBackupObservation(router, public.settings, resolver, service, db.Backups())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closeBackupObservation() })
 	transport.routers[origin] = router
 	return router, db, dir, public, service
 }

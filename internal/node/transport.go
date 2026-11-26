@@ -228,7 +228,7 @@ func (t *Transport) MediaRead(ctx context.Context, origin, objectID, resourceID,
 	return resp.Body, nil
 }
 
-type Transport struct{ client, backup, storage, storageStat, selectedRelay, retirement *http.Client }
+type Transport struct{ client, storage, storageStat, selectedRelay, retirement *http.Client }
 
 func NewTransport() *Transport { return transportWithRoots(nil) }
 func transportWithRoots(roots *x509.CertPool) *Transport {
@@ -247,7 +247,7 @@ func transportWithRoots(roots *x509.CertPool) *Transport {
 	// the ten-second heartbeat budget or monopolize heartbeat connections.
 	// Retirement has its own bounded connection pool and caller-owned lifetime.
 	retirement := makeClient(1, 0)
-	return &Transport{client: makeClient(4, 10*time.Second), backup: makeClient(1, 60*time.Second), storage: storage, storageStat: makeClient(1, 180*time.Second), selectedRelay: selectedRelay, retirement: retirement}
+	return &Transport{client: makeClient(4, 10*time.Second), storage: storage, storageStat: makeClient(1, 180*time.Second), selectedRelay: selectedRelay, retirement: retirement}
 }
 func safeDial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
@@ -281,7 +281,6 @@ func safeDial(ctx context.Context, network, address string) (net.Conn, error) {
 }
 func (t *Transport) Close() {
 	t.client.CloseIdleConnections()
-	t.backup.CloseIdleConnections()
 	t.storage.CloseIdleConnections()
 	t.storageStat.CloseIdleConnections()
 	t.selectedRelay.CloseIdleConnections()
@@ -385,9 +384,6 @@ func (t *Transport) Request(ctx context.Context, origin, route, method string, v
 	client := t.client
 	if opaqueDelete || u.Path == "/internal/v1/retirement" && method == http.MethodPost {
 		client = t.retirement
-	}
-	if strings.HasPrefix(u.Path, "/internal/v1/backup/") {
-		client = t.backup
 	}
 	if strings.HasPrefix(u.Path, "/internal/v1/storage/") && strings.HasSuffix(u.Path, "/stat") {
 		client = t.storageStat

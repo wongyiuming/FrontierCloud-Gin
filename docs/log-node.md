@@ -25,8 +25,8 @@ or endpoint. Failed archive upload is not authority to remove the local source.
 Disabling admission stops new archive work, not preservation of existing logs.
 
 The SQLite implementation stores encrypted capture buffers, manifests and jobs
-inside the existing Master database, so normal recovery points retain their key
-bindings. It reserves a 128 MiB log budget and 1 GiB physical business headroom.
+inside the existing Master database. A deployment snapshot must retain the
+associated Master secrets. It reserves a 128 MiB log budget and 1 GiB physical business headroom.
 Resource producers hold a bounded 16 MiB public-key encrypted outbox; heartbeat
 acknowledgements follow Master commit. Archive replicas have a separate bounded
 namespace. Exhaustion is reported and never authorizes deleting unexpired logs.
@@ -38,7 +38,8 @@ blocks within five minutes or on explicit query. Resource runtime captures use
 bounded five-second batches and the existing authenticated heartbeat. A process
 crash can lose the current in-memory batch, not already persisted encrypted jobs.
 Nginx and certificate-agent messages use a dedicated RAM-backed Unix socket
-volume with no extra container; existing traffic-counter mounts stay read-only.
+volume with no extra container. The retained idle gate observes Go HTTP body
+traffic. It does not measure bytes served directly by Nginx.
 
 ## Bounded archive lifecycle
 

@@ -4,6 +4,8 @@ package maintenance
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -24,6 +26,7 @@ const Marker = ".frontiercloud-native-maintenance"
 // keys or other media metadata.
 const OwnerImportHold = ".frontiercloud-owner-import-hold"
 const markerContent = "frontiercloud-native-maintenance-v1\n"
+const bootstrapMarkerContent = "frontiercloud-native-bootstrap-v1\n"
 const runtimeLock = ".native-runtime.lock"
 const controlLock = ".native-maintenance-control.lock"
 
@@ -136,63 +139,98 @@ func (g *Gate) leaseCheckedFile(ctx context.Context, name string, exclusive, exi
 // Any unexpected marker type/content fails closed, including directories and
 // inside-root symlinks. UI force-open flags are not consulted by this gate.
 func (g *Gate) Enabled() (bool, error) {
+	content, err := g.marker()
+	return content != "" || err != nil, err
+}
+
+// Bootstrapping reports whether the current fence belongs to fresh initialization.
+func (g *Gate) Bootstrapping() (bool, error) {
+	content, err := g.marker()
+	return content == bootstrapMarkerContent, err
+}
+
+func (g *Gate) marker() (string, error) {
 	info, err := g.root.Lstat(Marker)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return true, err
+		return "", err
 	}
-	if !info.Mode().IsRegular() || info.Size() != int64(len(markerContent)) {
-		return true, ErrState
+	if !info.Mode().IsRegular() || (info.Size() != int64(len(markerContent)) && info.Size() != int64(len(bootstrapMarkerContent))) {
+		return "", ErrState
 	}
 	f, err := g.root.Open(Marker)
 	if err != nil {
-		return true, err
+		return "", err
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !os.SameFile(info, opened) {
-		return true, ErrState
+		return "", ErrState
 	}
-	data, err := io.ReadAll(io.LimitReader(f, int64(len(markerContent))+1))
+	data, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
 	if err != nil {
-		return true, err
+		return "", err
 	}
-	if string(data) != markerContent {
-		return true, ErrState
+	if string(data) != markerContent && string(data) != bootstrapMarkerContent {
+		return "", ErrState
 	}
-	return true, nil
+	return string(data), nil
 }
-func (g *Gate) enable() error {
-	if enabled, err := g.Enabled(); err != nil {
+func (g *Gate) enable(content string) error {
+	if existing, err := g.marker(); err != nil {
 		return err
-	} else if enabled {
+	} else if existing != "" {
+		if existing != content {
+			return ErrState
+		}
 		f, err := g.root.OpenFile(Marker, os.O_RDWR, 0600)
 		if err != nil {
 			return err
 		}
 		return errors.Join(f.Sync(), f.Close(), fsutil.SyncDirectory(g.root, "."))
 	}
-	f, err := g.root.OpenFile(Marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	stage := ".native-maintenance-write-" + hex.EncodeToString(nonce[:])
+	f, err := g.root.OpenFile(stage, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
+	defer g.root.Remove(stage)
 	if err := fsutil.InheritOwner(f, g.root); err != nil {
 		f.Close()
 		return err
 	}
-	_, writeErr := f.WriteString(markerContent)
+	_, writeErr := f.WriteString(content)
 	if writeErr == nil {
 		writeErr = f.Sync()
 	}
-	return errors.Join(writeErr, f.Close(), fsutil.SyncDirectory(g.root, "."))
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	if err := g.root.Rename(stage, Marker); err != nil {
+		return err
+	}
+	return fsutil.SyncDirectory(g.root, ".")
 }
 
 // Enter persists the fence BEFORE waiting for runtime leases. Timeout/cancel or
 // a failed callback leaves the fence enabled. Proof is valid only while the
 // exclusive lease is held; no runtime can start between drain and callback.
 func (g *Gate) Enter(ctx context.Context, offline func(context.Context) error) error {
+	return g.enter(ctx, markerContent, offline)
+}
+
+// EnterBootstrap fences an empty deployment across restarts.
+func (g *Gate) EnterBootstrap(ctx context.Context, offline func(context.Context) error) error {
+	return g.enter(ctx, bootstrapMarkerContent, offline)
+}
+
+func (g *Gate) enter(ctx context.Context, content string, offline func(context.Context) error) error {
 	if offline == nil {
 		return ErrState
 	}
@@ -201,7 +239,7 @@ func (g *Gate) Enter(ctx context.Context, offline func(context.Context) error) e
 		return err
 	}
 	defer release()
-	if err := g.enable(); err != nil {
+	if err := g.enable(content); err != nil {
 		return err
 	}
 	return g.offline(ctx, offline)
@@ -361,13 +399,22 @@ func (g *Gate) offline(ctx context.Context, offline func(context.Context) error)
 // Resume does not discard any intent or create recovery authority. Its check
 // runs while stopped; rejection keeps the persistent fence closed.
 func (g *Gate) Resume(ctx context.Context, check func(context.Context) error) error {
+	return g.resume(ctx, markerContent, check)
+}
+
+// ResumeBootstrap opens only a fence owned by fresh deployment initialization.
+func (g *Gate) ResumeBootstrap(ctx context.Context, check func(context.Context) error) error {
+	return g.resume(ctx, bootstrapMarkerContent, check)
+}
+
+func (g *Gate) resume(ctx context.Context, content string, check func(context.Context) error) error {
 	release, err := g.lease(ctx, controlLock, true)
 	if err != nil {
 		return err
 	}
 	defer release()
 	return g.offline(ctx, func(ctx context.Context) error {
-		if check == nil {
+		if existing, err := g.marker(); check == nil || err != nil || existing != content {
 			return ErrState
 		}
 		if err := g.checkResumeHolds(); err != nil {
@@ -379,7 +426,7 @@ func (g *Gate) Resume(ctx context.Context, check func(context.Context) error) er
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return g.clearOfflineMarker()
+		return g.clearOfflineMarker(content)
 	})
 }
 
@@ -391,6 +438,9 @@ func (g *Gate) ResumeExistingSQLite(ctx context.Context, dataRoot, databasePath 
 		return ErrState
 	}
 	return g.withSQLiteFence(ctx, dataRoot, databasePath, func(held context.Context, check func() error) error {
+		if content, err := g.marker(); err != nil || content != markerContent {
+			return ErrState
+		}
 		if err := g.checkResumeHolds(); err != nil {
 			return err
 		}
@@ -403,7 +453,7 @@ func (g *Gate) ResumeExistingSQLite(ctx context.Context, dataRoot, databasePath 
 		if err := g.checkResumeHolds(); err != nil {
 			return err
 		}
-		return g.clearOfflineMarker()
+		return g.clearOfflineMarker(markerContent)
 	}, true)
 }
 
@@ -417,14 +467,14 @@ func (g *Gate) checkResumeHolds() error {
 	return nil
 }
 
-func (g *Gate) clearOfflineMarker() error {
+func (g *Gate) clearOfflineMarker(content string) error {
 	if err := g.root.Remove(Marker); err != nil {
 		return err
 	}
 	if err := fsutil.SyncDirectory(g.root, "."); err != nil {
 		// A failed durability acknowledgement must not leave a knowingly open
 		// gate. Best-effort re-fence and surface both failures.
-		return errors.Join(err, g.enable())
+		return errors.Join(err, g.enable(content))
 	}
 	return nil
 }

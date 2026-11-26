@@ -16,9 +16,6 @@ EXPECTED_ORDER = [
     ("network", 60),
     ("nodes", 70),
     ("nodeRouting", 71),
-    ("nodeBackups", 72),
-    ("nodeSettings", 73),
-    ("migrations", 75),
     ("logs", 76),
     ("site", 80),
     ("key", 100),
@@ -40,7 +37,7 @@ class AdminModuleOrderTests(unittest.TestCase):
         names = [name for name, _order in EXPECTED_ORDER]
         self.assertEqual(names[0:3], ["media", "priority", "lyrics"])
         self.assertEqual(names[4:6], ["security", "network"])
-        self.assertEqual(names[6:13], ["nodes", "nodeRouting", "nodeBackups", "nodeSettings", "migrations", "logs", "site"])
+        self.assertEqual(names[6:10], ["nodes", "nodeRouting", "logs", "site"])
         self.assertEqual(names[-1], "brand")
 
     def test_static_and_runtime_modules_use_the_order_contract_names(self):
@@ -48,7 +45,7 @@ class AdminModuleOrderTests(unittest.TestCase):
         maintenance = (ROOT / "static/js/maintenance-admin.js").read_text(encoding="utf-8")
         brand = (ROOT / "static/js/brand-admin.js").read_text(encoding="utf-8")
 
-        for module in ("media", "priority", "lyrics", "users", "security", "network", "nodes", "migrations", "key"):
+        for module in ("media", "priority", "lyrics", "users", "security", "network", "nodes", "key"):
             self.assertIn(f'data-admin-module="{module}"', html)
         self.assertIn("panel.dataset.adminModule = 'site'", maintenance)
         self.assertIn("panel.dataset.adminModule = 'brand'", brand)

@@ -8,9 +8,8 @@ COPY internal/certificate ./internal/certificate
 COPY internal/filelease ./internal/filelease
 RUN GOMEMLIMIT=600MiB GOGC=25 GOMAXPROCS=2 CGO_ENABLED=0 go build -p=1 -trimpath -ldflags="-s -w" -o /tls-edge ./cmd/frontiercloud-tls-edge
 
-FROM nginx:1.30.4-alpine AS traffic-module-builder
+FROM nginx:1.30.4-alpine AS verified-nginx-builder
 RUN apk add --no-cache build-base curl patch pcre2-dev openssl-dev zlib-dev linux-headers
-COPY nginx/traffic /module
 COPY nginx/patches/0001-verified-ip-san.patch /build/verified-ip-san.patch
 WORKDIR /build
 RUN curl -fsSL https://nginx.org/download/nginx-1.30.4.tar.gz -o nginx.tar.gz && \
@@ -21,16 +20,16 @@ RUN curl -fsSL https://nginx.org/download/nginx-1.30.4.tar.gz -o nginx.tar.gz &&
     patch --batch --forward --fuzz=0 -p1 < /build/verified-ip-san.patch && \
     configure_args="$(nginx -V 2>&1 | sed -n 's/^configure arguments: //p')" && \
     test -n "$configure_args" && \
-    eval "./configure $configure_args --add-dynamic-module=/module" && \
-    make -j2 && test -s objs/nginx && test -s objs/ngx_http_fc_traffic_module.so
-RUN strip /build/nginx-1.30.4/objs/nginx /build/nginx-1.30.4/objs/ngx_http_fc_traffic_module.so
+    eval "./configure $configure_args" && \
+    make -j2 && test -s objs/nginx
+RUN strip /build/nginx-1.30.4/objs/nginx
 
 FROM nginx:1.30.4-alpine
 
 ARG REVISION
 ARG FRONTIERCLOUD_RUNTIME=go
 LABEL frontiercloud.revision=$REVISION frontiercloud.component="nginx" \
-      frontiercloud.runtime=$FRONTIERCLOUD_RUNTIME frontiercloud.schema-generation="13" frontiercloud.automatic-tls="1"
+      frontiercloud.runtime=$FRONTIERCLOUD_RUNTIME frontiercloud.schema-generation="14" frontiercloud.automatic-tls="1"
 
 # Remove the bundled default server.
 RUN rm /etc/nginx/conf.d/default.conf
@@ -42,8 +41,7 @@ RUN addgroup -g 10001 frontiercloud-media
 # Keep runtime environment substitution in Nginx templates. Avoid BuildKit-only
 # COPY --chmod for compatibility with the bounded development build driver.
 COPY nginx/nginx.conf /etc/nginx/templates/nginx.conf.template
-COPY --from=traffic-module-builder /build/nginx-1.30.4/objs/nginx /usr/sbin/nginx
-COPY --from=traffic-module-builder /build/nginx-1.30.4/objs/ngx_http_fc_traffic_module.so /usr/lib/nginx/modules/
+COPY --from=verified-nginx-builder /build/nginx-1.30.4/objs/nginx /usr/sbin/nginx
 COPY nginx/15-select-tls.sh /docker-entrypoint.d/15-select-tls.sh
 COPY nginx/19-maintenance-gate.sh /docker-entrypoint.d/19-maintenance-gate.sh
 COPY nginx/25-ip-security.sh /docker-entrypoint.d/25-ip-security.sh
@@ -66,7 +64,6 @@ RUN chmod 0755 \
         /docker-entrypoint.d/25-ip-security.sh && \
     chmod -R a+rX /app/static /usr/share/nginx/html/maintenance.html
 
-RUN mkdir -p /run/frontiercloud-traffic && chmod 0755 /run/frontiercloud-traffic
 
 EXPOSE 80 443
 

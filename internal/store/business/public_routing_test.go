@@ -1,12 +1,8 @@
 package business_test
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"math"
 	"path/filepath"
@@ -15,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/backup"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 	sqlitestore "github.com/wongyiuming/FrontierCloud-Gin/internal/store/sqlite"
 )
@@ -438,7 +433,7 @@ func TestEffectiveNativeTransportMatrix(t *testing.T) {
 	}
 }
 
-func TestPublicRoutingRestartAndBusinessSnapshot(t *testing.T) {
+func TestPublicRoutingRestart(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "routing.db")
 	db, err := sqlitestore.Open(path)
@@ -481,53 +476,5 @@ func TestPublicRoutingRestartAndBusinessSnapshot(t *testing.T) {
 	if err != nil || blocked.State != "blocked" || blocked.EffectiveTransport != "Relay" || blocked.AppliedTransport != "" {
 		t.Fatal("restart incorrectly applied desired policy", blocked, err)
 	}
-	var rows []map[string]any
-	if err = db.Backups().ExportBusinessSnapshot(ctx, func(table string, row map[string]any) error {
-		rows = append(rows, map[string]any{"kind": "row", "table": table, "value": row})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, variant := range []string{"current", "legacy", "foreign_ingress", "foreign_policy", "unsafe_origin"} {
-		var data bytes.Buffer
-		enc := json.NewEncoder(&data)
-		const generation int64 = 1790000000000000123
-		if err = enc.Encode(map[string]any{"kind": "header", "version": 2, "generation": generation}); err != nil {
-			t.Fatal(err)
-		}
-		seen := map[string]int{}
-		for _, row := range rows {
-			table := row["table"].(string)
-			if variant == "legacy" && (table == "public_ingress_config" || table == "native_transport_policy") {
-				continue
-			}
-			seen[table]++
-			value := make(map[string]any)
-			for key, item := range row["value"].(map[string]any) {
-				value[key] = item
-			}
-			if table == "public_ingress_config" && variant == "foreign_ingress" {
-				value["node_id"] = routingFollower
-			} else if table == "public_ingress_config" && variant == "unsafe_origin" {
-				value["public_origin"] = "http://untrusted.test"
-			} else if table == "native_transport_policy" && variant == "foreign_policy" && value["member_id"] == routingMaster {
-				value["member_id"] = strings.Repeat("e", 32)
-			}
-			if err = enc.Encode(map[string]any{"kind": "row", "table": table, "value": value}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err = enc.Encode(map[string]any{"kind": "end"}); err != nil {
-			t.Fatal(err)
-		}
-		hash := sha256.Sum256(data.Bytes())
-		report, err := backup.Preflight(ctx, bytes.NewReader(data.Bytes()), backup.Expectation{Generation: generation, Checksum: hex.EncodeToString(hash[:]), Bytes: int64(data.Len())}, t.TempDir())
-		valid := variant == "current" || variant == "legacy"
-		if valid && (err != nil || !report.LogicalValid || report.RestoreReady || (variant == "current" && (seen["public_ingress_config"] != 1 || seen["native_transport_policy"] != 2))) {
-			t.Fatal("backup compatibility", variant, seen, report, err)
-		}
-		if !valid && !errors.Is(err, store.ErrBackupState) {
-			t.Fatal("unsafe backup accepted", variant, report, err)
-		}
-	}
+
 }

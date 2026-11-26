@@ -61,15 +61,13 @@ type View struct {
 }
 type bucket struct{ tick, in, out int64 }
 type Monitor struct {
-	mutex           sync.Mutex
-	now             func() time.Time
-	buckets         [count]bucket
-	paused          bool
-	lowSince        time.Time
-	last            time.Time
-	unavailable     string
-	gatewayRequired bool
-	gateway         *GatewaySample
+	mutex       sync.Mutex
+	now         func() time.Time
+	buckets     [count]bucket
+	paused      bool
+	lowSince    time.Time
+	last        time.Time
+	unavailable string
 }
 
 func (m *Monitor) Unavailable(reason string) {
@@ -138,20 +136,6 @@ func (m *Monitor) view(now time.Time) View {
 	}
 	v := View{ObservedAt: now.UnixMilli(), Ingress: in / 5, Egress: out / 5, Recent: recent,
 		High: HighBytesPerSecond, Low: LowBytesPerSecond, WindowSeconds: 5, LowSeconds: 30, MetricSource: "go_http_body"}
-	if m.gatewayRequired {
-		v.MetricSource = "nginx_http_io+go_http_body"
-		if m.gateway == nil || m.gateway.ObservedAt < now.Add(-2*time.Second).UnixMilli() || m.gateway.ObservedAt > now.Add(2*time.Second).UnixMilli() {
-			m.paused = true
-			m.lowSince = time.Time{}
-			v.State, v.Reason = "unavailable", "edge_traffic_unavailable"
-			return v
-		}
-		// Public proxy traffic appears in both observations. Taking their maximum
-		// retains gateway-only sendfile data without counting proxy payload twice.
-		v.Ingress = max(v.Ingress, m.gateway.Ingress)
-		v.Egress = max(v.Egress, m.gateway.Egress)
-		v.Recent = max(v.Recent, m.gateway.Recent)
-	}
 	if m.unavailable != "" {
 		v.State, v.Reason = "unavailable", m.unavailable
 		return v

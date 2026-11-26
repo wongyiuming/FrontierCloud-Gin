@@ -24,7 +24,6 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/deployment"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/maintenance"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store/schema"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/vault"
 	_ "modernc.org/sqlite"
@@ -248,14 +247,7 @@ func initializeSQLiteOffline(ctx context.Context, c config.Config, gate *mainten
 			`SELECT COUNT(*) FROM karaoke_recordings WHERE state NOT IN ('ready','deleted')`,
 			`SELECT COUNT(*) FROM karaoke_users WHERE status NOT IN ('active','banned','deleted')`,
 			`SELECT COUNT(*) FROM cluster_storage_members WHERE reserved_bytes<>0`,
-			`SELECT COUNT(*) FROM cluster_business_backups WHERE state NOT IN ('ready','failed')`,
 			`SELECT COUNT(*) FROM cluster_worker_jobs WHERE state NOT IN ('queued','complete')`,
-			`SELECT COUNT(*) FROM migration_tasks WHERE state NOT IN ('completed','cancelled')`,
-			`SELECT COUNT(*) FROM migration_capacity WHERE reserved_bytes<>0`,
-			`SELECT COUNT(*) FROM migration_scopes`,
-			`SELECT COUNT(*) FROM migration_storage_journal WHERE state NOT IN ('published','deleted','aborted')`,
-			`SELECT COUNT(*) FROM migration_peer_bindings b LEFT JOIN migration_storage_journal j ON b.task_id=j.task_id AND b.logical_id=j.logical_id WHERE j.task_id IS NULL`,
-			store.OpaqueMigrationUnsettledSQL,
 			`SELECT COUNT(*) FROM s3_uploads WHERE state NOT IN ('published','aborted') OR create_uncertain<>0`,
 			`SELECT COUNT(*) FROM s3_upload_parts p LEFT JOIN s3_uploads u ON u.upload_id=p.upload_id WHERE u.upload_id IS NULL`,
 			`SELECT COUNT(*) FROM s3_probe_journal WHERE state<>'settled'`,

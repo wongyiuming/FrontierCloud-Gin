@@ -212,9 +212,11 @@ assert(adminHtml.includes('id="temporaryKeyForm"'));
 assert(adminHtml.includes('id="permanentBanForm"'));
 const moduleIDs = [...adminHtml.matchAll(/data-admin-module="([^"]+)"/g)].map(match => match[1]);
 assert.deepEqual(moduleIDs, ['key', 'priority', 'security', 'lyrics', 'network', 'nodes',
-    'nodeRouting', 'nodeBackups', 'nodeSettings', 'migrations', 'logs', 'users', 'media']);
+    'nodeRouting', 'logs', 'users', 'media']);
 assert.equal(adminHtml.match(/class="module-heading"/g).length, moduleIDs.length);
-assert(adminHtml.includes('data-admin-module="migrations"'));
+assert(!adminHtml.includes('MIGRATIONS_JS_URL'));
+assert(!adminHtml.includes('nodeBackupsPanel'));
+assert(adminHtml.slice(adminHtml.indexOf('id="nodesPanel"'), adminHtml.indexOf('id="nodeRoutingPanel"')).includes('id="nodePairingSetup"'));
 assert(adminHtml.includes('data-admin-module="priority"'));
 assert(adminHtml.includes('媒体资源排序策略'));
 assert(adminHtml.includes('目录与媒体条目的排序优先级'));
@@ -294,7 +296,7 @@ assert(directoryAdminJs.includes('priorityDirectoryButton = directoryPriorityRow
 assert(directoryAdminJs.includes('loadMediaPriority = async function loadMediaPriorityWithDirectories'));
 assert(nodesJs.includes('/resources'));
 assert(nodesJs.includes('Storage'));
-assert(nodesJs.includes('Backup'));
+assert(!nodesJs.includes('backup_enabled'));
 assert(nodesJs.includes('物理 used / all'));
 assert(nodesJs.includes('已使用 / 已分配'));
 assert(!nodesJs.includes('物理总容量'));
@@ -304,7 +306,6 @@ assert(!nodesJs.includes('Compute'));
 assert(!nodesJs.includes('worker_slots'));
 assert(!nodesJs.includes('compute_enabled'));
 assert(adminHtml.includes('aria-label="集群节点"'));
-assert(nodesJs.includes("failed: 'Failed'"));
 assert(!nodesJs.includes('nodeTest'));
 
 assert(adminJs.includes('async function refreshStoragePool()'));

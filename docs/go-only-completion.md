@@ -8,8 +8,7 @@ Compose overlay; it does not migrate existing data. Python deployment is
 prohibited. The retired application tree app/, main.py, updater/server.py and
 updater/release_evidence.py, including illustrative code, are removed. The unused
 Python migration package marker is removed; Go migration code and schema assets
-are preserved. Production runtime excludes Python tests/drivers and their dependencies;
-the allowlisted POSIX foc launcher/installer scripts remain in its operator bundle.
+are preserved. Production runtime excludes Python tests/drivers and their dependencies.
 Tests/scripts may use Python to drive real Gin or inspect native contracts.
 
 Preserving existing serialized keys, tokens, password hashes, media IDs,

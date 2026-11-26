@@ -11,8 +11,6 @@ import (
 	"errors"
 	"fmt"
 	driver "github.com/go-sql-driver/mysql"
-	"os"
-	pathpkg "path"
 	"sort"
 	"strings"
 	"sync"
@@ -37,8 +35,6 @@ type Repository struct {
 	ingressReadersWake  chan struct{}
 	ownerControlMu      sync.RWMutex
 	ownerControlAcquire func(context.Context, bool) (store.OwnerControlLease, error)
-	backupFiles         *os.Root
-	backupFilesReadOnly bool
 }
 
 func New(db *sql.DB, backend string) *Repository { return &Repository{db: db, backend: backend} }
@@ -215,14 +211,7 @@ func (r *Repository) ensureWithLock(ctx context.Context, q queryer, o store.Medi
 		return "", err
 	}
 	if o.Kind == "audio" || o.Kind == "video" {
-		var scope string
-		err := q.QueryRowContext(ctx, "SELECT scope_id FROM migration_scopes WHERE resource_kind='media' AND parent_path=? LIMIT 1"+r.lock(), pathpkg.Dir(path)).Scan(&scope)
-		if err == nil {
-			return "", store.ErrMigrationState
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
+
 	}
 	var legacy bool
 	query := "SELECT EXISTS(SELECT 1 FROM media_lyric_links WHERE lyric_id=?)"

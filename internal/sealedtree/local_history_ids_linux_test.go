@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,7 +18,6 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store/schema"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/vault"
-	"github.com/wongyiuming/FrontierCloud-Gin/migrations"
 )
 
 func TestLocalHistoryIDsOfflineResumeAndScope(t *testing.T) {
@@ -37,31 +35,7 @@ func TestLocalHistoryIDsOfflineResumeAndScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			data, err := os.ReadFile("../../migrations/sqlite/0011-schema.json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var old struct {
-				Generation int      `json:"generation"`
-				Statements []string `json:"statements"`
-			}
-			if err = json.Unmarshal(data, &old); err != nil || old.Generation != 11 {
-				t.Fatal("historic schema", err)
-			}
-			for _, stmt := range old.Statements {
-				if _, err = db.ExecContext(ctx, stmt); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, item := range []struct {
-				gen       int
-				name, sum string
-			}{{8, migrations.S3Name, migrations.S3Checksum}, {9, migrations.PublicRoutingName, migrations.PublicRoutingChecksum}, {10, migrations.SealedTreeName, migrations.SealedTreeChecksum}, {11, migrations.LegacyReadIntentName, migrations.LegacyReadIntentChecksum}} {
-				if _, err = db.ExecContext(ctx, `INSERT INTO frontiercloud_schema_migrations(generation,migration_name,checksum,applied_at) VALUES(?,?,?,123)`, item.gen, item.name, item.sum); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err = db.ExecContext(ctx, `INSERT INTO frontiercloud_schema(singleton,generation,created_at) VALUES(1,11,123)`); err != nil {
+			if err = schema.Initialize(ctx, db, "sqlite"); err != nil {
 				t.Fatal(err)
 			}
 			if err = os.Chmod(dbPath, 0600); err != nil {

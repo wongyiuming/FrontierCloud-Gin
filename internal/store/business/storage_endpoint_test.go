@@ -152,7 +152,7 @@ func TestOfflineMasterStorageRebindGuardsAndPreservesRelationship(t *testing.T) 
 	if _, err := raw.Exec("UPDATE cluster_storage_members SET reserved_bytes=1 WHERE member_id=?", rel.PeerID); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.RebindStorageEndpoint(ctx, identity.ID, rel, next); !errors.Is(err, store.ErrBackupBusy) {
+	if err := writer.RebindStorageEndpoint(ctx, identity.ID, rel, next); !errors.Is(err, store.ErrMaintenanceBusy) {
 		t.Fatal("reserved upload ignored", err)
 	}
 	if _, err := raw.Exec("UPDATE cluster_storage_members SET reserved_bytes=0 WHERE member_id=?", rel.PeerID); err != nil {

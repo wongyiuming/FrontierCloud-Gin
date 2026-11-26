@@ -29,7 +29,7 @@ func TestOwnedRecordingQuotaReplayPhysicalDeletionAndUnusedTicketTombstone(t *te
 	t.Cleanup(func() {
 		raw.Exec("DELETE FROM karaoke_recordings WHERE user_id=?", owner)
 		raw.Exec("DELETE FROM karaoke_users WHERE user_id=?", owner)
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			raw.Exec("DELETE FROM "+table+" WHERE member_id=?", identity.ID)
 		}
 		raw.Exec("DELETE FROM node_relationships WHERE relationship_id=?", relID)

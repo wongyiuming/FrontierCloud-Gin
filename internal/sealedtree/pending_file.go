@@ -194,6 +194,16 @@ func (s *SQLStore) prepareFileTx(ctx context.Context, tx treeQuery, entry Entry,
 		if _, _, err = s.validatePendingPlaceholder(ctx, tx, entry, *facts); err != nil {
 			return err
 		}
+	} else {
+		// Committed and pending names have separate unique indexes. Check
+		// the committed namespace under the same fence as the reservation.
+		var occupied bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sealed_tree_records WHERE parent_index=? AND lookup_tag=?)", name.ParentIndex, name.Lookup).Scan(&occupied); err != nil {
+			return err
+		}
+		if occupied {
+			return ErrNameOccupied
+		}
 	}
 	nameID, err := reserveEncryptionID(ctx, tx, name)
 	if err != nil {

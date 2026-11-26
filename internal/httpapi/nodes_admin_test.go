@@ -296,7 +296,8 @@ func TestNodeAdminRedisPromotionPairConfigurationRevocationAndReinitialize(t *te
 	if err != nil || unchanged.Mode != masterRelation.Mode {
 		t.Fatal("legacy endpoint changed the route without peer acknowledgment", unchanged, err)
 	}
-	check(m.perform("POST", "/nodes/"+relation+"/resources", `{"storage_enabled":true,"storage_capacity_gib":2,"backup_enabled":true}`, true, true), 200)
+	check(m.perform("POST", "/nodes/"+relation+"/resources", `{"storage_enabled":true,"storage_capacity_gib":2,"backup_enabled":true}`, true, true), 400)
+	check(m.perform("POST", "/nodes/"+relation+"/resources", `{"storage_enabled":true,"storage_capacity_gib":2}`, true, true), 200)
 	row, err := m.control.IdentityState(ctx)
 	if err != nil {
 		t.Fatal(err)

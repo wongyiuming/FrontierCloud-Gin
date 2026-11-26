@@ -62,7 +62,7 @@ class NginxAccessLogContract(unittest.TestCase):
             section = self.source.split(marker, 1)[1].split('proxy_pass ', 1)[0]
             self.assertIn('error_log /dev/null crit;', section, marker)
         direct = self.source.split('location ^~ /internal/v1/media/', 1)[1].split(
-            'location ^~ /internal/v1/backup/', 1)[0]
+            'location ^~ /internal/v1/recordings/', 1)[0]
         self.assertIn('proxy_next_upstream off;', direct)
         self.assertIn('proxy_pass http://frontiercloud_web;', direct)
         for marker in ('location ^~ /_protected_cipher/', 'location ^~ /_protected_media/',

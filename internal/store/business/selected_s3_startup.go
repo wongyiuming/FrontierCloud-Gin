@@ -148,7 +148,7 @@ func (r *Repository) checkSelectedS3Startup(ctx context.Context, tree *sealedtre
 				case "pending":
 					if intent.MemberID == memberID {
 						binding, bindingErr := selectedS3MemberIdentityBinding(key, member)
-						if bindingErr != nil || binding != intent.LocationBinding || member.Revision != selected.Revision || member.CredentialRevision != intent.CredentialRevision || member.Enabled == 0 || member.Draining || member.CleanupOnly || member.CredentialExpiresAt != 0 && member.CredentialExpiresAt <= time.Now().Unix() {
+						if bindingErr != nil || binding != intent.LocationBinding || member.Revision != selected.Revision || member.CredentialRevision != intent.CredentialRevision || member.Enabled == 0 || member.CleanupOnly || member.CredentialExpiresAt != 0 && member.CredentialExpiresAt <= time.Now().Unix() {
 							return store.ErrNodeState
 						}
 						matchedMember = true

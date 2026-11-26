@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestNodeResetAtomicIdentityRotationTombstonesAndColdHistory(t *testing.T) {
+func TestNodeResetAtomicIdentityRotationAndTombstones(t *testing.T) {
 	db := database(t)
 	ctx := context.Background()
 	raw := db.(interface{ Database() *sql.DB }).Database()
@@ -23,8 +23,7 @@ func TestNodeResetAtomicIdentityRotationTombstonesAndColdHistory(t *testing.T) {
 	audit := store.NodeAudit{Actor: "native-reset-fixture"}
 	t.Cleanup(func() {
 		raw.Exec("DELETE FROM node_relationships WHERE relationship_id=?", relation)
-		raw.Exec("DELETE FROM cluster_business_backups WHERE master_id=?", peer)
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			raw.Exec("DELETE FROM "+table+" WHERE member_id IN (?,?,?)", before.ID, peer, next.ID)
 		}
 		raw.Exec("UPDATE node_identity SET node_id=?,`role`=?,endpoint=?,private_key=? WHERE singleton=1", before.ID, before.Role, before.Endpoint, before.PrivateKey)
@@ -38,9 +37,6 @@ func TestNodeResetAtomicIdentityRotationTombstonesAndColdHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Nodes().ActivateRelationship(ctx, relation, audit); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.Exec("INSERT INTO cluster_business_backups(master_id,generation,checksum,size_bytes,chunk_count,state,created_at,updated_at) VALUES (?,7,?,0,0,'ready',1,1)", peer, strings.Repeat("f", 64)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Nodes().ResetIdentity(ctx, before.ID, "Standalone", next, audit); !errors.Is(err, store.ErrNodeState) {
@@ -95,10 +91,6 @@ func TestNodeResetAtomicIdentityRotationTombstonesAndColdHistory(t *testing.T) {
 	old, err = db.Nodes().Relationship(ctx, relation)
 	if err != nil || old.State != "revoked" || old.Status != "offline" || old.Credential != value.Credential || old.PublicKey != value.PublicKey {
 		t.Fatal("revocation proof erased", old, err)
-	}
-	var state string
-	if err := raw.QueryRow("SELECT state FROM cluster_business_backups WHERE master_id=? AND generation=7", peer).Scan(&state); err != nil || state != "ready" {
-		t.Fatal("cold history changed", state, err)
 	}
 	if _, err := db.Nodes().ResetIdentity(ctx, before.ID, "Master", next, audit); !errors.Is(err, store.ErrNodeState) {
 		t.Fatal("old confirmation replay accepted", err)

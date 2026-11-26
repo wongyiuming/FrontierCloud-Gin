@@ -8,6 +8,8 @@ import (
 	"regexp"
 )
 
+func (s *Storage) InventoryRoot() *os.Root { return s.root }
+
 var inventoryLease = regexp.MustCompile(`^\.recording-[a-f0-9]{32}\.lease$`)
 
 // Deleted recording lease retention requires an independently resolved SQL

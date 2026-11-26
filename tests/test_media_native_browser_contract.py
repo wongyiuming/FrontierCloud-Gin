@@ -103,7 +103,7 @@ class NativeMediaBrowserContractTests(unittest.TestCase):
 
     def test_additional_hook_does_not_replace_the_default_fleet(self):
         source = (ROOT / 'internal/nativeacceptance/native_matrix_real_test.go').read_text(encoding='utf-8')
-        hook = source.split('if os.Getenv("FRONTIERCLOUD_TEST_MEDIA_BROWSER") == "1" {', 1)[1].split('if os.Getenv("FRONTIERCLOUD_TEST_ENCRYPTED_QUEUE_BROWSER")', 1)[0]
+        hook = source.split('if os.Getenv("FRONTIERCLOUD_TEST_MEDIA_BROWSER") == "1" {', 1)[1].split('\n\tif os.Getenv("FRONTIERCLOUD_TEST_ENCRYPTED_QUEUE_BROWSER")', 1)[0]
         self.assertIn('fleetMediaBrowserGate(t, ctx, e, project, sites, perform)', hook)
         self.assertNotIn('return', hook)
         self.assertIn('kinds := []string{"go-sqlite"}', source)

@@ -121,7 +121,7 @@ func (s *Service) StoragePoolWithUploadReadiness(ctx context.Context, ready func
 	if unknownPhysical {
 		result["physical_total_bytes"], result["physical_free_bytes"] = nil, nil
 	}
-	auto := store.StorageMember{ID: "auto", Kind: "Auto", Transport: "Automatic", Enabled: 1, Health: "online", Writable: 1, Available: largest, OnlineWritable: largest, Compute: map[string]any{}, Backup: map[string]any{}}
+	auto := store.StorageMember{ID: "auto", Kind: "Auto", Transport: "Automatic", Enabled: 1, Health: "online", Writable: 1, Available: largest, OnlineWritable: largest, Compute: map[string]any{}}
 	result["members"] = append([]store.StorageMember{auto}, members...)
 	destinations, err := s.uploadDestinations(ctx, members, ready)
 	if err != nil {

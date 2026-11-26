@@ -109,7 +109,7 @@ def main():
                  '-e', 'NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx',
                  '-e', 'UPLOAD_INACTIVITY_TIMEOUT=300', '-e', 'INSTANCE_NAME=legacy-acceptance',
                  '-v', str(data) + ':/app/data:ro', '-v', str(root / 'certificate-published') + ':/run/frontiercloud-tls:ro',
-                 '-v', str(traffic) + ':/run/frontiercloud-traffic', '-p', '127.0.0.1::80', args.edge_image])
+                 '-p', '127.0.0.1::80', args.edge_image])
         edge_created = True
         inspected = json.loads(command(['docker', 'inspect', edge]))[0]
         port = inspected['NetworkSettings']['Ports']['80/tcp'][0]['HostPort']
