@@ -2,8 +2,14 @@ package node
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"strings"
 	"testing"
 
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
@@ -60,7 +66,8 @@ func TestNativeTransportHeartbeatRequiresBothReadinessAndRevision(t *testing.T) 
 	if p := policy(); p.AppliedTransport != "" || p.State != "blocked" || p.PeerApplicationStatus != "pending" {
 		t.Fatal(p)
 	}
-	ready := func(context.Context, store.Relationship, string) error { return nil }
+	readinessChecks := 0
+	ready := func(context.Context, store.Relationship, string) error { readinessChecks++; return nil }
 	master.ConfigureNativeTransportReadiness(ready)
 	tick() // Follower cannot claim readiness without its own verifier.
 	if p := policy(); p.AppliedTransport != "" || p.State != "blocked" || p.PeerApplicationStatus != "failed" {
@@ -78,6 +85,45 @@ func TestNativeTransportHeartbeatRequiresBothReadinessAndRevision(t *testing.T) 
 	rel, _ = master.repo.Relationship(ctx, id)
 	if rel.Mode != "Direct" {
 		t.Fatal("relationship mode changed", rel.Mode)
+	}
+	ingress, err := routing.PublicIngress(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCtx, admission := network.WithPublicAdmission(ctx)
+	defer admission.Abort()
+	readCtx, err = network.WithLocalPublicIngress(readCtx, network.LocalPublicIngress{
+		NodeID: ingress.NodeID, PublicOrigin: ingress.PublicOrigin, Generation: ingress.Generation,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCtx = store.WithIngressPrerequisite(readCtx, &catalogTestPrerequisite{})
+	keys, err := mediacrypto.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := "browser:v2:" + strings.Repeat("a", 64)
+	session, err := keys.NewSession(binding, base64.StdEncoding.EncodeToString(client.PublicKey().Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCtx, err = keys.WithDirectSession(readCtx, binding, session.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master.transport = &resourceOriginControl{localControl: transport, resource: follower}
+	probes := 0
+	enableOpaqueProbeFixture(follower)
+	follower.ConfigureOpaqueReadProbe(func(context.Context) error { probes++; return nil })
+	alias, blob, revision, descriptor := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
+	readinessChecks = 0
+	if grant, err := master.IssueOpaqueFollowerRelayCapability(readCtx, rel.ID, rel.PeerID, alias, revision, descriptor); err != nil || grant == "" || probes != 1 || readinessChecks != 0 {
+		t.Fatal("Relay read requires one signed reader proof", probes, err)
 	}
 	if _, err = routing.ConfirmNativeTransport(ctx, rel.PeerID, "Direct", 1, store.NodeAudit{}); err != nil {
 		t.Fatal(err)
@@ -99,6 +145,18 @@ func TestNativeTransportHeartbeatRequiresBothReadinessAndRevision(t *testing.T) 
 	if p := policy(); p.State != "applied" || p.PeerApplicationStatus != "applied" ||
 		p.AppliedTransport != "Direct" || p.EffectiveTransport != "Direct" || p.AppliedOrigin != "https://resource.test" {
 		t.Fatal("Relay to Direct did not apply the verified resource endpoint", p)
+	}
+	meta, err := mediacrypto.NewMetadata(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes, readinessChecks = 0, 0
+	if origin, grant, err := master.MediaFollowerDirectOpaqueCapability(readCtx, rel.ID, rel.PeerID, alias, blob, meta.CiphertextSize, session.ExpiresAt, descriptor, &meta); err != nil || origin != "https://resource.test" || grant == "" || probes != 1 || readinessChecks != 0 {
+		t.Fatal("Direct read requires one signed reader proof", probes, err)
+	}
+	follower.ConfigureOpaqueReadProbe(nil)
+	if _, grant, err := master.MediaFollowerDirectOpaqueCapability(readCtx, rel.ID, rel.PeerID, alias, blob, meta.CiphertextSize, session.ExpiresAt, descriptor, &meta); err == nil || grant != "" {
+		t.Fatal("Direct read bypassed a missing reader proof")
 	}
 	followerRel, err := follower.repo.Relationship(ctx, id)
 	if err != nil {

@@ -87,9 +87,9 @@ func (s *Service) issueFollowerRelayCapability(ctx context.Context, relationship
 	if err != nil || relation.ID != relationshipID || relation.PeerID != ownerID || relation.State != "active" || relation.Direction != "downstream" || relation.Protocol != protocol.Version {
 		return "", ErrCapability
 	}
-	// A durable receipt alone is not evidence that this runtime still has a
-	// functioning relay path after restart or a deployment change.
-	if s.nativeTransportReady == nil || s.nativeTransportReady(ctx, relation, "Relay") != nil {
+	// The opaque caller has already obtained a fresh v5 proof under its
+	// tree lease. Legacy grants still need the runtime transport probe.
+	if s.nativeTransportReady == nil || kind == "follower-relay-read" && s.nativeTransportReady(ctx, relation, "Relay") != nil {
 		return "", ErrCapability
 	}
 	repo, ok := s.repo.(store.PublicRoutingRepository)
@@ -114,7 +114,7 @@ func (s *Service) issueFollowerRelayCapability(ctx context.Context, relationship
 		return "", ErrCapability
 	}
 	signature, err := protocol.Sign(private, claim.signedPayload())
-	if _, _, _, alive := authority.Values(); err != nil || !alive || !network.HasActivePublicAdmission(ctx) || s.nativeTransportReady == nil || s.nativeTransportReady(ctx, relation, "Relay") != nil {
+	if _, _, _, alive := authority.Values(); err != nil || !alive || kind == "follower-relay-read" && s.nativeTransportReady(ctx, relation, "Relay") != nil || ctx.Err() != nil || !network.HasActivePublicAdmission(ctx) {
 		return "", ErrCapability
 	}
 	raw, err := json.Marshal(claim)

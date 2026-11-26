@@ -37,7 +37,7 @@ func (s *Service) mediaFollowerDirectCapability(ctx context.Context, relationshi
 		return "", "", ErrCapability
 	}
 	relation, err := s.repo.Relationship(ctx, relationshipID)
-	if err != nil || relation.State != "active" || relation.Direction != "downstream" || relation.PeerID != owner || s.nativeTransportReady == nil || s.nativeTransportReady(ctx, relation, "Direct") != nil {
+	if err != nil || relation.State != "active" || relation.Direction != "downstream" || relation.PeerID != owner || s.nativeTransportReady == nil {
 		return "", "", ErrCapability
 	}
 	repository, ok := s.repo.(store.PublicRoutingRepository)
@@ -52,15 +52,24 @@ func (s *Service) mediaFollowerDirectCapability(ctx context.Context, relationshi
 	if err != nil || policy.MemberID != owner || policy.State != "applied" || policy.Revision < 1 || policy.ConfiguredTransport != "Direct" || policy.AppliedTransport != "Direct" || policy.AppliedOrigin == "" {
 		return "", "", ErrCapability
 	}
-	origin, err := s.VerifyFollowerResourceIdentity(ctx, relationshipID)
-	if err != nil || origin != policy.AppliedOrigin {
-		return "", "", ErrCapability
-	}
-	if blob != "" && s.VerifyFollowerOpaqueReadiness(ctx, relation, origin) != nil {
-		return "", "", ErrCapability
-	}
-	if blob == "" && digest != "" && s.VerifyFollowerPlainReadiness(ctx, relation, origin) != nil {
-		return "", "", ErrCapability
+	var origin string
+	if blob != "" {
+		// The encrypted-tree admission already holds the Owner and ingress
+		// fences. One v5 proof authenticates both the pinned peer and its
+		// encrypted reader at the applied address.
+		origin, err = s.ObservedFollowerResourceOrigin(ctx, relationshipID)
+		if err != nil || origin != policy.AppliedOrigin || s.VerifyFollowerOpaqueReadiness(ctx, relation, origin) != nil {
+			return "", "", ErrCapability
+		}
+		if current, err := s.ObservedFollowerResourceOrigin(ctx, relationshipID); err != nil || current != origin {
+			return "", "", ErrCapability
+		}
+	} else {
+		origin, err = s.VerifyFollowerResourceIdentity(ctx, relationshipID)
+		if err != nil || origin != policy.AppliedOrigin || s.nativeTransportReady(ctx, relation, "Direct") != nil ||
+			digest != "" && s.VerifyFollowerPlainReadiness(ctx, relation, origin) != nil {
+			return "", "", ErrCapability
+		}
 	}
 	var token string
 	if blob != "" {
@@ -70,7 +79,7 @@ func (s *Service) mediaFollowerDirectCapability(ctx context.Context, relationshi
 	} else {
 		token, err = s.MediaIngressCapability(ctx, relationshipID, owner, objectID, resourceID, size, sessionExpiresAt, meta)
 	}
-	if err != nil || s.nativeTransportReady == nil || s.nativeTransportReady(ctx, relation, "Direct") != nil || !network.HasActivePublicAdmission(ctx) {
+	if err != nil || blob == "" && s.nativeTransportReady(ctx, relation, "Direct") != nil || ctx.Err() != nil || !network.HasActivePublicAdmission(ctx) {
 		return "", "", ErrCapability
 	}
 	return origin, token, nil
