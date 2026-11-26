@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/migrations"
@@ -52,5 +53,48 @@ func TestInitializeFixedSchema(t *testing.T) {
 				t.Fatalf("schema version changed: %d", generation)
 			}
 		})
+	}
+}
+
+func TestFixedSchemaReportsAllDifferencesWithoutChangingSource(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "schema.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"UPDATE frontiercloud_schema SET generation=generation-1",
+		"DROP TABLE media_lyric_links",
+		"DROP INDEX idx_karaoke_recording_member",
+		"ALTER TABLE karaoke_users DROP COLUMN used_bytes",
+		"ALTER TABLE karaoke_users ADD COLUMN imported_used INTEGER",
+		"ALTER TABLE karaoke_users DROP COLUMN quota_bytes",
+		"ALTER TABLE karaoke_users ADD COLUMN quota_bytes TEXT",
+	} {
+		if _, err := db.database.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = db.Initialize(ctx)
+	if err == nil {
+		t.Fatal("incompatible database admitted")
+	}
+	for _, expected := range []string{
+		"installed schema version", "missing table media_lyric_links",
+		"missing index idx_karaoke_recording_member",
+		"table karaoke_users", "missing column used_bytes",
+		"incompatible column quota_bytes", "unexpected column imported_used",
+	} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Errorf("missing diagnostic %q in %v", expected, err)
+		}
+	}
+	var obsolete, restored int
+	if err := db.database.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('karaoke_users') WHERE name='imported_used'), EXISTS(SELECT 1 FROM sqlite_schema WHERE name='media_lyric_links')").Scan(&obsolete, &restored); err != nil || obsolete != 1 || restored != 0 {
+		t.Fatalf("inspection changed source: obsolete=%d restored=%d (%v)", obsolete, restored, err)
 	}
 }

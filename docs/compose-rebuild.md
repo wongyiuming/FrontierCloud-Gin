@@ -18,3 +18,17 @@ every storage node. Use the same Compose files as a new installation.
    uploads, lyrics, karaoke, IP policy and log retrieval before serving users.
 
 For rollback, restore the previous pinned deployment and its original data.
+
+
+## Identify SQL differences before restoring
+
+Startup lists the detected version and schema mismatches in the Web container log.
+It reports missing tables and indexes, missing and unexpected columns and columns
+with different type, default, nullability or primary key. For a differing table
+definition with matching columns, compare its DDL and constraints.
+
+Use the old database copy as the data source and an initialized target database
+as the reference. SQLite's `.schema TABLE` and `PRAGMA table_xinfo('TABLE');`
+show their respective definitions. Copy rows with explicit destination columns
+and resolve required fields and conflicts outside the product. After importing,
+run `PRAGMA integrity_check;` and `PRAGMA foreign_key_check;` on the prepared copy.
