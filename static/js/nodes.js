@@ -406,7 +406,17 @@
         const save = button('保存非入口策略', async () => {
             if (!mode.value) throw new Error('请选择 Direct 或 Relay');
             const result = await post(`/public-routing/transport/${encodeURIComponent(member.member_id)}`, {configured_transport: mode.value, revision: policy.revision});
-            return result.state === 'blocked' ? '目标策略已保存但尚未生效；请检查节点应用状态' : result.state === 'legacy_confirmed' ? '已确认当前历史策略；节点应用尚未验证' : '策略已保存；请检查当前状态';
+            if (result.state !== 'blocked') return result.state === 'legacy_confirmed' ? '已确认当前历史策略；节点应用尚未验证' : '策略已保存；请检查当前状态';
+            setStatus('目标策略已保存，等待节点确认');
+            for (let attempt = 0; attempt < 10; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, 2000));
+                const routing = await api('/api/v1/media/admin/nodes/public-routing');
+                const current = (routing.native_transport_policies || []).find(item => item.member_id === member.member_id);
+                if (!current || current.revision !== result.revision) return '策略已变更，请检查当前状态';
+                if (current.state === 'applied') return '节点已确认目标策略';
+                if (current.peer_application_status === 'failed') return '节点暂不能应用目标策略，请检查节点状态';
+            }
+            return '目标策略已保存，节点尚未确认，请检查节点状态';
         }, 'apply');
         save.disabled = policy.state === 'inactive';
         section.append(mode, save, make('p', 'node-note', isMaster

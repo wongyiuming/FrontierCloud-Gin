@@ -18,9 +18,9 @@ const document = {
 const calls = [];
 const confirmations = [];
 let confirmSwitch = false;
-const context = vm.createContext({document, window: {confirm: text => { confirmations.push(text); return confirmSwitch; }}, Date, console, setTimeout, setInterval, clearInterval,
+const context = vm.createContext({document, window: {confirm: text => { confirmations.push(text); return confirmSwitch; }}, Date, console, setTimeout: callback => callback(), setInterval, clearInterval,
     requestHeaders: () => ({'X-CSRF-Token': 'fixture'}),
-    api: async (path, options) => { calls.push({path, options}); return path.endsWith('/check') ? {origin: 'https://candidate.test'} : path.endsWith('/select') ? {public_origin: 'https://candidate.test'} : path.endsWith('2'.repeat(32)) ? {state: 'blocked'} : {}; },
+    api: async (path, options) => { if (path.endsWith('/public-routing')) return {native_transport_policies: [{member_id: '2'.repeat(32), revision: 1, state: 'applied'}]}; calls.push({path, options}); return path.endsWith('/check') ? {origin: 'https://candidate.test'} : path.endsWith('/select') ? {public_origin: 'https://candidate.test'} : path.endsWith('2'.repeat(32)) ? {state: 'blocked', revision: 1} : {}; },
 });
 const source = fs.readFileSync('static/js/nodes.js', 'utf8');
 vm.runInContext(source.replace(/\}\)\(\);\s*$/, 'window.panel = transportPolicyPanel; refresh = async () => {};})();'), context);
@@ -50,7 +50,7 @@ assert.match(text(panel), /实际访问方式及链路验证仍需分别确认/)
 select.value = 'Relay';
 await all(panel).find(item => item.tag === 'button').onclick();
 assert.deepEqual(JSON.parse(calls[1].options.body), {configured_transport: 'Relay', revision: 0});
-assert.match(elements.get('nodeOperationStatus').textContent, /已保存但尚未生效/);
+assert.match(elements.get('nodeOperationStatus').textContent, /节点已确认目标策略/);
 assert.equal(calls.length, 2);
 panel = context.window.panel(peer, {configured_transport: 'Relay', applied_transport: 'Relay', legacy_transport: 'Direct', effective_transport: 'Direct', state: 'applied', peer_application_status: 'applied', revision: 2}, ingress);
 assert.match(text(panel), /当前有效访问方式[\s\S]*Direct/);
