@@ -56,7 +56,7 @@ class TestFormData {
 }
 const context = {
     document: {getElementById: node, createElement: () => new Element(), body, querySelectorAll: () => []},
-    $: node, alert: message => alerts.push(message), FormData: TestFormData, URL, AbortController,
+    $: node, alert: message => alerts.push(message), FormData: TestFormData, URL, AbortController, setTimeout,
     crypto: {randomUUID, subtle: webcrypto.subtle}, Uint8Array,
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     activeUploadRequests: new Set(), location: {origin: 'https://master.test'},
@@ -267,6 +267,15 @@ for (const size of [0, 1, 55, 56, 63, 64, 65, 1024 * 1024 + 121]) {
     const input = Uint8Array.from({length: size}, (_, index) => index % 237);
     assert.equal(await checksum(new Blob([input])), createHash('sha256').update(input).digest('hex'));
 }
+const largeInput = new Uint8Array(5 * 1024 * 1024).fill(42);
+const hashProgress = [];
+let timerRan = false;
+setTimeout(() => { timerRan = true; }, 0);
+assert.equal(await checksum(new Blob([largeInput]), () => {}, value => hashProgress.push(value)),
+    createHash('sha256').update(largeInput).digest('hex'));
+assert.equal(timerRan, true, 'large checksum must yield to the browser event loop');
+assert.equal(hashProgress.at(-1), 1);
+assert(hashProgress.length > 1, 'large checksum must report intermediate progress');
 selectedProtocol = true;
 await context.refreshStoragePool();
 node('uploadSiteType').value = memberID;

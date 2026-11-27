@@ -55,6 +55,42 @@ func (r *Repository) withSelectedMutation(ctx context.Context, tree *sealedtree.
 	})
 }
 
+// withSelectedUploadMetadata serializes upload catalog changes while allowing
+// an unrelated byte stream to hold its owner policy lease. Owner policy changes
+// still need the exclusive fence and therefore cannot race this transaction.
+func (r *Repository) withSelectedUploadMetadata(ctx context.Context, tree *sealedtree.SQLStore, fn func(context.Context, queryer, *sealedtree.CoordinatedMutation) error) error {
+	if r == nil || ctx == nil || tree == nil || fn == nil || r.backend != "sqlite" {
+		return store.ErrNodeState
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return store.ErrNodeState
+	}
+	lease, err := r.AcquireOwnerControlShared(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	release, err := r.ingressLease(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return tree.WithCoordinatedMutation(ctx, r.db, func(m *sealedtree.CoordinatedMutation) error {
+		return r.write(ctx, func(q queryer) error {
+			if err := r.checkOwnerControlMarker(ctx, q, lease); err != nil {
+				return err
+			}
+			if err := fn(ctx, q, m); err != nil {
+				return err
+			}
+			if err := lease.Check(ctx); err != nil {
+				return store.ErrNodeState
+			}
+			return ctx.Err()
+		})
+	})
+}
+
 // prepareSelectedCoordinated is a private, not-yet-registered composition of
 // the real tree pending record and capacity reservation. check must enforce
 // current Admin authorization, directory affinity and encryption file-ID
@@ -89,7 +125,7 @@ func (r *Repository) prepareSelectedAfterPreflight(ctx context.Context, tree *se
 		return out, false, err
 	}
 	defer stop()
-	err = r.withSelectedMutation(bound, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
+	err = r.withSelectedUploadMetadata(bound, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
 		admission := facts.PendingSelectedUpload
 		// The proof is a concurrency guard, not authorization: the callback
 		// and selectedCapacityPreparation still recheck Admin and current policy.

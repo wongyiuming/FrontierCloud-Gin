@@ -218,20 +218,23 @@ async function sendSelectedBytes(ticket, id, member, action, file) {
     } finally { activeUploadRequests.delete(controller); }
 }
 
-async function publishSelectedUpload(encrypted, file, {folder, destination, id}, onProgress) {
+async function publishSelectedUpload(encrypted, file, {folder, destination, id}, onProgress, onStage = () => {}) {
     const check = () => {
         if (uploadInterrupted) throw new Error('上传已中断');
     };
-    const digest = await uploadSHA256(encrypted.file, check);
+    onStage('正在校验加密文件');
+    const digest = await uploadSHA256(encrypted.file, check, fraction => onProgress(0.25 + fraction * 0.15));
     const filename = file.name;
     const member = destination.member_id;
     check();
     const route = `${selectedUploadBase}/${id}`;
+    onStage('正在申请上传，等待主站');
     const ticket = await selectedUploadPost(`${selectedUploadBase}/prepare`, {
         upload_id: id, storage_member_id: member, parent_path: folder, filename,
         cipher_sha256: digest, encryption: encrypted.encryption, preparation_token: encrypted.preparation_token,
     });
     selectedTicketURL(ticket, id, member, 'bytes');
+    onStage('正在上传，等待存储节点确认');
     let signed;
     try {
         check();
@@ -252,6 +255,7 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
         throw error;
     }
     try {
+        onStage('正在确认上传结果');
         await selectedUploadPost(`${route}/complete`, signed);
     } catch (error) {
         const status = await api(`${route}/status`, {cache: 'no-store'});
@@ -412,6 +416,7 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
                     );
                 };
                 if (!window.FrontierMediaCrypto) throw new Error('上传组件未加载，请刷新页面后重试');
+                $('currentFileLabel').textContent = `当前：${displayName} · 正在加密`;
                 encrypted = await window.FrontierMediaCrypto.encryptUploadFile(file, fraction => progress(fraction * 0.25));
                 const outgoingFile = encrypted.file;
                 if (uploadInterrupted) throw new Error('上传已中断，请重新选择文件重试');
@@ -421,7 +426,7 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
                     selectedUploadID = crypto.randomUUID().replaceAll('-', '');
                     result = await publishSelectedUpload(encrypted, file, {
                         folder, destination: selectedDestination, id: selectedUploadID,
-                    }, transferProgress);
+                    }, progress, stage => { $('currentFileLabel').textContent = `当前：${displayName} · ${stage}`; });
                 } else if (clusterUpload && !lyricUpload) {
                     reservation = await takeReservation(index, encrypted);
                     try {

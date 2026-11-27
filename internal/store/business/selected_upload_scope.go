@@ -69,7 +69,7 @@ func (r *Repository) bindSelectedCapacityScope(ctx context.Context, tree *sealed
 	if r == nil || ctx == nil || tree == nil || !validCapacityKey(key) || !nodeIDPattern.MatchString(uploadID) || check == nil {
 		return result, false, store.ErrNodeState
 	}
-	err := r.withSelectedMutation(ctx, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
+	err := r.withSelectedUploadMetadata(ctx, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
 		selected, found, err := r.recoverSelectedOpaqueCapacityTx(c, q, key, uploadID)
 		if err != nil || !found {
 			return store.ErrNodeState

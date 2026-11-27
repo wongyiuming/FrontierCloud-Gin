@@ -22,17 +22,17 @@ import (
 // registered endpoint. The caller must hold all external source/identity
 // fences in the agreed order and independently authenticate the source plan.
 func (r *Repository) RecordOpaquePublishedReceipt(ctx context.Context, key []byte, nodeVault *vault.Vault, receipt protocol.OpaqueCapacityReceipt, signature string) (bool, error) {
-	return r.recordOpaqueCapacityReceipt(ctx, key, nodeVault, receipt, signature, false)
+	return r.recordOpaqueCapacityReceipt(ctx, key, nodeVault, receipt, signature, false, nil)
 }
 
 // RecordOpaqueCleanedReceipt records an exact owner-signed terminal cleanup
 // claim. The owner must first durably stop publication and drain in-flight
 // work before signing; this call does not itself release reserved capacity.
 func (r *Repository) RecordOpaqueCleanedReceipt(ctx context.Context, key []byte, nodeVault *vault.Vault, receipt protocol.OpaqueCapacityReceipt, signature string) (bool, error) {
-	return r.recordOpaqueCapacityReceipt(ctx, key, nodeVault, receipt, signature, true)
+	return r.recordOpaqueCapacityReceipt(ctx, key, nodeVault, receipt, signature, true, nil)
 }
 
-func (r *Repository) recordOpaqueCapacityReceipt(ctx context.Context, key []byte, nodeVault *vault.Vault, receipt protocol.OpaqueCapacityReceipt, signature string, cleaned bool) (bool, error) {
+func (r *Repository) recordOpaqueCapacityReceipt(ctx context.Context, key []byte, nodeVault *vault.Vault, receipt protocol.OpaqueCapacityReceipt, signature string, cleaned bool, shared store.OwnerControlLease) (bool, error) {
 	if ctx == nil || !validCapacityKey(key) || nodeVault == nil || signature == "" {
 		return false, store.ErrNodeState
 	}
@@ -40,7 +40,27 @@ func (r *Repository) recordOpaqueCapacityReceipt(ctx context.Context, key []byte
 		return false, store.ErrNodeState
 	}
 	var already bool
-	err := r.ingressWrite(ctx, func(q queryer) error {
+	write := r.ingressWrite
+	if shared != nil {
+		if cleaned || !validOwnerControlLease(shared) {
+			return false, store.ErrNodeState
+		}
+		write = func(c context.Context, fn func(queryer) error) error {
+			return r.ingressWriteSQL(c, func(q queryer) error {
+				if err := r.checkOwnerControlMarker(c, q, shared); err != nil {
+					return err
+				}
+				if err := fn(q); err != nil {
+					return err
+				}
+				if shared.Check(c) != nil {
+					return store.ErrNodeState
+				}
+				return c.Err()
+			})
+		}
+	}
+	err := write(ctx, func(q queryer) error {
 		already = false
 		if !cleaned && opaqueledger.VerifyCandidate(ctx, q, key, nodeVault, receipt, signature, r.lock()) != nil {
 			return store.ErrNodeState

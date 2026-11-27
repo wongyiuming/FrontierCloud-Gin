@@ -20,7 +20,7 @@ func (r *Repository) issueSelectedDirectCapability(ctx context.Context, tree *se
 		return "", store.ErrNodeState
 	}
 	var token string
-	err := r.withSelectedMutation(ctx, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
+	err := r.withSelectedUploadMetadata(ctx, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
 		selected, found, err := r.recoverSelectedOpaqueCapacityTx(c, q, key, uploadID)
 		if err != nil || !found {
 			return store.ErrNodeState

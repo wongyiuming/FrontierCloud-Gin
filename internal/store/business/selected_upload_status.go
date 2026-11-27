@@ -25,7 +25,7 @@ func (r *Repository) selectedStatus(ctx context.Context, tree *sealedtree.SQLSto
 	if r == nil || ctx == nil || tree == nil || !validCapacityKey(key) || nodeVault == nil || !nodeIDPattern.MatchString(uploadID) || checkAdmin == nil {
 		return result, store.ErrNodeState
 	}
-	err := r.withSelectedMutation(ctx, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
+	err := r.withSelectedUploadMetadata(ctx, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
 		selected, _, found, err := r.selectedIntentAnyTx(c, q, key, uploadID)
 		if err != nil || !found {
 			return store.ErrNodeState

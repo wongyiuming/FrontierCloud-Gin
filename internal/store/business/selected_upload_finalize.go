@@ -61,7 +61,7 @@ func (r *Repository) finalizeSelectedSigned(ctx context.Context, tree *sealedtre
 		return false, store.ErrNodeState
 	}
 	var already bool
-	err := r.withSelectedMutation(ctx, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
+	err := r.withSelectedUploadMetadata(ctx, tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
 		selected, oldID, found, err := r.selectedIntentAnyTx(c, q, key, uploadID)
 		if err != nil || !found || selected.CancelRequested {
 			return store.ErrNodeState

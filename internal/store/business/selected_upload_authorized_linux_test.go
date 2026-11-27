@@ -246,7 +246,16 @@ func TestSelectedRealPreparationAndHistoricalReservation(t *testing.T) {
 		t.Fatal("closed runtime gate accepted")
 	}
 	ready.ready = true
-	ticket, err := runtime.PrepareAndIssue(ctx, session, req)
+	// An unrelated slow upload holds a shared owner lease while receiving bytes.
+	// Preparing another upload must not wait for the whole transfer to finish.
+	stream, err := r.AcquireOwnerControlShared(ctx)
+	if err != nil {
+		t.Fatal("acquire simulated upload lease", err)
+	}
+	prepareCtx, cancelPrepare := context.WithTimeout(ctx, 2*time.Second)
+	ticket, err := runtime.PrepareAndIssue(prepareCtx, session, req)
+	cancelPrepare()
+	stream.Release()
 	if err != nil {
 		t.Fatal("runtime prepare", err)
 	}
@@ -298,7 +307,15 @@ func TestSelectedRealPreparationAndHistoricalReservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if already, e := runtime.Complete(ctx, session, req.UploadID, published, sig); e != nil || already {
+	stream, err = r.AcquireOwnerControlShared(ctx)
+	if err != nil {
+		t.Fatal("acquire simulated upload lease for completion", err)
+	}
+	completeCtx, cancelComplete := context.WithTimeout(ctx, 2*time.Second)
+	already, completeErr := runtime.Complete(completeCtx, session, req.UploadID, published, sig)
+	cancelComplete()
+	stream.Release()
+	if already, e := already, completeErr; e != nil || already {
 		t.Fatal("runtime completion", already, e)
 	}
 	if already, e := runtime.Complete(ctx, session, req.UploadID, published, sig); e != nil || !already {

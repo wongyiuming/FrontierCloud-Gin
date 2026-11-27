@@ -15,7 +15,7 @@ const uploadSHA256 = (() => {
     ]);
     const rotate = (word, shift) => (word >>> shift) | (word << (32 - shift));
 
-    return async function hashUpload(file, checkpoint = () => {}) {
+    return async function hashUpload(file, checkpoint = () => {}, onProgress = () => {}) {
         const state = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
         const words = new Uint32Array(64);
         const compress = (bytes, offset) => {
@@ -50,6 +50,11 @@ const uploadSHA256 = (() => {
             for (let i = 0; i < complete; i += 64) compress(view, i);
             remaining = view.byteLength - complete;
             last.set(new Uint8Array(slice, complete), 0);
+            onProgress(Math.min(1, (offset + view.byteLength) / Math.max(1, file.size)));
+            // Let the browser paint progress and process cancellation between
+            // batches instead of monopolizing its main thread for a large file.
+            if ((offset + sliceSize) % (4 * sliceSize) === 0)
+                await new Promise(resolve => setTimeout(resolve, 0));
         }
         checkpoint();
         last[remaining] = 0x80;

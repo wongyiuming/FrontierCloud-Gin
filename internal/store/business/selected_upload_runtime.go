@@ -295,7 +295,7 @@ func (s *SelectedUploadRuntime) observeNative(ctx context.Context, memberID stri
 func (s *SelectedUploadRuntime) pendingForRetry(ctx context.Context, sessionHash string, request SelectedPrepareRequest, parentID string, parts []string) (sealedtree.SelectedPending, bool, error) {
 	var pending sealedtree.SelectedPending
 	var found bool
-	err := s.repo.withSelectedMutation(ctx, s.tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
+	err := s.repo.withSelectedUploadMetadata(ctx, s.tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
 		selected, _, exists, e := s.repo.selectedIntentAnyTx(c, q, s.key, request.UploadID)
 		if e != nil {
 			return e
@@ -533,13 +533,17 @@ func (s *SelectedUploadRuntime) Complete(ctx context.Context, sessionHash, uploa
 		return false, store.ErrNodeState
 	}
 	if state.State == "pending" {
-		if err = s.repo.WithOwnerControlExclusive(ctx, func(c context.Context) error {
-			if lease.Check(c) != nil {
-				return store.ErrNodeState
-			}
-			_, e := s.repo.RecordOpaquePublishedReceipt(c, s.key, s.vault, receipt, signature)
-			return e
-		}); err != nil {
+		owner, e := s.repo.AcquireOwnerControlShared(ctx)
+		if e != nil {
+			return false, e
+		}
+		if lease.Check(ctx) != nil {
+			owner.Release()
+			return false, store.ErrNodeState
+		}
+		_, err = s.repo.recordOpaqueCapacityReceipt(ctx, s.key, s.vault, receipt, signature, false, owner)
+		owner.Release()
+		if err != nil {
 			return false, err
 		}
 	}
@@ -555,7 +559,7 @@ func (s *SelectedUploadRuntime) Transport(ctx context.Context, sessionHash, uplo
 	}
 	defer lease.Release()
 	var policy string
-	err = s.repo.withSelectedMutation(ctx, s.tree, func(c context.Context, q queryer, _ *sealedtree.CoordinatedMutation) error {
+	err = s.repo.withSelectedUploadMetadata(ctx, s.tree, func(c context.Context, q queryer, _ *sealedtree.CoordinatedMutation) error {
 		v, _, found, e := s.repo.selectedIntentAnyTx(c, q, s.key, uploadID)
 		if e != nil || !found || v.State != "pending" || lease.Check(c) != nil {
 			return store.ErrNodeState
@@ -571,7 +575,11 @@ func (s *SelectedUploadRuntime) Transport(ctx context.Context, sessionHash, uplo
 // can clean any bytes; the browser never supplies this claim.
 func (s *SelectedUploadRuntime) localClaim(ctx context.Context, uploadID string, lease SelectedUploadRuntimeLease, cleanup bool) (protocol.SelectedStorageUpload, error) {
 	var claim protocol.SelectedStorageUpload
-	err := s.repo.withSelectedMutation(ctx, s.tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
+	mutate := s.repo.withSelectedUploadMetadata
+	if cleanup {
+		mutate = s.repo.withSelectedMutation
+	}
+	err := mutate(ctx, s.tree, func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation) error {
 		selected, oldID, found, err := s.repo.selectedIntentAnyTx(c, q, s.key, uploadID)
 		if err != nil || !found || selected.State != "pending" || selected.Policy != "Local" || !cleanup && selected.CancelRequested || lease.Check(c) != nil {
 			return store.ErrNodeState
