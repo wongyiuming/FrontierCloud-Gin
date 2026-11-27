@@ -174,7 +174,12 @@
         const result = make('button', className, label);
         result.type = 'button';
         if (title) result.title = title;
-        result.onclick = () => action(work);
+        result.onclick = async () => {
+            if (result.disabled) return;
+            result.disabled = true;
+            try { await action(work); }
+            finally { result.disabled = false; }
+        };
         return result;
     }
 
