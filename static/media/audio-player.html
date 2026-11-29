@@ -275,6 +275,12 @@
                 setCollapsed(!collapsed);
             });
 
+            const expandOnReturn = () => {
+                if (document.visibilityState === 'visible' && wideLayout) setCollapsed(false);
+            };
+            document.addEventListener('visibilitychange', expandOnReturn);
+            window.addEventListener('focus', expandOnReturn);
+
             document.addEventListener('pointerdown', noteActivity, {capture: true, passive: true});
             document.addEventListener('wheel', noteActivity, {capture: true, passive: true});
             document.addEventListener('keydown', noteActivity, {capture: true});
