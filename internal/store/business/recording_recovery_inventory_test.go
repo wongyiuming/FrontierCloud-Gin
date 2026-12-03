@@ -65,7 +65,7 @@ func TestRecoveryRecordingInventoryChecksSignedHiddenOwner(t *testing.T) {
 	}
 	const peerEndpoint, credential = "https://owner.test", "private-fixture-credential"
 	peerBinding := store.PeerIngressBinding(store.PeerIngressEvidence{MemberID: owner, RelationshipID: relation, PublicKey: ownerPublic, ControlEndpoint: peerEndpoint, CredentialDigest: store.PeerCredentialDigest(credential), CreatedAt: 1})
-	exec(`INSERT INTO node_relationships VALUES(?,?,?,?,?,'downstream','Direct','active','offline',1,0,0,0,'fixture',?,'{}',1)`, relation, owner, peerEndpoint, ownerPublic, credential, protocol.Version)
+	exec(`INSERT INTO node_relationships(relationship_id,peer_id,peer_endpoint,peer_key,credential,direction,mode,state,status,last_heartbeat,rtt_ms,failures,recoveries,peer_version,protocol,summary,created_at) VALUES(?,?,?,?,?,'downstream','Direct','active','offline',1,0,0,0,'fixture',?,'{}',1)`, relation, owner, peerEndpoint, ownerPublic, credential, protocol.Version)
 	meta, err := mediacrypto.NewMetadata(32)
 	if err != nil {
 		t.Fatal(err)

@@ -25,16 +25,18 @@ type Service struct {
 	repository store.ObservationRepository
 	cache      *redis.Client
 	cooldown   int
+	probes     probeSessions
 }
 type Result struct {
-	Status  string `json:"status"`
-	Count   int    `json:"address_count"`
-	Matches bool   `json:"matches_verified"`
-	Outcome string `json:"outcome"`
+	Status       string `json:"status"`
+	Count        int    `json:"address_count"`
+	Matches      bool   `json:"matches_verified"`
+	Outcome      string `json:"outcome"`
+	Verification string `json:"verification_status"`
 }
 
 func New(repo store.ObservationRepository, cache *redis.Client, cooldown int) *Service {
-	return &Service{repo, cache, cooldown}
+	return &Service{repository: repo, cache: cache, cooldown: cooldown}
 }
 func (s *Service) Record(ctx context.Context, client string, addresses []string, failure string) (Result, error) {
 	failure = strings.TrimSpace(failure)
@@ -94,7 +96,8 @@ func (s *Service) Record(ctx context.Context, client string, addresses []string,
 		}
 		return Result{}, err
 	}
-	return Result{Status: "recorded", Count: len(normalized), Matches: unique[client], Outcome: outcome}, nil
+	// Matching the HTTP source is not evidence that a STUN server saw it.
+	return Result{Status: "recorded", Count: len(normalized), Matches: false, Outcome: outcome, Verification: "unverified"}, nil
 }
 func (s *Service) List(ctx context.Context, f store.ObservationFilter) (store.ObservationSummary, store.ObservationFilter, error) {
 	var err error
@@ -111,4 +114,14 @@ func (s *Service) List(ctx context.Context, f store.ObservationFilter) (store.Ob
 	}
 	value, err := s.repository.Observations(ctx, f)
 	return value, f, err
+}
+
+func (s *Service) RecordClientEvidenceAttempt(ctx context.Context, peer netip.Addr) error {
+	repo, ok := s.repository.(interface {
+		RecordClientEvidenceAttempt(context.Context, netip.Addr) error
+	})
+	if !ok {
+		return ErrObservation
+	}
+	return repo.RecordClientEvidenceAttempt(ctx, peer)
 }

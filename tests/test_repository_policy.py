@@ -27,38 +27,16 @@ def _plain_markdown(value: str) -> str:
     "repository-policy contracts run against the GitHub checkout, not the runtime image",
 )
 class RepositoryPolicyRegressionTests(unittest.TestCase):
-    def test_main_prs_are_dev_to_main_only(self):
-        workflow = (ROOT / ".github/workflows/repository-policy.yml").read_text(encoding="utf-8")
-        self.assertIn('pull_request:', workflow)
-        self.assertIn('branches: ["main"]', workflow)
-        self.assertIn('HEAD_REF: ${{ github.head_ref }}', workflow)
-        self.assertIn('HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}', workflow)
-        self.assertIn('BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}', workflow)
-        self.assertIn('main) expected_source=dev ;;', workflow)
-        self.assertNotIn('gin_main)', workflow)
-        self.assertIn('[[ "$HEAD_REF" != "$expected_source" || "$HEAD_REPO" != "$BASE_REPO" ]]', workflow)
-        self.assertIn('same-repository dev -> main', workflow)
-
-    def test_noncanonical_branch_creation_is_detected(self):
-        workflow = (ROOT / ".github/workflows/repository-policy.yml").read_text(encoding="utf-8")
-        self.assertRegex(workflow, r"(?m)^  create:\s*$")
-        self.assertIn("github.ref_type == 'branch'", workflow)
-        self.assertIn('CREATED_REF: ${{ github.ref_name }}', workflow)
-        self.assertIn('[[ "$CREATED_REF" != "dev" && "$CREATED_REF" != "main" ]]', workflow)
-        self.assertIn("new branches are prohibited", workflow)
-
-    def test_no_new_branch_rule_is_explicit_and_release_flow_is_two_branch(self):
-        contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-        architecture = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
-        for content in (contributing, architecture):
-            self.assertIn("Do not create any new branch", content)
-            self.assertIn("dev", content)
-            self.assertIn("main", content)
-            self.assertIn("dev -> main", content)
-            self.assertNotIn("gin_dev -> gin_main", content)
-            self.assertIn("fast-forward", content)
-        self.assertIn("only development branch", contributing)
-        self.assertIn("never force-rewrite", architecture)
+    def test_release_uses_actual_pr_source_branch(self):
+        topology = (ROOT / ".github/workflows/repository-policy.yml").read_text()
+        ci = (ROOT / ".github/workflows/docker.yml").read_text()
+        self.assertNotIn("branch-creation-policy:", topology)
+        self.assertIn('"$HEAD_REPO" != "$BASE_REPO"', topology)
+        self.assertIn("branch: sourceBranch", ci)
+        self.assertIn("run?.head_branch === sourceBranch", ci)
+        self.assertIn("reviewed.data.commit.tree.sha !== commit.data.commit.tree.sha", ci)
+        for name in ("ARCHITECTURE.md", "CONTRIBUTING.md"):
+            self.assertIn("preproduction -> main", (ROOT / name).read_text(encoding="utf-8"))
 
     def test_retired_compute_and_managed_rename_are_documented(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

@@ -24,6 +24,7 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/media"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/observation"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/recording"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/security"
 	storecontract "github.com/wongyiuming/FrontierCloud-Gin/internal/store"
@@ -316,12 +317,14 @@ func serve() error {
 		}
 		defer securityService.Close()
 		edgeInit, edgeCancel := context.WithTimeout(shutdown, 15*time.Second)
-		err = securityService.Publish(edgeInit, true)
+		err = securityService.PublishInitial(edgeInit)
 		edgeCancel()
 		if err != nil {
 			return err
 		}
 	}
+	var probes *stun.Probes
+	var observations *observation.Service
 	var storageTLS *certmanager.Serving
 	var certificateMonitor *certificate.AutomaticMonitor
 	client := certificate.UnixClient{Socket: certmanager.ControlSocket, Hostname: settings.ServerName}
@@ -335,24 +338,49 @@ func serve() error {
 		if err = controlService.ConfigureStorageTransport(settings.StorageTransport); err != nil {
 			return err
 		}
+	} else {
+		observations = observation.New(database.Observations(), redisClient, settings.WebRTCCooldown)
+	}
+	{
 		address, err := net.ResolveUDPAddr("udp", fmt.Sprintf(":%d", settings.STUNPort))
 		if err != nil {
 			return err
 		}
 		conn, err := net.ListenUDP("udp", address)
 		if err != nil {
-			slog.Warn("storage STUN unavailable; HTTPS remains independent")
+			slog.Warn("STUN unavailable; HTTPS remains independent")
 		} else {
 			controlService.SetSTUNPort(settings.STUNPort)
+			probes = stun.NewProbes()
+			reportDone := make(chan struct{})
+			go func() {
+				defer close(reportDone)
+				for {
+					select {
+					case <-shutdown.Done():
+						return
+					case receipt := <-probes.Results():
+						var err error
+						if observations != nil {
+							err = observations.CompleteNodeProbe(shutdown, receipt.ProbeID, receipt.Relationship, receipt.Source, receipt.Observed)
+						} else {
+							err = controlService.ReportObservation(shutdown, receipt.Relationship, receipt.ProbeID, receipt.Source, receipt.Observed)
+						}
+						if err != nil && shutdown.Err() == nil {
+							slog.Debug("ICE observation not recorded")
+						}
+					}
+				}
+			}()
 			stunDone := make(chan struct{})
 			go func() {
 				defer close(stunDone)
 				defer controlService.SetSTUNPort(0)
-				if stun.Serve(shutdown, conn) != nil && shutdown.Err() == nil {
-					slog.Warn("storage STUN stopped; HTTPS remains independent")
+				if stun.ServeProbes(shutdown, conn, probes) != nil && shutdown.Err() == nil {
+					slog.Warn("STUN stopped; HTTPS remains independent")
 				}
 			}()
-			defer func() { stop(); conn.Close(); <-stunDone }()
+			defer func() { stop(); conn.Close(); <-stunDone; <-reportDone }()
 		}
 	}
 	admission, cancelAdmission := context.WithTimeout(shutdown, 15*time.Second)
@@ -390,7 +418,7 @@ func serve() error {
 			runtime.WaitHTTP()
 		}()
 	}
-	handler, closeHTTP, err := newRuntimeHTTP(settings, runtimeHTTP{Database: database, Identity: identity, Media: mediaService, Control: controlService, Owner: owner, Sealed: sealed, Recordings: recordingStorage, Manager: recordingManager, Security: securityService, Redis: redisClient, Resolver: resolver, LogFallback: logging})
+	handler, closeHTTP, err := newRuntimeHTTP(settings, runtimeHTTP{Observations: observations, Probes: probes, Database: database, Identity: identity, Media: mediaService, Control: controlService, Owner: owner, Sealed: sealed, Recordings: recordingStorage, Manager: recordingManager, Security: securityService, Redis: redisClient, Resolver: resolver, LogFallback: logging})
 	if err != nil {
 		return fmt.Errorf("register native HTTP runtime: %w", err)
 	}
@@ -429,11 +457,21 @@ func serve() error {
 		}
 	}
 
-	publisherDone := make(chan struct{})
+	if securityService != nil {
+        hostIdentity, readErr := database.Nodes().ReadIdentity(shutdown)
+        if readErr != nil {return readErr}
+        observationCtx, stopObservations := context.WithCancel(shutdown)
+        observationsDone := make(chan struct{})
+        go func(){defer close(observationsDone);securityService.RunHostObservations(observationCtx,hostIdentity.ID)}()
+        defer func(){stopObservations();<-observationsDone}()
+    }
+    publisherDone := make(chan struct{})
 	go func() {
 		defer close(publisherDone)
 		if securityService != nil {
 			securityService.Run(shutdown)
+		} else if settings.DeploymentMode == config.DeploymentStorage {
+			security.RunPolicyReplica(shutdown, settings.DataRoot, controlService.FetchHostPolicy)
 		}
 	}()
 	deletionDone := make(chan struct{})

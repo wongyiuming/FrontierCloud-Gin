@@ -153,7 +153,6 @@ func (a *KaraokeAccounts) auth(c *gin.Context, register bool) {
 		return
 	}
 	info := a.info(c)
-	info.Addresses = body.Addresses
 	var user store.KaraokeUser
 	var login karaoke.Session
 	var err error

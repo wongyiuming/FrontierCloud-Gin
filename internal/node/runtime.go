@@ -110,14 +110,18 @@ func (s *Service) Tick(ctx context.Context, relation store.Relationship) error {
 	var requested *store.NativeTransportPolicy
 	var requestedOrigin string
 	probe := func() (map[string]any, error) {
-		if relation.Status != "online" {
+		if relation.Status != "online" || (relation.Direction == "downstream" && relation.VerifiedPeerIP == "") {
 			role := "Master"
 			if relation.Direction == "downstream" {
 				role = "Follower"
 			}
-			if _, err := s.transport.Identity(ctx, relation.Endpoint, relation.PeerID, relation.PublicKey, role); err != nil {
+			peer, err := s.transport.Identity(ctx, relation.Endpoint, relation.PeerID, relation.PublicKey, role)
+            if err != nil {
 				return nil, err
 			}
+            if relation.Direction=="downstream" && peer.VerifiedAddress.IsGlobalUnicast() && peer.VerifiedAddress.String()!=relation.VerifiedPeerIP {
+                if err:=s.repo.UpdateVerifiedPeerIP(ctx,relation,peer.VerifiedAddress.String()); err!=nil {return nil,err}
+            }
 		}
 		value := map[string]any{"capabilities": protocol.AdvertisedCapabilities()}
 		if relation.Direction == "downstream" {

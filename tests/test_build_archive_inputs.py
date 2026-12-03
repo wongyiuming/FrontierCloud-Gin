@@ -84,6 +84,7 @@ class ArchivedBuildInputs(unittest.TestCase):
                         self.assertTrue(any(fnmatch.fnmatch(name, source) or name.startswith(source + '/')
                                             for name in names), (filename, target, source))
                 self.assertTrue(found_target, (filename, target))
+            self.assertIn('cmd/frontiercloud-host-security/main_linux.go', names)
             self.assertNotIn('.env', names)
             self.assertFalse(any(name.startswith(('.git/', 'data/')) for name in names))
 

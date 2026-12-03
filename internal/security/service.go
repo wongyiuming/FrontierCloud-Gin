@@ -5,11 +5,16 @@ package security
 import (
 	"context"
 	"crypto/rand"
+ "encoding/json"
+ "sync/atomic"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/logsafe"
+	"io"
 	"log/slog"
+	randv2 "math/rand/v2"
+ "maps"
 	"net/netip"
 	"os"
 	"regexp"
@@ -26,12 +31,14 @@ import (
 type Service struct {
 	settings   config.Config
 	repository store.SecurityRepository
-	exempt     []netip.Prefix
+	selfStatusPath string
+ selfIPs atomic.Pointer[map[netip.Addr]bool]
+ exempt     []netip.Prefix
 	root       *os.Root
 }
 
 func New(settings config.Config, repo store.SecurityRepository) (*Service, error) {
-	s := &Service{settings: settings, repository: repo}
+	s := &Service{settings: settings, repository: repo, selfStatusPath: os.Getenv("HOST_SECURITY_STATUS_FILE")}
 	for _, raw := range settings.SecurityExemptNetworks {
 		prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
 		if err != nil {
@@ -39,11 +46,18 @@ func New(settings config.Config, repo store.SecurityRepository) (*Service, error
 		}
 		s.exempt = append(s.exempt, prefix.Masked())
 	}
-	root, err := os.OpenRoot(settings.DataRoot)
+	root, err := openPolicyRoot(settings.DataRoot)
 	if err != nil {
 		return nil, err
 	}
 	s.root = root
+	return s, nil
+}
+func openPolicyRoot(directory string) (*os.Root, error) {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
 	if err := root.Mkdir(".ip-security", 0755); err != nil && !errors.Is(err, os.ErrExist) {
 		root.Close()
 		return nil, err
@@ -57,15 +71,89 @@ func New(settings config.Config, repo store.SecurityRepository) (*Service, error
 		root.Close()
 		return nil, err
 	}
-	return s, nil
+	return root, nil
 }
+
 func (s *Service) Close() error { return s.root.Close() }
+
+// PublishedHostPolicy returns the same snapshot consumed by the local edge.
+// A pending generation or a concurrent publish is retried by the follower.
+func (s *Service) PublishedHostPolicy(ctx context.Context) (string, int64, error) {
+	generation, published, err := s.repository.EdgeProjection(ctx)
+	if err != nil || generation != published {
+		return "", 0, errors.New("IP policy publication pending")
+	}
+	file, err := s.root.Open(".ip-security/active-bans.tsv")
+	if err != nil {
+		return "", 0, err
+	}
+	defer file.Close()
+	const limit = 1 << 20
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return "", 0, errors.New("invalid IP policy file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || len(raw) > limit {
+		return "", 0, errors.New("IP policy read failed")
+	}
+	after, acknowledged, err := s.repository.EdgeProjection(ctx)
+	if err != nil || after != generation || acknowledged != generation {
+		return "", 0, errors.New("IP policy changed during read")
+	}
+	return string(raw), generation, nil
+}
+// Read the host monitor volume, which is mounted read-only in the web service.
+func (s *Service) refreshSelfIPs() bool {
+    if s.selfStatusPath == "" { return false }
+    raw, err := os.ReadFile(s.selfStatusPath)
+    if err != nil { return false }
+    return s.applySelfIPs(raw, time.Now())
+}
+
+// PublishInitial waits for the host address snapshot when the monitor is
+// configured. Startup must not export an existing ban against the host itself.
+func (s *Service) PublishInitial(ctx context.Context) error {
+    if s.selfStatusPath != "" {
+        retry := time.NewTicker(250*time.Millisecond)
+        defer retry.Stop()
+        for {
+            s.refreshSelfIPs()
+            if s.selfIPs.Load()!=nil {break}
+            select {
+            case <-ctx.Done(): return fmt.Errorf("waiting for host IP whitelist at %s: %w",s.selfStatusPath,ctx.Err())
+            case <-retry.C:
+            }
+        }
+    }
+    return s.Publish(ctx,true)
+}
+
+func (s *Service) applySelfIPs(raw []byte, now time.Time) bool {
+    var report struct {
+        Checked time.Time `json:"checked_at"`
+        State string `json:"state"`
+        IPs []string `json:"self_ips"`
+    }
+    if json.Unmarshal(raw,&report)!=nil || report.Checked.After(now) || now.Sub(report.Checked)>30*time.Second || report.State!="healthy" || len(report.IPs)==0 { return false }
+    next:=make(map[netip.Addr]bool,len(report.IPs))
+    for _, ip:=range report.IPs {
+        addr,err:=netip.ParseAddr(ip)
+        if err!=nil || addr.Zone()!="" || !addr.Unmap().IsGlobalUnicast() { return false }
+        next[addr.Unmap()]=true
+    }
+    prev:=s.selfIPs.Load()
+    if prev!=nil && maps.Equal(*prev,next) {return false}
+    s.selfIPs.Store(&next)
+    return true
+}
 func (s *Service) Exempt(ip string) bool {
 	address, err := netip.ParseAddr(ip)
 	if err != nil {
 		return false
 	}
-	for _, prefix := range s.exempt {
+	if own:=s.selfIPs.Load(); own!=nil && (*own)[address.Unmap()] { return true }
+ for _, prefix := range s.exempt {
 		if prefix.Contains(address) {
 			return true
 		}
@@ -85,12 +173,60 @@ func (s *Service) Invalid(ctx context.Context, ip, method, path, ua string, audi
 	_, err := s.repository.RecordInvalidAPI(ctx, ip, method, path, ua, s.settings.SecurityInvalidLimit, s.settings.SecurityInvalidWindow, audit)
 	return err
 }
+
+// InvalidPort records an independently classified TCP attempt. The caller is
+// responsible for authenticating its host sensor and suppressing retransmits.
+// A claimed UDP source is never accepted through this method.
+func (s *Service) InvalidPort(ctx context.Context, raw string, port uint16, audit store.AdminAudit) (int, error) {
+	ip, err := network.Normalize(raw)
+	if err != nil || port == 0 {
+		return 0, store.ErrPolicy
+	}
+	if s.Exempt(ip) {
+		return 0, nil
+	}
+	repo, ok := s.repository.(store.InvalidPortRepository)
+	if !ok {
+		return 0, store.ErrPolicy
+	}
+	count, err := repo.RecordInvalidPort(ctx, ip, port, s.settings.SecurityInvalidWindow, audit)
+	if err != nil {
+		return count, err
+	}
+	if count > 1 {
+		// The durable decision has committed. A publish failure is retried by
+		// the existing publisher; reporting it as a failed event could double
+		// count the same already-committed attempt on caller retry.
+		if err := s.Publish(ctx, false); err != nil {
+			slog.Error("IP edge policy publication deferred", "error_type", logsafe.ErrorType(err))
+		}
+	}
+	return count, nil
+}
+// RecordUDPObservation stores an audit sample only. Reporter identity is
+// supplied by the authenticated control channel.
+func (s *Service) RecordUDPObservation(ctx context.Context, source netip.Addr, port uint16, reporter string) error {
+	if !source.IsValid() || source.Zone() != "" || port == 0 {
+		return store.ErrPolicy
+	}
+	ip := source.Unmap().String()
+	if s.Exempt(ip) {
+		return nil
+	}
+	repo, ok := s.repository.(store.UnverifiedUDPRepository)
+	if !ok {
+		return store.ErrPolicy
+	}
+	return repo.RecordUnverifiedUDPPort(ctx, ip, port, reporter, store.AdminAudit{SourceSummary: "node-control"})
+}
+
 func (s *Service) Policy(ctx context.Context, raw, action, note string, audit store.AdminAudit) (*store.IPBan, string, error) {
 	ip, err := network.Normalize(raw)
 	if err != nil {
 		return nil, "", err
 	}
-	note = strings.TrimSpace(note)
+	if action=="whitelist_remove" && s.Exempt(ip) {return nil, ip, store.ErrPolicy}
+ note = strings.TrimSpace(note)
 	if action == "reban" || action == "permanent_ban" {
 		if note == "" || len([]rune(note)) > 255 || s.Exempt(ip) {
 			return nil, ip, store.ErrPolicy
@@ -197,17 +333,24 @@ func (s *Service) Publish(ctx context.Context, force bool) error {
 		}
 		fmt.Fprintf(&content, "%s\t%d\n", ip, expiry)
 	}
+	if err := writePolicySnapshot(s.root, content.String()); err != nil {
+		return err
+	}
+	return s.repository.AcknowledgeEdge(ctx, generation)
+}
+
+func writePolicySnapshot(root *os.Root, snapshot string) error {
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
 		return err
 	}
 	name := ".ip-security/.snapshot-" + hex.EncodeToString(random) + ".tmp"
-	f, err = s.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
 	}
-	defer s.root.Remove(name)
-	_, err = f.WriteString(content.String())
+	defer root.Remove(name)
+	_, err = f.WriteString(snapshot)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -218,24 +361,60 @@ func (s *Service) Publish(ctx context.Context, force bool) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err := s.root.Rename(name, ".ip-security/active-bans.tsv"); err != nil {
+	if err := root.Rename(name, ".ip-security/active-bans.tsv"); err != nil {
 		return err
 	}
-	if err := syncEdgeDirectory(s.root); err != nil {
+	if err := syncEdgeDirectory(root); err != nil {
 		return err
 	}
-	return s.repository.AcknowledgeEdge(ctx, generation)
+	return nil
+}
+
+// RunPolicyReplica publishes only snapshots authenticated by the paired Master.
+// A failed fetch leaves the previous complete file available to local consumers.
+func RunPolicyReplica(ctx context.Context, directory string, fetch func(context.Context) (string, int64, error)) {
+	// Spread periodic requests from nodes started together across the Master's bounded receiver.
+	var previous string
+	var degraded bool
+	for ctx.Err() == nil {
+		snapshot, _, err := fetch(ctx)
+		if err == nil && snapshot != previous {
+			var root *os.Root
+			root, err = openPolicyRoot(directory)
+			if err == nil {
+				err = writePolicySnapshot(root, snapshot)
+				root.Close()
+			}
+			if err == nil {
+				previous = snapshot
+			}
+		}
+		if err != nil && !degraded && ctx.Err() == nil {
+			slog.Warn("Storage host IP policy sync unavailable", "error_type", logsafe.ErrorType(err))
+		} else if err == nil && degraded {
+			slog.Info("Storage host IP policy sync recovered")
+		}
+		degraded = err != nil
+		delay := 9*time.Second + randv2.N(2*time.Second)
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+		}
+	}
 }
 func (s *Service) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+    refreshProjection := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := s.Publish(attempt, false)
+			refreshProjection = s.refreshSelfIPs() || refreshProjection
+   err := s.Publish(attempt, refreshProjection)
+            if err == nil { refreshProjection = false }
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				slog.Error("IP edge policy refresh failed", "error_type", logsafe.ErrorType(err))

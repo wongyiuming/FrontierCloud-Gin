@@ -11,12 +11,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+ "net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
+ "sync"
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
@@ -130,6 +132,7 @@ func (e Envelope) wire() map[string]any {
 }
 
 type Peer struct {
+    VerifiedAddress netip.Addr `json:"-"`
 	ID               string
 	Endpoint         string
 	PublicKey        string
@@ -403,6 +406,9 @@ func (t *Transport) Request(ctx context.Context, origin, route, method string, v
 		return nil, fmt.Errorf("node control HTTP %d", response.StatusCode)
 	}
 	limit := int64(MaxControlBytes)
+	if u.Path == HostPolicyPath && method == http.MethodPost {
+		limit = 2 << 20
+	}
 	if strings.HasPrefix(u.Path, "/internal/v1/recordings/") && strings.HasSuffix(u.Path, "/stat") {
 		limit = 5 * 1024 * 1024
 	}
@@ -458,7 +464,18 @@ func (t *Transport) Identity(ctx context.Context, origin, expectedID, expectedKe
 	if err != nil {
 		return Peer{}, err
 	}
-	raw, err := t.Request(ctx, origin, "/internal/v1/identity?challenge="+challenge, "GET", nil, "", "")
+	// A name can resolve to several addresses. Bind the verified identity to
+    // the connection used for this challenge, including a reused connection.
+    var mu sync.Mutex
+    var connected netip.Addr
+    ctx = httptrace.WithClientTrace(ctx,&httptrace.ClientTrace{GotConn:func(info httptrace.GotConnInfo){
+        endpoint,err:=netip.ParseAddrPort(info.Conn.RemoteAddr().String())
+        mu.Lock()
+        defer mu.Unlock()
+        connected=netip.Addr{}
+        if err==nil { connected=endpoint.Addr().Unmap() }
+    }})
+    raw, err := t.Request(ctx, origin, "/internal/v1/identity?challenge="+challenge, "GET", nil, "", "")
 	if err != nil {
 		return Peer{}, err
 	}
@@ -494,5 +511,8 @@ func (t *Transport) Identity(ctx context.Context, origin, expectedID, expectedKe
 	if err = validateStorageTransport(peer.StorageTransport, peer.Endpoint); err != nil {
 		return Peer{}, err
 	}
-	return peer, nil
+	mu.Lock()
+ peer.VerifiedAddress=connected
+ mu.Unlock()
+ return peer, nil
 }

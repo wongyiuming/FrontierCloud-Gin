@@ -29,11 +29,11 @@ func archiveEvent(ctx context.Context, q queryer, k logarchive.Kind, fields any)
 	return false, nil
 }
 
-func securityWindowQuery(q queryer, ip, cutoff string, limit int) (string, []any) {
+func securityWindowQuery(q queryer, ip, action, cutoff string, limit int) (string, []any) {
 	if c := archiveCatalog(q); c != nil {
 		// Existing unexpired security-window facts remain valid across activation.
 		// New entries keep only a keyed index, never a plaintext diagnostic body.
-		return "SELECT id,created_at FROM (SELECT id,created_at FROM ip_security_audit_log WHERE ip_address=? AND action='invalid_api' AND created_at>? UNION ALL SELECT id,created_at FROM log_security_windows WHERE ip_tag=? AND action='invalid_api' AND created_at>?) ORDER BY created_at DESC,id DESC LIMIT ?", []any{ip, cutoff, c.SecurityWindowTag(ip), cutoff, limit}
+		return "SELECT id,created_at FROM (SELECT id,created_at FROM ip_security_audit_log WHERE ip_address=? AND action=? AND created_at>? UNION ALL SELECT id,created_at FROM log_security_windows WHERE ip_tag=? AND action=? AND created_at>?) ORDER BY created_at DESC,id DESC LIMIT ?", []any{ip, action, cutoff, c.SecurityWindowTag(ip), action, cutoff, limit}
 	}
-	return "SELECT id,created_at FROM ip_security_audit_log WHERE ip_address=? AND action='invalid_api' AND created_at>? ORDER BY created_at DESC,id DESC LIMIT ?", []any{ip, cutoff, limit}
+	return "SELECT id,created_at FROM ip_security_audit_log WHERE ip_address=? AND action=? AND created_at>? ORDER BY created_at DESC,id DESC LIMIT ?", []any{ip, action, cutoff, limit}
 }

@@ -989,7 +989,6 @@ accountElements.authForm.onsubmit = async event => {
     username: accountElements.authUsername.value, password: accountElements.authPassword.value,
     challenge: accountElements.captchaImage.dataset.challenge || null,
     captcha: accountElements.captchaValue.value || null,
-    webrtc_addresses: window.frontierCloudObservedAddresses || [],
   };
   try {
     await accountApi(`/${state.authMode}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});

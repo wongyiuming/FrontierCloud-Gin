@@ -43,13 +43,23 @@ class StorageDeploymentContract(unittest.TestCase):
         self.assertIn('RELEASE_BRANCH="main", RELEASE_SOURCE_BRANCH="dev"', text)
         self.assertNotIn('RELEASE_BRANCH="gin_main"', text)
 
-    def test_appliance_has_two_resident_services(self):
+    def test_appliance_limits_resident_services_and_isolates_host_monitor(self):
         text = (ROOT / "docker-compose.storage.yaml").read_text(encoding="utf-8")
         services = text.split("\nservices:\n", 1)[1].split("\nvolumes:\n", 1)[0]
         self.assertEqual(re.findall(r"^  ([a-z-]+):$", services, re.M),
-                         ["secrets-init", "media-init", "certificate-init", "certificate-agent", "web"])
+                         ["host-port-monitor", "secrets-init", "media-init", "certificate-init", "certificate-agent", "web"])
         self.assertEqual(services.count('restart: "no"'), 3)
-        self.assertEqual(services.count("restart: unless-stopped"), 2)
+        self.assertEqual(services.count("restart: unless-stopped"), 3)
+        monitor = services.split("  host-port-monitor:", 1)[1].split("  secrets-init:", 1)[0]
+        for required in ("entrypoint: [/app/frontiercloud-host-security]", "command: [watch]",
+                         "cap_drop: [ALL]", "cap_add: [NET_ADMIN]", "read_only: true",
+                         "network_mode: host", "no-new-privileges:true"):
+            self.assertIn(required, monitor)
+        for forbidden in ("env_file:", "<<:", "privileged:", "pid: host", "/app/data", "secrets:"):
+            self.assertNotIn(forbidden, monitor)
+        web = services.split("  web:", 1)[1]
+        self.assertIn("host_port_status:/run/frontiercloud-host-security:ro", web)
+        self.assertNotIn("NET_ADMIN", web)
         for forbidden in ("docker.sock", "updater_control", "mysql:", "redis:", "nginx:", "coturn"):
             self.assertNotIn(forbidden, services)
 

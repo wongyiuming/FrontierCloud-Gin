@@ -235,7 +235,7 @@ func TestControlPrivateCAIdentityPinningBoundedBodiesAndNoRedirects(t *testing.T
 	}))
 	transport := testTransport(t, server, roots)
 	peer, err := transport.Identity(ctx, "https://node.test", id, public, "Follower")
-	if err != nil || peer.ID != id {
+	if err != nil || peer.ID != id || peer.VerifiedAddress.String()!=server.Listener.Addr().(*net.TCPAddr).IP.String() {
 		t.Fatalf("private CA identity %+v %v", peer, err)
 	}
 	if _, err = transport.Identity(ctx, "https://node.test", strings.Repeat("3", 32), public, "Follower"); err == nil {

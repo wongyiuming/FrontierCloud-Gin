@@ -23,23 +23,28 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/security"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sitecontrol"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/stun"
 	"log/slog"
+	"net"
+	"strconv"
 )
 
 // runtimeHTTP is the single production registration path, also exercised by
 // route and behavior acceptance. It does not alter startup admission policy.
 type runtimeHTTP struct {
-	Database   store.Store
-	Identity   *node.Identity
-	Media      *media.Service
-	Control    *node.Service
-	Owner      *runtimeOwner
-	Sealed     *sealedMasterRuntime
-	Recordings *recording.Storage
-	Manager    *recording.Manager
-	Security   *security.Service
-	Redis      *redis.Client
-	Resolver   *network.Resolver
+	Observations *observation.Service
+	Probes       *stun.Probes
+	Database     store.Store
+	Identity     *node.Identity
+	Media        *media.Service
+	Control      *node.Service
+	Owner        *runtimeOwner
+	Sealed       *sealedMasterRuntime
+	Recordings   *recording.Storage
+	Manager      *recording.Manager
+	Security     *security.Service
+	Redis        *redis.Client
+	Resolver     *network.Resolver
 
 	LogFallback slog.Handler
 }
@@ -149,7 +154,11 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 	httpapi.RegisterKaraokeMedia(handler, public, resolver)
 	httpapi.RegisterNodeRecordings(handler, settings, resolver, controlService, recordingStorage)
 	httpapi.RegisterNodeIdentity(handler, settings, resolver, controlService)
-	httpapi.RegisterNodeControl(handler, settings, resolver, controlService)
+	observations := services.Observations
+	if observations == nil {
+		observations = observation.New(database.Observations(), redisClient, settings.WebRTCCooldown)
+	}
+	httpapi.RegisterNodeControl(handler, settings, resolver, controlService, observations, nil, securityService)
 	httpapi.RegisterNodeMedia(handler, settings, resolver, controlService, mediaService)
 	httpapi.RegisterNodeStorage(handler, settings, resolver, controlService, mediaService)
 	closeInventory, err := httpapi.RegisterNodePhysicalInventory(handler, settings, resolver, controlService, database.Pool().(store.PhysicalInventoryRepository), mediaService.InventoryRoot(), recordingStorage.InventoryRoot())
@@ -162,7 +171,7 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 		return nil, nil, err
 	}
 	closers = append(closers, closeRetirement)
-	httpapi.RegisterObservations(handler, adminHTTP, observation.New(database.Observations(), redisClient, settings.WebRTCCooldown), resolver)
+	httpapi.RegisterObservations(handler, adminHTTP, observations, resolver, controlService, &httpapi.MasterProbe{URL: "stun:" + net.JoinHostPort(settings.ServerName, strconv.Itoa(settings.STUNPort)), Probes: services.Probes})
 	if settings.TLSEnabled {
 		controlService.ConfigureMasterRelayObservation(controlService.MasterRelayObservationValid)
 		if err := controlService.ConfigureMasterResourceReadiness(settings.MasterResourceOrigin, func(ctx context.Context, ingress store.PublicIngress, mode, origin string) error {

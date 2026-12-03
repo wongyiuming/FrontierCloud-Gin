@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+ "net/netip"
 	"regexp"
 	"time"
 
@@ -105,13 +106,13 @@ func (r *Repository) IssuePair(ctx context.Context, p store.PairPackage, now int
 	return
 }
 
-const relationColumns = "relationship_id,peer_id,peer_endpoint,peer_key,credential,direction,mode,state,status,last_heartbeat,rtt_ms,failures,recoveries,peer_version,protocol,summary,created_at"
+const relationColumns = "relationship_id,peer_id,peer_endpoint,peer_key,credential,direction,mode,state,status,last_heartbeat,rtt_ms,failures,recoveries,peer_version,protocol,summary,created_at,verified_peer_ip"
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanRelation(row rowScanner) (v store.Relationship, err error) {
 	var summary []byte
-	err = row.Scan(&v.ID, &v.PeerID, &v.Endpoint, &v.PublicKey, &v.Credential, &v.Direction, &v.Mode, &v.State, &v.Status, &v.LastHeartbeat, &v.RTT, &v.Failures, &v.Recoveries, &v.PeerVersion, &v.Protocol, &summary, &v.CreatedAt)
+	err = row.Scan(&v.ID, &v.PeerID, &v.Endpoint, &v.PublicKey, &v.Credential, &v.Direction, &v.Mode, &v.State, &v.Status, &v.LastHeartbeat, &v.RTT, &v.Failures, &v.Recoveries, &v.PeerVersion, &v.Protocol, &summary, &v.CreatedAt, &v.VerifiedPeerIP)
 	if err != nil {
 		return
 	}
@@ -159,7 +160,7 @@ func validRelation(v store.Relationship, direction string) bool {
 	return modeValid && nodeIDPattern.MatchString(v.ID) && nodeIDPattern.MatchString(v.PeerID) && len(v.Endpoint) <= 512 && len(v.Endpoint) > 0 && len(v.PublicKey) == 43 && v.Credential != "" && v.Direction == direction && v.State == "pending" && v.Protocol == 2 && len(v.PeerVersion) <= 64
 }
 func insertRelation(ctx context.Context, q queryer, v store.Relationship) error {
-	_, err := q.ExecContext(ctx, "INSERT INTO node_relationships("+relationColumns+") VALUES (?,?,?,?,?,?,?,'pending','offline',0,0,0,0,?,2,'{}',?)", v.ID, v.PeerID, v.Endpoint, v.PublicKey, v.Credential, v.Direction, v.Mode, v.PeerVersion, v.CreatedAt)
+	_, err := q.ExecContext(ctx, "INSERT INTO node_relationships("+relationColumns+") VALUES (?,?,?,?,?,?,?,'pending','offline',0,0,0,0,?,2,'{}',?,?)", v.ID, v.PeerID, v.Endpoint, v.PublicKey, v.Credential, v.Direction, v.Mode, v.PeerVersion, v.CreatedAt,v.VerifiedPeerIP)
 	return err
 }
 func (r *Repository) PrepareRelationship(ctx context.Context, v store.Relationship, a store.NodeAudit) error {
@@ -279,7 +280,10 @@ func (r *Repository) ActivateRelationship(ctx context.Context, id string, a stor
 				return err
 			}
 		}
-		return r.nodeAudit(ctx, q, "pair-activated", id, nil, a)
+		if v.Direction=="downstream" && v.VerifiedPeerIP!="" {
+            if err:=r.policyGeneration(ctx,q);err!=nil {return err}
+        }
+        return r.nodeAudit(ctx, q, "pair-activated", id, nil, a)
 	})
 }
 func (r *Repository) RevokeRelationship(ctx context.Context, id string, confirmed bool, a store.NodeAudit) error {
@@ -339,7 +343,10 @@ func (r *Repository) RevokeRelationship(ctx context.Context, id string, confirme
 		if _, err := q.ExecContext(ctx, "UPDATE cluster_storage_members SET health='offline',writable=0,updated_at=? WHERE member_id=?", time.Now().Unix(), member); err != nil {
 			return err
 		}
-		return r.nodeAudit(ctx, q, "relationship-revoked", id, nil, a)
+		if v.Direction=="downstream" && v.VerifiedPeerIP!="" {
+            if err:=r.policyGeneration(ctx,q);err!=nil {return err}
+        }
+        return r.nodeAudit(ctx, q, "relationship-revoked", id, nil, a)
 	})
 }
 func (r *Repository) AcknowledgeRevocation(ctx context.Context, id string, a store.NodeAudit) error {
@@ -416,6 +423,23 @@ func (r *Repository) reserveNodeNonce(ctx context.Context, id, nonce, expectedCr
 	})
 	return
 }
+// UpdateVerifiedPeerIP binds the completed identity challenge to the same
+// active relationship. A late response cannot restore a revoked pairing.
+func (r *Repository) UpdateVerifiedPeerIP(ctx context.Context, observed store.Relationship, raw string) error {
+    addr, err := netip.ParseAddr(raw)
+    if err != nil || addr.Zone()!="" || !addr.Unmap().IsGlobalUnicast() { return nodeConflict("invalid verified peer address") }
+    ip:=addr.Unmap().String()
+    return r.withRelationWrite(ctx,observed.ID,r.ingressWrite,func(q queryer, master store.NodeIdentity,current store.Relationship) error {
+        if master.Role!="Master" || current.Direction!="downstream" || current.State!="active" || current.PeerID!=observed.PeerID || current.Endpoint!=observed.Endpoint || current.PublicKey!=observed.PublicKey {
+            return nodeConflict("verified peer relationship changed")
+        }
+        if current.VerifiedPeerIP==ip {return nil}
+        if current.VerifiedPeerIP!=observed.VerifiedPeerIP {return nodeConflict("verified peer address changed concurrently")}
+        if _,err:=q.ExecContext(ctx,"UPDATE node_relationships SET verified_peer_ip=? WHERE relationship_id=?",ip,current.ID);err!=nil {return err}
+        return r.policyGeneration(ctx,q)
+    })
+}
+
 func (r *Repository) RecordHeartbeat(ctx context.Context, id string, success bool, rtt int, summary map[string]any, now int64) error {
 	// Heartbeat observations include Direct resource origin and freshness.
 	// Serialize updates with public grant admission so a changed origin or

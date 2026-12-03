@@ -1,17 +1,11 @@
 # Contributing to FrontierCloud
 
-FrontierCloud uses one authorized two-branch provenance pair and one deployable runtime (Gin/Go). These rules are architectural constraints, not suggestions.
+## Repository topology
 
-## Repository topology — MUST NOT violate
-
-- `dev` is the **only development branch**; `main` is the release branch in FrontierCloud-Gin.
-- **Do not create any new branch** outside these two refs.
-- Only same-repository `dev -> main` PRs promote code; never force-push or rewrite canonical branches.
-- Do not commit implementation directly to `main`.
-- After merge, fast-forward `dev` to the release merge commit.
-- Old `gin_dev`/`gin_main` refs belong to the original repository, not this repository's release topology. Python is never deployable.
-
-The repository can fail an invalid PR topology, but repository-local code cannot reliably prevent somebody with GitHub ref permission from creating a branch. The **no-new-branch rule therefore remains an explicit human/automation invariant** and should also be mirrored in the GitHub Wiki and repository ruleset/branch-protection settings.
+Promotion uses a reviewed same-repository PR to `main`. Both `dev -> main` and
+`preproduction -> main` are supported. Other same-repository release branches
+use the same exact-source push CI and review checks. Never force-push or
+commit directly to main. After merge, fast-forward the promoted branch when safe.
 
 ## Change discipline
 
@@ -25,7 +19,7 @@ The repository can fail an invalid PR topology, but repository-local code cannot
    ARCHITECTURE.md. Changes must never add an upgrade path from an older release.
 4. Add or strengthen regression coverage for every bug fix and every new invariant.
 5. Run the bounded source CI checks and native acceptance on the development host. A narrow unit test is not release evidence; heavyweight acceptance must never be added to hosted CI.
-6. Await successful dev CI, relevant staging behavior when a staging environment is available before opening the authorized release PR. Use the fixed dev-to-main promotion pair and configured GitHub automatic review within existing quota. Merge requires owner authorization and successful exact-source validation; production upgrade is a separate maintainer action.
+6. Await successful source-branch CI, relevant staging behavior when a staging environment is available before opening the authorized release PR. Use configured GitHub automatic review within existing quota. Merge requires owner authorization and successful exact-source validation; production upgrade is a separate maintainer action.
 
 On 2026-10-11 the owner retired the RN preproduction deployment and its external
 CD receiver until a separate preproduction IP is available. During this explicit
@@ -118,7 +112,7 @@ Redis/Engine/fleet gates. Preserve legacy-case replacement ledgers and never
 claim assertion-equivalence from matching total counts. See
 [validation scopes and promotion](docs/validation-and-promotion.md).
 
-A release is valid only when the exact development commit has successful CI and the production tree is identical to the reviewed source tree. The new repository uses only `dev -> main`. Post-merge proof is an additional guard, not a replacement for review. A local tested commit is not an already-published production release.
+A release is valid only when the exact development commit has successful CI and the production tree is identical to the reviewed source tree. The PR identifies its source branch, including preproduction. Post-merge proof is an additional guard, not a replacement for review. A local tested commit is not an already-published production release.
 
 The complete local baseline and CI composition are maintained in the separate [Engineering and CI Wiki](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Engineering-and-CI). Deployment, rollback, and migration procedures are maintained in the [Release and Database Migrations Wiki](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Release-and-Database-Migrations).
 

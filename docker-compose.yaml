@@ -6,7 +6,7 @@ x-app-image: &app-image
   env_file:
     - path: .env
       required: false
-  image: ghcr.io/wongyiuming/frontiercloud-gin-web:${FRONTIERCLOUD_REVISION:?Set the pinned FrontierCloud image revision}
+  image: &web-image ghcr.io/wongyiuming/frontiercloud-gin-web:${FRONTIERCLOUD_REVISION:?Set the pinned FrontierCloud image revision}
 
 x-app-environment: &app-environment
   DB_TYPE: ${DB_TYPE:-sqlite}
@@ -15,6 +15,7 @@ x-app-environment: &app-environment
   SECRETS_DIR: /run/frontiercloud-secrets
   REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
   SERVER_NAME: ${SERVER_NAME:-localhost}
+  WEBRTC_STUN_PORT: ${WEBRTC_STUN_PORT:-3478}
   PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
   ADMIN_ORIGIN: ${ADMIN_ORIGIN:-}
   SECURITY_CONTACT: ${SECURITY_CONTACT:-}
@@ -26,6 +27,24 @@ x-logging: &service-logging
   options: {max-size: "10m", max-file: "3"}
 
 services:
+  host-port-monitor:
+    image: *web-image
+    entrypoint: [/app/frontiercloud-host-security]
+    command: [watch]
+    network_mode: host
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    environment:
+      XTABLES_LOCKFILE: /run/xtlock/xtables.lock
+    tmpfs: ["/run/xtlock:size=64k,mode=0700"]
+    volumes:
+      - host_port_status:/run/frontiercloud-host-security
+    pids_limit: 32
+    mem_limit: 64m
+    restart: unless-stopped
   secrets-init:
     <<: *app-image
     user: "0:0"
@@ -122,17 +141,25 @@ services:
     env_file:
       - path: .env
         required: false
-    environment: *app-environment
+    environment:
+      <<: *app-environment
+      HOST_SECURITY_STATUS_FILE: /run/frontiercloud-host-security/status.json
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     expose: ["8000"]
+    ports:
+      - target: ${WEBRTC_STUN_PORT:-3478}
+        published: "${WEBRTC_STUN_PORT:-3478}"
+        protocol: udp
+        host_ip: ${PUBLIC_BIND_ADDRESS:-0.0.0.0}
     depends_on:
       secrets-init: {condition: service_completed_successfully}
       media-init: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
       certificate-agent: {condition: service_started}
     volumes:
+      - host_port_status:/run/frontiercloud-host-security:ro
       - ${DATA_DIRECTORY:-./data}:/app/data:z
       - web_tmp:/tmp
       - runtime_secrets:/run/frontiercloud-secrets
@@ -223,10 +250,6 @@ services:
         published: "${WEBRTC_STUN_PORT:-3478}"
         protocol: tcp
         host_ip: ${PUBLIC_BIND_ADDRESS:-0.0.0.0}
-      - target: 3478
-        published: "${WEBRTC_STUN_PORT:-3478}"
-        protocol: udp
-        host_ip: ${PUBLIC_BIND_ADDRESS:-0.0.0.0}
     read_only: true
     tmpfs:
       - /tmp:size=4m,mode=1777
@@ -246,6 +269,7 @@ networks:
     enable_ipv6: ${MASTER_PUBLIC_IPV6:-false}
 
 volumes:
+  host_port_status:
   web_tmp:
   runtime_secrets:
   redis_data:

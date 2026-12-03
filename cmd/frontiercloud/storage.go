@@ -50,7 +50,7 @@ func newStorageHTTP(settings config.Config, s runtimeHTTP) (*gin.Engine, func() 
 		return nil, nil, err
 	}
 	httpapi.RegisterNodeIdentity(router, settings, s.Resolver, s.Control)
-	httpapi.RegisterNodeControl(router, settings, s.Resolver, s.Control)
+	httpapi.RegisterNodeControl(router, settings, s.Resolver, s.Control, nil, s.Probes, nil)
 	closeLogReplica = httpapi.RegisterLogReplica(router, settings, s.Resolver, s.Control)
 	httpapi.RegisterNodeIngressCandidateProbe(router, settings, s.Resolver, s.Control)
 	httpapi.RegisterNodeCertificate(router, settings, s.Resolver, s.Control)

@@ -498,7 +498,8 @@ func (s *Service) ImportPair(ctx context.Context, signed Envelope, a store.NodeA
 	if err != nil {
 		return "", err
 	}
-	if peer.StorageTransport == "direct" {
+	if peer.VerifiedAddress.IsGlobalUnicast() { relation.VerifiedPeerIP = peer.VerifiedAddress.String() }
+ if peer.StorageTransport == "direct" {
 		relation.Mode = "Direct"
 	}
 	if err = s.repo.PrepareRelationship(ctx, relation, a); err != nil {

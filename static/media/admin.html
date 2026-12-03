@@ -85,6 +85,7 @@
                     <span>当前封禁 <strong id="activeBanCount">-</strong></span>
                     <span>永久白名单 <strong id="whitelistCount">-</strong></span>
                 </div>
+                <details id="hostPorts"><summary>主站监听与映射端口</summary><pre id="hostPortsResult"></pre></details>
                 <form id="whitelistForm" class="whitelist-form">
                     <input id="whitelistIp" type="text" inputmode="text" autocomplete="off" placeholder="IPv4 或 IPv6">
                     <input id="whitelistNote" type="text" maxlength="255" autocomplete="off" placeholder="备注（可选）">
@@ -175,6 +176,7 @@
                 <div id="networkViewSwitch" class="network-view-switch" role="group" aria-label="WebRTC 关系展示方式">
                     <button type="button" class="selected" data-network-view="public">公网 IP → WebRTC IP</button>
                     <button type="button" data-network-view="webrtc">WebRTC IP → 公网 IP</button>
+                    <button type="button" data-network-view="attempts">客户端提交验证字段</button>
                     <span></span>
                     <button id="networkExpandAll" type="button">全部展开</button>
                     <button id="networkCollapseAll" type="button">全部收起</button>

@@ -17,6 +17,7 @@ class ClassList {
 
 function makeElement() {
     const element = {
+        addEventListener(name, callback) { this[`on${name}`] = callback; },
         children: [],
         classList: new ClassList(),
         dataset: {},
@@ -32,6 +33,7 @@ function makeElement() {
         },
         append(...children) { children.forEach(child => this.appendChild(child)); },
         setAttribute(name, value) { this[name] = String(value); },
+        getAttribute(name) { return this[name] ?? null; },
         querySelectorAll() { return []; },
     };
     let html = '';
@@ -106,6 +108,40 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(fs.readFileSync('static/js/admin.js', 'utf8'), context);
+element('hostPorts').open = true;
+await element('hostPorts').ontoggle();
+assert.equal(element('hostPortsResult').textContent, '检测不可用');
+element('hostPorts').open = false;
+for (const view of ['public', 'webrtc']) {
+    const list = makeElement();
+    const relation = {client_ip: '192.0.2.10', webrtc_ip: '192.0.2.11', observation_count: 1};
+    const key = view === 'public' ? relation.client_ip : relation.webrtc_ip;
+    const nodeIds = ['a'.repeat(32), 'b'.repeat(32)];
+    const observations = nodeIds.map(observation_node_id => ({
+        ...relation, verification_status: 'verified', observation_node_id,
+    }));
+    context.renderNetworkGroups(list, {view, groups: [{
+        key, relation_count: 1, observation_count: 3, relations: [relation, ...observations],
+    }]});
+    const [header, branches] = list.children[0].children;
+    assert.equal(branches.hidden, true);
+    header.onclick();
+    assert.equal(branches.hidden, false);
+    assert(header.innerHTML.includes('3 次 · N=1'));
+    assert.equal(branches.children.length, 3);
+    assert(branches.children[0].innerHTML.includes(view === 'public' ? relation.webrtc_ip : relation.client_ip));
+    assert(branches.children[0].innerHTML.includes('WebRTC 地址由客户端声明，尚未验证'));
+    for (const [index, id] of nodeIds.entries()) {
+        assert(branches.children[index + 1].innerHTML.includes('服务端已验证 · 节点 ' + id));
+    }
+    header.onclick();
+    assert.equal(branches.hidden, true);
+}
+context.renderNetworkObservations({view: 'attempts', pagination: {page: 1, pages: 1, total: 1}, items: [{
+    client_ip: '192.0.2.21', first_seen: '08:00', last_seen: '08:05', sampled_count: 3,
+}]});
+const attemptRow = context.document.getElementById('networkList').children[0];
+for (const value of ['192.0.2.21', '08:00', '08:05', '采样 3 次']) assert(attemptRow.innerHTML.includes(value));
 vm.runInContext('const renderAdminTree = renderTree;', context);
 await new Promise(resolve => setTimeout(resolve, 0));
 

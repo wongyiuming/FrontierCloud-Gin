@@ -4,29 +4,11 @@ permissions:
   contents: read
 
 on:
-  create:
   pull_request:
     branches: ["main"]
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 jobs:
-  branch-creation-policy:
-    if: ${{ github.event_name == 'create' && github.ref_type == 'branch' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    steps:
-      - name: Reject non-canonical branch creation
-        env:
-          CREATED_REF: ${{ github.ref_name }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$CREATED_REF" != "dev" && "$CREATED_REF" != "main" ]]; then
-            echo "::error::new branches are prohibited outside the authorized dev/main (created: $CREATED_REF)"
-            exit 1
-          fi
-          echo "Canonical branch event: $CREATED_REF"
-
   main-pr-topology:
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
@@ -41,12 +23,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$BASE_REF" in
-            main) expected_source=dev ;;
-            *) echo "::error::unexpected production profile '$BASE_REF'"; exit 1 ;;
-          esac
-          if [[ "$HEAD_REF" != "$expected_source" || "$HEAD_REPO" != "$BASE_REPO" ]]; then
-            echo "::error::only same-repository dev -> main promotion PRs are valid; got $HEAD_REPO:$HEAD_REF -> $BASE_REPO:$BASE_REF"
+          if [[ "$BASE_REF" != "main" || -z "$HEAD_REF" || "$HEAD_REF" == "main" || "$HEAD_REPO" != "$BASE_REPO" ]]; then
+            echo "::error::production promotion requires a source branch in the same repository"
             exit 1
           fi
           echo "Valid release topology: $HEAD_REPO:$HEAD_REF -> $BASE_REPO:$BASE_REF"

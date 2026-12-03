@@ -2,7 +2,7 @@
 name: ${COMPOSE_PROJECT_NAME:-frontiercloud-storage}
 
 x-storage-image: &storage-image
-  image: ghcr.io/wongyiuming/frontiercloud-gin-web:${FRONTIERCLOUD_REVISION:?Set the pinned FrontierCloud image revision}
+  image: &web-image ghcr.io/wongyiuming/frontiercloud-gin-web:${FRONTIERCLOUD_REVISION:?Set the pinned FrontierCloud image revision}
   env_file:
     - path: .env
       required: false
@@ -24,6 +24,24 @@ x-storage-env: &storage-env
   WEBRTC_STUN_PORT: ${WEBRTC_STUN_PORT:-3478}
 
 services:
+  host-port-monitor:
+    image: *web-image
+    entrypoint: [/app/frontiercloud-host-security]
+    command: [watch]
+    network_mode: host
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    environment:
+      XTABLES_LOCKFILE: /run/xtlock/xtables.lock
+    tmpfs: ["/run/xtlock:size=64k,mode=0700"]
+    volumes:
+      - host_port_status:/run/frontiercloud-host-security
+    pids_limit: 32
+    mem_limit: 64m
+    restart: unless-stopped
   secrets-init:
     <<: *storage-image
     user: "0:0"
@@ -132,6 +150,7 @@ services:
       media-init: {condition: service_completed_successfully}
       certificate-agent: {condition: service_started}
     volumes:
+      - host_port_status:/run/frontiercloud-host-security:ro
       - ${DATA_DIRECTORY:-./storage-data}:/app/data:z
       - storage_secrets:/run/frontiercloud-secrets
       - certificate_published:/run/frontiercloud-tls:ro
@@ -152,6 +171,7 @@ services:
       options: {max-size: "10m", max-file: "3"}
 
 volumes:
+  host_port_status:
   storage_secrets:
   certificate_state:
   certificate_runtime:

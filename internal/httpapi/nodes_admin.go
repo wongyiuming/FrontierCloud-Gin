@@ -215,7 +215,8 @@ func RegisterAdminNodes(router *gin.Engine, a *Admin, service *node.Service) {
 			Storage  bool   `json:"storage_enabled"`
 			Capacity *int64 `json:"storage_capacity_gib"`
 		}
-		if !decodeNodeAdmin(c, &body) {
+		if !smallStrictJSON(c, &body) {
+			detail(c, 400, "节点资源配置包含无效字段或格式")
 			return
 		}
 		if body.Capacity == nil || *body.Capacity < 0 || *body.Capacity > 10240 {

@@ -3,9 +3,12 @@ package observation
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
@@ -32,8 +35,12 @@ func TestObservationNormalizationDoesNotChangeVerifiedIP(t *testing.T) {
 		t.Fatal("empty report accepted")
 	}
 	value, err := s.Record(ctx, "198.51.100.1", []string{"2001:0DB8::1", "2001:db8::1", "198.51.100.1"}, "")
-	if err != nil || value.Count != 2 || !value.Matches {
+	if err != nil || value.Count != 2 || value.Matches || value.Verification != "unverified" {
 		t.Fatalf("normalization: %+v %v", value, err)
+	}
+	var falselyVerified int
+	if err := db.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM webrtc_observation_events WHERE matches_verified <> 0").Scan(&falselyVerified); err != nil || falselyVerified != 0 {
+		t.Fatalf("client claims stored as verified: count=%d err=%v", falselyVerified, err)
 	}
 	value, err = s.Record(ctx, "198.51.100.1", nil, "timeout")
 	if err != nil || value.Count != 0 || value.Matches || value.Outcome != "timeout" {
@@ -83,4 +90,68 @@ type failingObservation struct{ store.ObservationRepository }
 
 func (*failingObservation) RecordObservations(context.Context, string, []string, string) error {
 	return errors.New("injected database failure")
+}
+
+func TestObservationNodeReceiptPersistsHTTPPeerFromSession(t *testing.T) {
+	db, err := storeSQLite.Open(filepath.Join(t.TempDir(), "obs.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := db.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db.Observations(), nil, 30)
+	node := strings.Repeat("a", 32)
+	httpPeer := netip.MustParseAddr("192.0.2.15")
+	source := netip.MustParseAddrPort("[2001:db8::12]:61345")
+	start := time.Now()
+	id, err := s.probes.issue(httpPeer, node, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteNodeProbe(ctx, id, node, source, start); err != nil {
+		t.Fatal(err)
+	}
+	var client, udp, reporter string
+	var port int
+	if err := db.Database().QueryRowContext(ctx, "SELECT client_ip,udp_ip,udp_port,node_id FROM webrtc_verified_observations").Scan(&client, &udp, &port, &reporter); err != nil {
+		t.Fatal(err)
+	}
+	if client != httpPeer.String() || udp != source.Addr().String() || port != int(source.Port()) || reporter != node {
+		t.Fatal("receipt lost HTTP or UDP provenance")
+	}
+	for _, view := range []string{"public", "webrtc"} {
+		listed, _, err := s.List(ctx, store.ObservationFilter{PublicIP: client, WebRTCIP: udp, View: view, MatchMode: "exact", Page: 1, PageSize: 5})
+		if err != nil || len(listed.Groups) != 1 || len(listed.Groups[0].Relations) != 1 {
+			t.Fatalf("%s verified lookup: %+v %v", view, listed, err)
+		}
+		row := listed.Groups[0].Relations[0]
+		if row.Verification != "verified" || row.NodeID != node || row.Count != 1 || row.LastSeen == "" {
+			t.Fatalf("missing receipt provenance: %+v", row)
+		}
+	}
+	secondNode := strings.Repeat("b", 32)
+	secondStart := time.Now()
+	secondID, err := s.probes.issue(httpPeer, secondNode, secondStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteNodeProbe(ctx, secondID, secondNode, source, secondStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Observations().RecordObservations(ctx, client, []string{udp}, "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"public", "webrtc"} {
+		listed, _, err := s.List(ctx, store.ObservationFilter{PublicIP: client, WebRTCIP: udp, View: view, MatchMode: "exact", Page: 1, PageSize: 5})
+		if err != nil || len(listed.Groups) != 1 {
+			t.Fatalf("%s: %+v %v", view, listed, err)
+		}
+		group := listed.Groups[0]
+		if group.RelationCount != 1 || group.Count != 3 || len(group.Relations) != 3 {
+			t.Fatalf("%s: one address with three observations: %+v", view, group)
+		}
+	}
 }

@@ -312,10 +312,9 @@ The old repository is not renamed or rewritten. Only Gin artifacts deploy.
 
 Absolute repository policy:
 
-- **Do not create any new branch** outside `dev` and `main`.
-- implementation goes to `dev`, never directly to `main`;
-- only same-repository `dev -> main` promotion PRs are valid;
-- after promotion, fast-forward `dev` to the release merge commit;
+- Promote via a reviewed same-repository PR, including `dev -> main` and `preproduction -> main`.
+- Verify exact push CI on the PR source branch and exact tree equality after merge.
+- After promotion, fast-forward the source branch when safe.
 - never force-rewrite a canonical branch. Database selection does not change the release profile.
 
 The runtime is deployed using standard Docker Compose. A reviewed release keeps
@@ -439,6 +438,15 @@ and a cooldown of at least 30 seconds after the complete round. Same-origin
 tabs share a non-queued Web Lock where supported; older browsers serialize per
 page. No fan-out, overlapping timers, four-node truncation or parallel probe
 workers. Reports retain the existing maximum eight observed addresses.
+
+An address supplied by a browser is a client declaration, including when it
+matches the HTTP peer address. Historical declarations keep that status.
+Verified observations require a fresh session-bound observation of the UDP
+source by the serving node. Storage reports must use the paired node control
+channel, with the reporting identity taken from the authenticated relationship.
+The signed request nonce protects transport replay. It does not establish
+which browser initiated a STUN transaction. Neither client declarations nor
+HTTP address matches authorize an IP ban.
 
 All product components are built and run through Docker/Compose. Do not install
 host executables, users, systemd units or invoke systemctl for product services.

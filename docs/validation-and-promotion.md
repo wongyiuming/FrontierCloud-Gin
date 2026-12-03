@@ -106,24 +106,24 @@ The catalog rollback fault test runs against an isolated SQLite store.
 
 ## Promotion and deployment are separate
 
-1. Work on `dev` in `wongyiuming/FrontierCloud-Gin`. After a prior promotion,
+1. Work on the selected source branch in `wongyiuming/FrontierCloud-Gin`. After a prior promotion,
    fast-forward it to the actual `main` merge commit. Never force-push.
 2. Validate the fixed source/tree on the development host. Commit coherent fixes
    separately and preserve complete gate evidence, including skips and limits.
-3. When authorized, push `dev` and require successful exact-source hosted CI.
+3. When authorized, push the source branch and require successful exact-source hosted CI.
    Hosted tests remain lightweight with three-minute parallel jobs. Main-only
    trusted publication builds Web and Nginx after successful reviewed source CI,
    with bounded compilation and separate credential-isolated publishing.
 4. External CD is retired. Isolated RN staging may run under its separate
    authorization and must normally remain stopped. Record actual staging runs
-   or the missing gate explicitly. When authorized, open only dev -> main,
+   or the missing gate explicitly. When authorized, open a same-repository source-branch PR to main,
    require exact-source review and tree equality, and obtain merge authorization.
 5. Production requires separate authorization. On each registered host use
    Docker Compose. Verify the published digest, existing data and schema
    preparation before verified opening. Staged commands remain available.
    Production never builds an absent image or performs implicit DDL rollback.
 6. Verify HTTPS, relationships and representative managed reads, retain recovery
-   evidence, then fast-forward `dev` to the release merge without rewriting history.
+   evidence, then fast-forward the source branch to the release merge without rewriting history.
 
 ## Security and runtime bounds
 

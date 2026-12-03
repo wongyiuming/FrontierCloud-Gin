@@ -135,23 +135,56 @@ func (s *Service) STUNURLs(ctx context.Context, master string, port int) ([]stri
 	sort.Slice(relations, func(i, j int) bool { return relations[i].PeerID < relations[j].PeerID })
 	seen := map[string]bool{result[0]: true}
 	for _, r := range relations {
-		if r.Direction != "downstream" || r.State != "active" {
+		value := storageSTUNURL(r)
+		if value == "" {
 			continue
 		}
-		origin, e := Endpoint(r.Endpoint)
-		if e != nil {
-			continue
-		}
-		u, _ := url.Parse(origin)
-		n, ok := intField(r.Summary, "stun_port")
-		if !ok || n <= 0 || n > 65535 {
-			continue
-		}
-		value := "stun:" + net.JoinHostPort(u.Hostname(), strconv.Itoa(int(n)))
 		if !seen[value] {
 			seen[value] = true
 			result = append(result, value)
 		}
 	}
 	return result, nil
+}
+
+func storageSTUNURL(r store.Relationship) string {
+	if r.Direction != "downstream" || r.State != "active" {
+		return ""
+	}
+	origin, err := Endpoint(r.Endpoint)
+	if err != nil {
+		return ""
+	}
+	u, _ := url.Parse(origin)
+	port, ok := intField(r.Summary, "stun_port")
+	if !ok || port <= 0 || port > 65535 {
+		return ""
+	}
+	return "stun:" + net.JoinHostPort(u.Hostname(), strconv.Itoa(int(port)))
+}
+
+// ObservationTarget resolves only an advertised URL. Ambiguous ownership
+// disables verified probing for that URL while ordinary STUN remains usable.
+func (s *Service) ObservationTarget(ctx context.Context, target string) (store.Relationship, error) {
+	if target == "" || len(target) > 512 {
+		return store.Relationship{}, ErrCapability
+	}
+	relations, err := s.repo.Relationships(ctx, false)
+	if err != nil {
+		return store.Relationship{}, err
+	}
+	var found store.Relationship
+	for _, relation := range relations {
+		if storageSTUNURL(relation) != target {
+			continue
+		}
+		if found.ID != "" {
+			return store.Relationship{}, ErrCapability
+		}
+		found = relation
+	}
+	if found.ID == "" {
+		return store.Relationship{}, ErrCapability
+	}
+	return found, nil
 }

@@ -13,6 +13,7 @@ type PairPackage struct {
 	ExpiresAt        int64
 }
 type Relationship struct {
+ VerifiedPeerIP string `json:"verified_peer_ip,omitempty"`
 	ID            string         `json:"relationship_id"`
 	PeerID        string         `json:"peer_id"`
 	Endpoint      string         `json:"peer_endpoint"`
@@ -47,5 +48,6 @@ type NodeRepository interface {
 	AcknowledgeRevocation(context.Context, string, NodeAudit) error
 	SetRelationshipMode(context.Context, string, string, bool, NodeAudit) error
 	ReserveNodeNonce(context.Context, string, string, string, int64, bool, bool) (Relationship, error)
+	UpdateVerifiedPeerIP(context.Context, Relationship, string) error
 	RecordHeartbeat(context.Context, string, bool, int, map[string]any, int64) error
 }

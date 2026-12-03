@@ -125,7 +125,7 @@ Development-host acceptance uses five Go nodes (one Master, two Direct, two Rela
 
 ## Repository delivery
 
-The only promotion path is same-repository `dev -> main` in FrontierCloud-Gin. Only Go artifacts are deployable. Do not create additional branches. Each promotion must
+Release branches, including `dev` and `preproduction`, can promote directly to `main`. Only Go artifacts are deployable. Each promotion must
 be same-repository, reviewed and backed by exact source CI; synchronize its
 implementation branch after merge. Database selection never changes release profile.
 

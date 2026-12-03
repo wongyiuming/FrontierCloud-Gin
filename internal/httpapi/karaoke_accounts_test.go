@@ -133,6 +133,13 @@ func TestKaraokeAccountHTTPRealRedisCaptchaSessionCSRFRevocationAndAdmin(t *test
 		t.Fatal("register/session", w.Code, w.Body.String())
 	}
 	userid := created.User.ID
+	var submittedAddresses string
+	if err := db.Database().QueryRow("SELECT webrtc_addresses FROM karaoke_audit_log WHERE user_id=? AND action='register' ORDER BY created_at DESC LIMIT 1", userid).Scan(&submittedAddresses); err != nil {
+		t.Fatal("read registration audit", err)
+	}
+	if strings.Contains(submittedAddresses, "192.0.2.178") || strings.Contains(submittedAddresses, "10.0.0.1") {
+		t.Fatal("client-supplied WebRTC addresses entered registration audit", submittedAddresses)
+	}
 	oldToken := cookies["__Host-karaoke_session"].Value
 	sessionKey := "karaoke:session:" + karaokeSessionHash(oldToken)
 	if ttl, err := cache.TTL(ctx, sessionKey).Result(); err != nil || ttl.Seconds() < float64(karaoke.SessionTTL-10) {

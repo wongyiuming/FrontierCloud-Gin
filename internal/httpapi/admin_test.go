@@ -3,7 +3,12 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -13,9 +18,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+ "time"
+ "github.com/gin-gonic/gin"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/admin"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/observation"
@@ -62,7 +70,7 @@ func TestAdminHTTPRedisContract(t *testing.T) {
 	}
 	RegisterSecurityAdmin(router, adminHTTP, securityService)
 	resolver, _ := network.New(cfg.TrustedProxyNetworks)
-	RegisterObservations(router, adminHTTP, observation.New(db.Observations(), client, 30), resolver)
+	RegisterObservations(router, adminHTTP, observation.New(db.Observations(), client, 30), resolver, nil, nil)
 	cookies := map[string]*http.Cookie{}
 	perform := func(method, target, body, contentType, activity string, csrf bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "https://example.com"+target, strings.NewReader(body))
@@ -144,6 +152,19 @@ func TestAdminHTTPRedisContract(t *testing.T) {
 			t.Fatalf("%s %s: %d %s", test.method, test.target, w.Code, w.Body.String())
 		}
 	}
+	clientKey, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handshake, err := json.Marshal(map[string]string{"public_key": base64.StdEncoding.EncodeToString(clientKey.PublicKey().Bytes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = perform("POST", "/api/v1/media/admin/crypto/session", string(handshake), "application/json", "", true)
+	var grant mediacrypto.SessionGrant
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &grant) != nil || grant.SessionID == "" {
+		t.Fatal("session", w.Code, w.Body.String())
+	}
 	for _, test := range []struct {
 		filename, payload, relative, path string
 		lyric                             bool
@@ -156,16 +177,56 @@ func TestAdminHTTPRedisContract(t *testing.T) {
 	} {
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
-		writer.WriteField("storage_mode", "plain")
-		file, err := writer.CreateFormFile("file", test.filename)
-		if err != nil {
-			t.Fatal(err)
+		payload := []byte(test.payload)
+		if test.filename == "bad.mp3" {
+			writer.WriteField("storage_mode", "plain")
+		} else {
+			request, err := json.Marshal(map[string]any{"session_id": grant.SessionID, "plaintext_size": len(payload)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w = perform("POST", "/api/v1/media/admin/crypto/prepare", string(request), "application/json", "", true)
+			var prep struct {
+				Encryption mediacrypto.Metadata `json:"encryption"`
+				Token      string               `json:"preparation_token"`
+			}
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &prep) != nil {
+				t.Fatal("prepare", w.Code, w.Body.String())
+			}
+			key, err := public.crypto.FileKey(prep.Encryption)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, err := aes.NewCipher(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			aead, err := cipher.NewGCM(block)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nonce, err := prep.Encryption.ChunkNonce(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload = aead.Seal(nil, nonce, payload, prep.Encryption.ChunkAAD(0))
+			metadata, err := json.Marshal(prep.Encryption)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer.WriteField("storage_mode", "encrypted")
+			writer.WriteField("encryption", string(metadata))
+			writer.WriteField("preparation_token", prep.Token)
 		}
-		file.Write([]byte(test.payload))
 		writer.WriteField("target_dir", "music/artist")
 		if test.relative != "" {
 			writer.WriteField("relative_path", test.relative)
 		}
+		file, err := writer.CreateFormFile("file", test.filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file.Write(payload)
 		writer.Close()
 		target := "/api/v1/media/admin/upload/item"
 		if test.lyric {
@@ -203,9 +264,10 @@ func TestAdminHTTPRedisContract(t *testing.T) {
 		status                     int
 	}{
 		{"POST", "/api/v1/media/network-observation", `{"addresses":["0.0.0.0"]}`, "", 400},
-		{"POST", "/api/v1/media/network-observation", `{"addresses":["192.0.2.1","2001:db8::1"]}`, `"matches_verified":true`, 200},
+		{"POST", "/api/v1/media/network-observation", `{"addresses":["192.0.2.1","2001:db8::1"]}`, `"matches_verified":false`, 200},
 		{"POST", "/api/v1/media/network-observation", `{"failure":"timeout"}`, "", 429},
 		{"GET", "/api/v1/media/admin/network/observations?public_ip=192.0.2.1", "", `"total":2`, 200},
+		{"GET", "/api/v1/media/admin/network/observations?public_ip=192.0.2.1", "", `"verification_status":"unverified"`, 200},
 		{"GET", "/api/v1/media/admin/network/observations?view=public&public_ip=192.0.2.1", "", `"relation_count":2`, 200},
 		{"GET", "/api/v1/media/admin/network/observations?view=webrtc&webrtc_ip=2001:db8::1", "", `"key":"2001:db8::1"`, 200},
 	} {
@@ -330,4 +392,29 @@ func (r *countedBody) Read(buffer []byte) (int, error) {
 	n, err := r.reader.Read(buffer)
 	r.read += n
 	return n, err
+}
+
+func TestHostPolicyAdminPortStatus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ports.json")
+	router := gin.New()
+	router.GET("/ports",hostPortsStatus(path))
+	for _,tc:=range []struct{name,body,state string}{
+		{"missing","","unavailable"},
+		{"truncated",`{"state":"healthy",`,"unavailable"},
+		{"expired",`{"state":"healthy","checked_at":"2001-01-01T00:00:00Z","ipv4":[{}]}`,"stale"},
+		{"current",`{"state":"healthy","checked_at":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","ipv4":[{"Protocol":"tcp","Destination":"0.0.0.0/0","Port":4399}]}`,"healthy"},
+	}{
+		t.Run(tc.name, func(t *testing.T){
+			if tc.body!="" { if err:=os.WriteFile(path,[]byte(tc.body),0600); err!=nil {t.Fatal(err)} }
+			w:=httptest.NewRecorder()
+			router.ServeHTTP(w,httptest.NewRequest("GET","/ports",nil))
+			var result struct{ State string; IPv4 []struct{ Port uint16 } }
+			if err:=json.Unmarshal(w.Body.Bytes(),&result);err!=nil || result.State!=tc.state || w.Code!=200 || w.Header().Get("Cache-Control")!="private, no-store" {
+				t.Fatalf("unexpected status: %d %s",w.Code,w.Body.String())
+			}
+			if tc.state=="healthy" {
+				if len(result.IPv4)!=1 || result.IPv4[0].Port!=4399 { t.Fatal("missing current port") }
+			} else if len(result.IPv4)!=0 { t.Fatal("unavailable observation exposed ports") }
+		})
+	}
 }

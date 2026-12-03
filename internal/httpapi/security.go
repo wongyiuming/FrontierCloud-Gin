@@ -2,6 +2,9 @@ package httpapi
 
 import (
 	"context"
+ "encoding/json"
+ "os"
+ "io"
 	"errors"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/logsafe"
 	"log/slog"
@@ -51,8 +54,39 @@ func SecurityMiddleware(service *security.Service, resolver *network.Resolver) g
 	}
 }
 
+func hostPortsStatus(path string) gin.HandlerFunc {
+ return func(c *gin.Context) {
+		c.Header("Cache-Control","private, no-store")
+		info,err:=os.Lstat(path)
+        if err!=nil || !info.Mode().IsRegular() || info.Size()>1<<20 { c.JSON(200,gin.H{"state":"unavailable"});return }
+        file,err:=os.Open(path)
+		if err==nil {
+			defer file.Close()
+			const limit=1<<20
+			raw,readErr:=io.ReadAll(io.LimitReader(file,limit+1))
+			var status struct {
+				State string `json:"state"`
+				Checked time.Time `json:"checked_at"`
+			}
+			if readErr==nil && len(raw)<=limit && json.Unmarshal(raw,&status)==nil && !status.Checked.IsZero() {
+				age:=time.Since(status.Checked)
+				if status.State=="healthy" && age>=0 && age<=30*time.Second {
+					c.Data(200,"application/json",raw)
+					return
+				}
+				state:="unavailable"
+				if status.State=="healthy" {state="stale"}
+				c.JSON(200,gin.H{"state":state,"checked_at":status.Checked})
+				return
+			}
+		}
+		c.JSON(200,gin.H{"state":"unavailable"})
+	}
+}
+
 func RegisterSecurityAdmin(router *gin.Engine, a *Admin, service *security.Service) {
 	group := router.Group("/api/v1/media/admin/security", a.transport, a.authenticate)
+	group.GET("/host-ports", hostPortsStatus("/run/frontiercloud-host-security/status.json"))
 	group.GET("/blocks", func(c *gin.Context) {
 		f := store.SecurityFilter{IP: c.Query("ip"), MatchMode: c.DefaultQuery("match_mode", "exact"), Status: c.Query("status"), IPOrder: c.DefaultQuery("ip_order", "asc"), SortOrder: c.Query("sort_order"), Page: 1, PageSize: 100}
 		if f.IPOrder != "asc" && f.IPOrder != "desc" {

@@ -43,7 +43,7 @@ func TestRealObservationThroughSignedTLSPublicIngress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	RegisterObservations(router, &Admin{}, observation.New(db.Observations(), cache, 30), resolver)
+	RegisterObservations(router, &Admin{}, observation.New(db.Observations(), cache, 30), resolver, nil, nil)
 	ingress := store.PublicIngress{NodeID: strings.Repeat("a", 32), PublicOrigin: "https://entry.test", Generation: 9}
 	current := &relayFixtureCurrent{value: ingress}
 	var wrapped atomic.Value
@@ -101,7 +101,14 @@ func TestRealObservationThroughSignedTLSPublicIngress(t *testing.T) {
 		return w
 	}
 	body := `{"addresses":["192.0.2.178"]}`
-	if w := request("192.0.2.178", body, false); w.Code != http.StatusOK {
+	if w := request("192.0.2.178", "{\"matches_verified\":true,\"udp_source\":\"198.51.100.7:42\"}", false); w.Code != 400 {
+		t.Fatalf("reserved field request returned %d", w.Code)
+	}
+	var attempts int
+	if err := db.Database().QueryRowContext(ctx, "SELECT sampled_count FROM webrtc_client_evidence_attempts WHERE client_ip=?", "192.0.2.178").Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("reserved field audit: count=%d err=%v", attempts, err)
+	}
+	if w := request("192.0.2.178", body, false); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"matches_verified":false`) || !strings.Contains(w.Body.String(), `"verification_status":"unverified"`) {
 		t.Fatalf("record: %d %s", w.Code, w.Body.String())
 	}
 	if w := request("192.0.2.178", body, false); w.Code != http.StatusTooManyRequests {
@@ -110,6 +117,10 @@ func TestRealObservationThroughSignedTLSPublicIngress(t *testing.T) {
 	result, err := db.Observations().Observations(ctx, store.ObservationFilter{PublicIP: "192.0.2.178", MatchMode: "exact", View: "pairs", Page: 1, PageSize: 10})
 	if err != nil || result.Total != 1 || len(result.Items) != 1 || result.Items[0].ClientIP != "192.0.2.178" || result.Items[0].MatchingCount != 1 {
 		t.Fatalf("signed client identity: %+v %v", result, err)
+	}
+	attemptRows, err := db.Observations().Observations(ctx, store.ObservationFilter{PublicIP: "192.0.2.178", MatchMode: "exact", View: "attempts", Page: 1, PageSize: 10})
+	if err != nil || attemptRows.Total != 1 || len(attemptRows.Attempts) != 1 || attemptRows.Attempts[0].ClientIP != "192.0.2.178" || attemptRows.Attempts[0].Count != 1 {
+		t.Fatalf("client evidence attempts: %+v %v", attemptRows, err)
 	}
 	spoofed, err := db.Observations().Observations(ctx, store.ObservationFilter{PublicIP: "198.51.100.99", MatchMode: "exact", View: "pairs", Page: 1, PageSize: 10})
 	if err != nil || spoofed.Total != 0 {

@@ -1050,6 +1050,7 @@ function renderSecurityList(data) {
         meta.textContent = `${statuses[event.status] || event.status} · 攻击 ${event.attack_count || 0} 次 · 最近攻击 ${lastAttack} · 累计封禁 ${event.ban_count || 0} 次`;
         const path = document.createElement('div');
         path.className = 'security-path';
+        if (event.banned_at) meta.textContent += ` · 最近封禁 ${event.banned_at}`;
         path.textContent = event.reason || '';
         main.append(ip, meta, path);
         const actions = document.createElement('div');
@@ -1112,6 +1113,17 @@ function renderSecurityList(data) {
         const lastAttack = entry.last_attack_at || '无攻击时间';
         meta.textContent = `白名单 · 攻击 ${entry.attack_count || 0} 次 · 最近攻击 ${lastAttack} · ${entry.note || '无备注'}`;
         main.append(ip, meta);
+        if (entry.protected_by) {
+            meta.textContent = '系统保护 · 已配对存储节点';
+            for (const owner of entry.protected_by.split('\n')) {
+                const line = document.createElement('div');
+                line.textContent = owner;
+                meta.appendChild(line);
+            }
+            row.appendChild(main);
+            whitelistList.appendChild(row);
+            continue;
+        }
         const actions = document.createElement('div');
         actions.className = 'security-actions';
         actions.appendChild(securityButton('移出', 'danger', () => api('/api/v1/media/admin/security/whitelist/remove', {
@@ -1128,9 +1140,34 @@ function renderSecurityList(data) {
     $('securityNext').disabled = securityPage >= securityPages;
 }
 
+let hostPortsLoading = false;
+async function loadHostPorts() {
+    if (hostPortsLoading || !$('hostPorts').open) return;
+    hostPortsLoading = true;
+    const result = $('hostPortsResult');
+    try {
+        const report = await api('/api/v1/media/admin/security/host-ports');
+        const when = report.checked_at ? new Date(report.checked_at).toLocaleString() : '';
+        if (report.state !== 'healthy') {
+            result.textContent = [report.state === 'stale' ? '检测结果已过期' : '检测不可用', when].filter(Boolean).join(' · ');
+            return;
+        }
+        const rows = ['ipv4', 'ipv6'].flatMap(family => (report[family] || []).map(
+            entry => [family.toUpperCase(), entry.Protocol.toUpperCase(), entry.Destination, entry.Port].join('  ')
+        ));
+        result.textContent = ['最近检测 ' + when, '宿主机自身地址（系统保护）', ...(report.self_ips || []), ...(rows.length ? rows : ['未检测到监听或映射端口'])].join('\n');
+    } catch (error) {
+        result.textContent = '读取端口状态失败：' + error.message;
+    } finally {
+        hostPortsLoading = false;
+    }
+}
+$('hostPorts').addEventListener('toggle', loadHostPorts);
+
 async function loadSecurityStatus(force = false) {
     if (securityLoading || (document.hidden && !force)) return;
     securityLoading = true;
+    void loadHostPorts();
     try {
         const params = new URLSearchParams({
             sort_order: $('securityIpOrder').value,
@@ -1480,8 +1517,9 @@ function renderNetworkGroups(list, data) {
             const child = document.createElement('div');
             child.className = 'network-branch';
             const target = reverse ? relation.client_ip : (relation.webrtc_ip || '未获取');
+            const source = relation.verification_status === 'verified' ? '服务端已验证 · 节点 ' + escapeHtml(relation.observation_node_id) : relation.webrtc_ip ? 'WebRTC 地址由客户端声明，尚未验证' : '客户端未提供 WebRTC 地址';
             child.innerHTML = `<div><strong>${escapeHtml(target)}</strong><small>${networkTimeLine(relation)}</small></div>`
-                + `<span>${relation.observation_count || 0} 次</span>`;
+                + `<span>${source} · ${Number(relation.observation_count) || 0} 次</span>`;
             branches.appendChild(child);
         }
         const setExpanded = expanded => {
@@ -1500,9 +1538,19 @@ function renderNetworkGroups(list, data) {
 function renderNetworkObservations(data) {
     const list = $('networkList');
     list.innerHTML = '';
-    renderNetworkGroups(list, data);
+    const attempts = data.view === 'attempts';
+    if (attempts) {
+        for (const item of data.items || []) {
+            const row = document.createElement('div');
+            row.className = 'network-branch';
+            row.innerHTML = `<div><strong>${escapeHtml(item.client_ip)}</strong><small>${networkTimeLine(item)}</small></div><span>采样 ${Number(item.sampled_count)} 次</span>`;
+            list.appendChild(row);
+        }
+    } else {
+        renderNetworkGroups(list, data);
+    }
     if (!list.children.length) {
-        list.innerHTML = '<div class="security-empty">没有符合条件的 WebRTC 关系记录</div>';
+        list.innerHTML = attempts ? '<div class="security-empty">没有符合条件的提交记录</div>' : '<div class="security-empty">没有符合条件的 WebRTC 关系记录</div>';
     }
     networkPage = data.pagination?.page || 1;
     networkPages = data.pagination?.pages || 1;
@@ -1510,7 +1558,7 @@ function renderNetworkObservations(data) {
         public: `公网 IP ${data.pagination?.total || 0} 个；展开查看它对应的全部 WebRTC IP`,
         webrtc: `WebRTC IP ${data.pagination?.total || 0} 个；展开查看它对应的全部公网 IP`,
     };
-    $('networkSummary').textContent = summaries[data.view] || summaries.public;
+    $('networkSummary').textContent = attempts ? `共 ${data.pagination?.total || 0} 个来源 IP 提交过服务端验证字段` : `${summaries[data.view] || summaries.public}；展开可查看地址来源及验证状态`;
     $('networkPageInfo').textContent = `第 ${networkPage} / ${networkPages} 页`;
     $('networkPrev').disabled = networkPage <= 1;
     $('networkNext').disabled = networkPage >= networkPages;
@@ -1522,8 +1570,9 @@ async function loadNetworkObservations() {
     const webrtcIp = $('networkWebrtcIp').value.trim();
     params.set('match_mode', $('networkMatchMode').value);
     if (publicIp) params.set('public_ip', publicIp);
-    if (webrtcIp) params.set('webrtc_ip', webrtcIp);
-    renderNetworkObservations(await api(`/api/v1/media/admin/network/observations?${params}`));
+    if (webrtcIp && networkView !== 'attempts') params.set('webrtc_ip', webrtcIp);
+    const data = await api(`/api/v1/media/admin/network/observations?${params}`);
+    if (networkView === data.view) renderNetworkObservations(data);
 }
 
 $('networkFilterForm').onsubmit = event => {
@@ -1535,6 +1584,8 @@ $('networkFilterForm').onsubmit = event => {
 for (const button of document.querySelectorAll('[data-network-view]')) {
     button.onclick = () => {
         networkView = button.dataset.networkView;
+        $('networkWebrtcIp').disabled = networkView === 'attempts';
+        $('networkExpandAll').hidden = $('networkCollapseAll').hidden = networkView === 'attempts';
         networkExpandedGroups.clear();
         networkPage = 1;
         for (const candidate of document.querySelectorAll('[data-network-view]')) {

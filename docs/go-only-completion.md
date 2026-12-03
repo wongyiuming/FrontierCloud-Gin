@@ -84,7 +84,7 @@ untracked/ignored. The prior reconstruction evidence is retained as an explicitl
 [historical audit](audits/go-reconstruction-through-2026-10-05.md), not current
 operator instructions.
 
-Only same-repository dev-to-main promotion is current. Old gin_dev/gin_main
+Production promotion uses a same-repository PR to main. Old gin_dev/gin_main
 names describe inherited history, not additional supported branches. No new
 branch or production deployment is implied by this policy. A local/private test artifact is not published CI
 proof or authorization to replace production.
