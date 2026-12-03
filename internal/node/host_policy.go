@@ -56,14 +56,15 @@ func (s *Service) FetchHostPolicy(ctx context.Context) (string, int64, error) {
 	return snapshot, generation, nil
 }
 
-func (s *Service) ReportUDPObservation(ctx context.Context, source netip.Addr, port uint16) error {
+func (s *Service) ReportHostObservation(ctx context.Context, transport string, source netip.Addr, port uint16) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	r, err := s.DiagnosticUpstream(ctx)
 	if err != nil || r == nil || r.Protocol != protocol.Version {
 		return ErrCapability
 	}
-	reply, err := s.Call(ctx, *r, "/internal/v1/host-udp-observation", map[string]any{"source": source.Unmap().String(), "port": int(port)})
+	if transport != "tcp" && transport != "udp" {return ErrCapability}
+	reply, err := s.Call(ctx, *r, "/internal/v1/host-port-observation", map[string]any{"protocol":transport,"source": source.Unmap().String(), "port": int(port)})
 	if err != nil {
 		return err
 	}

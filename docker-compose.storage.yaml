@@ -39,6 +39,9 @@ services:
     tmpfs: ["/run/xtlock:size=64k,mode=0700"]
     volumes:
       - host_port_status:/run/frontiercloud-host-security
+      - ${DATA_DIRECTORY:-./storage-data}/.ip-security:/run/frontiercloud-host-policy:ro,z
+    depends_on:
+      media-init: {condition: service_completed_successfully}
     pids_limit: 32
     mem_limit: 64m
     restart: unless-stopped
@@ -136,7 +139,9 @@ services:
     <<: *storage-image
     command: [serve]
     user: "10001:10001"
-    environment: *storage-env
+    environment:
+      <<: *storage-env
+      HOST_SECURITY_STATUS_FILE: /run/frontiercloud-host-security/status.json
     restart: unless-stopped
     read_only: true
     security_opt: [no-new-privileges:true]

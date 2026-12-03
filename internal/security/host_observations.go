@@ -16,8 +16,18 @@ import (
 // RunHostObservations connects only to the monitor's read-only volume. A
 // disconnected producer is retried, but individual packets are never replayed.
 func (s *Service) RunHostObservations(ctx context.Context, nodeID string) {
-    if s.selfStatusPath=="" {return}
-    path:=filepath.Join(filepath.Dir(s.selfStatusPath),"events.sock")
+    RunHostObservationReceiver(ctx,s.selfStatusPath,func(ctx context.Context, protocol string, source netip.Addr, port uint16) error {
+        if protocol=="udp" {return s.RecordUDPObservation(ctx,source,port,nodeID)}
+        _,err:=s.InvalidPort(ctx,source.String(),port,store.AdminAudit{SourceSummary:"host-monitor"})
+        return err
+    })
+}
+
+type observationSink func(context.Context,string,netip.Addr,uint16) error
+
+func RunHostObservationReceiver(ctx context.Context,statusPath string,record observationSink) {
+    if statusPath=="" {return}
+    path:=filepath.Join(filepath.Dir(statusPath),"events.sock")
     dialer:=net.Dialer{}
     down:=false
     for ctx.Err()==nil {
@@ -25,7 +35,7 @@ func (s *Service) RunHostObservations(ctx context.Context, nodeID string) {
         if err==nil {
             if down {slog.Info("Host observation monitor reconnected");down=false}
             stop:=context.AfterFunc(ctx,func(){conn.Close()})
-            err=s.receiveHostObservations(ctx,conn,nodeID)
+            err=receiveHostObservations(ctx,conn,record)
             stop()
             conn.Close()
         }
@@ -35,7 +45,7 @@ func (s *Service) RunHostObservations(ctx context.Context, nodeID string) {
     }
 }
 
-func (s *Service) receiveHostObservations(ctx context.Context, conn net.Conn,nodeID string) error {
+func receiveHostObservations(ctx context.Context, conn net.Conn,record observationSink) error {
     var packet [513]byte
     for {
         n,err:=conn.Read(packet[:])
@@ -48,15 +58,9 @@ func (s *Service) receiveHostObservations(ctx context.Context, conn net.Conn,nod
         if n>512 || json.Unmarshal(packet[:n],&event)!=nil || !event.Source.Unmap().IsGlobalUnicast() || event.Source.Zone()!="" || event.Port==0 {
             return errors.New("invalid host observation")
         }
-        write,cancel:=context.WithTimeout(ctx,2*time.Second)
-        switch event.Protocol {
-        case "tcp":
-            _,err=s.InvalidPort(write,event.Source.Unmap().String(),event.Port,store.AdminAudit{SourceSummary:"host-monitor"})
-        case "udp":
-            err=s.RecordUDPObservation(write,event.Source,event.Port,nodeID)
-        default:
-            err=errors.New("unknown host observation protocol")
-        }
+        if event.Protocol!="tcp" && event.Protocol!="udp" {return errors.New("unknown host observation protocol")}
+        write,cancel:=context.WithTimeout(ctx,4*time.Second)
+        err=record(write,event.Protocol,event.Source.Unmap(),event.Port)
         cancel()
         if err!=nil{return err}
     }

@@ -817,7 +817,7 @@ func TestHostPolicyPairedRoundTrip(t *testing.T) {
 				t.Fatalf("signed policy got %q generation %d, want %q generation %d: %v", got, remoteGeneration, want, generation, err)
 			}
 			const address = "198.51.100.19"
-			if err := follower.ReportUDPObservation(ctx, netip.MustParseAddr(address), 33001); err != nil {
+			if err := follower.ReportHostObservation(ctx,"udp", netip.MustParseAddr(address), 33001); err != nil {
 				t.Fatal(err)
 			}
 			auditDB, err := sql.Open("sqlite", filepath.Join(dir, "data.db"))
@@ -844,6 +844,20 @@ func TestHostPolicyPairedRoundTrip(t *testing.T) {
 			if err != nil || releaseGeneration <= blockGeneration || released != want {
 				t.Fatalf("unban publication generation %d, snapshot %q: %v", releaseGeneration, released, err)
 			}
+			tcpIP := netip.MustParseAddr("198.51.100.27")
+			for attempt := 1; attempt <= 2; attempt++ {
+			    if err := follower.ReportHostObservation(ctx, "tcp", tcpIP, 22); err != nil {
+			        t.Fatalf("report TCP observation %d: %v", attempt, err)
+			    }
+			    snapshot, _, err := policy.PublishedHostPolicy(ctx)
+			    if err != nil {
+			        t.Fatal(err)
+			    }
+			    if blocked := strings.Contains(snapshot, tcpIP.String()+"\t"); blocked != (attempt == 2) {
+			        t.Fatalf("after %d TCP observations, blocked=%v", attempt, blocked)
+			    }
+			}
+
 		})
 	}
 }

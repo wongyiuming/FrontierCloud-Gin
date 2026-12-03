@@ -42,6 +42,9 @@ services:
     tmpfs: ["/run/xtlock:size=64k,mode=0700"]
     volumes:
       - host_port_status:/run/frontiercloud-host-security
+      - ${DATA_DIRECTORY:-./data}/.ip-security:/run/frontiercloud-host-policy:ro,z
+    depends_on:
+      media-init: {condition: service_completed_successfully}
     pids_limit: 32
     mem_limit: 64m
     restart: unless-stopped

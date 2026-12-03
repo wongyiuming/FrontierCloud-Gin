@@ -464,6 +464,11 @@ func serve() error {
         observationsDone := make(chan struct{})
         go func(){defer close(observationsDone);securityService.RunHostObservations(observationCtx,hostIdentity.ID)}()
         defer func(){stopObservations();<-observationsDone}()
+    } else if settings.DeploymentMode == config.DeploymentStorage {
+        observationCtx,stopObservations:=context.WithCancel(shutdown)
+        done:=make(chan struct{})
+        go func(){defer close(done);security.RunHostObservationReceiver(observationCtx,os.Getenv("HOST_SECURITY_STATUS_FILE"),controlService.ReportHostObservation)}()
+        defer func(){stopObservations();<-done}()
     }
     publisherDone := make(chan struct{})
 	go func() {

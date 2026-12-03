@@ -96,10 +96,11 @@ func RegisterNodeControl(router *gin.Engine, settings config.Config, resolver *n
 		c.JSON(200, gin.H{"state": "pending", "protocol": protocol.Version})
 	})
 	routes := []string{"confirm", "revoke", "heartbeat", "selected-admin-origin"}
+	observationSlots := make(chan struct{}, 2)
 	sampleGate := newSelectedOriginGate(2, 1, 1)
 	policyGate := newSelectedOriginGate(4, 4, 2)
 	if policy != nil {
-		routes = append(routes, "host-ip-policy", "host-udp-observation")
+		routes = append(routes, "host-ip-policy", "host-port-observation")
 	}
 	if observations != nil {
 		routes = append(routes, "observation-receipt")
@@ -119,12 +120,14 @@ func RegisterNodeControl(router *gin.Engine, settings config.Config, resolver *n
 				}
 				defer receiptGate.release()
 			}
-			if route == "host-udp-observation" {
-				if !sampleGate.acquire() {
+			if route == "host-port-observation" {
+				select {
+                case observationSlots <- struct{}{}:
+                    defer func(){<-observationSlots}()
+                default:
 					detail(c, 429, "Host observation receiver busy")
 					return
 				}
-				defer sampleGate.release()
 				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512)
 			}
 			if route == "host-ip-policy" {
@@ -168,7 +171,7 @@ func RegisterNodeControl(router *gin.Engine, settings config.Config, resolver *n
 				return
 			}
 			switch route {
-			case "host-udp-observation":
+			case "host-port-observation":
 				if relation.State != "active" || relation.Direction != "downstream" {
 					detail(c, 403, "Active downstream relationship required")
 					return
@@ -177,11 +180,15 @@ func RegisterNodeControl(router *gin.Engine, settings config.Config, resolver *n
 				address, parseErr := netip.ParseAddr(raw)
 				number, _ := value["port"].(json.Number)
 				port, portErr := number.Int64()
-				if len(value) != 2 || parseErr != nil || address.Zone() != "" || address.Unmap().IsUnspecified() || address.Unmap().IsMulticast() || address.Unmap().IsLoopback() || portErr != nil || port <= 0 || port > 65535 {
-					detail(c, 400, "Invalid UDP observation")
+				transport,_:=value["protocol"].(string)
+                if len(value) != 3 || (transport!="tcp" && transport!="udp") || parseErr != nil || address.Zone() != "" || address.Unmap().IsUnspecified() || address.Unmap().IsMulticast() || address.Unmap().IsLoopback() || portErr != nil || port <= 0 || port > 65535 {
+					detail(c, 400, "Invalid port observation")
 					return
 				}
-				if err := policy.RecordUDPObservation(ctx, address, uint16(port), relation.PeerID); err != nil {
+				if transport=="udp" {
+                    if !sampleGate.acquire(){detail(c,429,"UDP observation receiver busy");return}; defer sampleGate.release()
+                    err=policy.RecordUDPObservation(ctx,address,uint16(port),relation.PeerID)} else {_,err=policy.InvalidPort(ctx,address.String(),uint16(port),store.AdminAudit{SourceSummary:"host-monitor:"+relation.PeerID})}
+                if err != nil {
 					internalError(c, err)
 					return
 				}

@@ -72,11 +72,14 @@ func publish(data []byte) error {
 }
 
 func watch(parent context.Context) error {
+    policy,err:=os.OpenRoot("/run/frontiercloud-host-policy")
+    if err!=nil {return err}
+    defer policy.Close()
     socket,err:=hostsecurity.ListenObservations(filepath.Join(statusDir,"events.sock"))
     if err!=nil {return err}
     ctx,cancel:=context.WithCancel(parent)
     defer cancel()
-    done:=make(chan error,3)
+    done:=make(chan error,4)
     start:=func(task func()error){go func(){done<-task()}()}
     start(func()error{return socket.Serve(ctx,10001)})
     var own atomic.Pointer[map[netip.Addr]bool]
@@ -96,8 +99,10 @@ func watch(parent context.Context) error {
         func(_ context.Context,src netip.Addr,port uint16)error{return send("tcp",src,port)},
         hostsecurity.NewUDPSampler(time.Minute,time.Second,1024),
         func(_ context.Context,p hostsecurity.UDPProbe)error{return send("udp",p.Source.Addr(),p.Destination.Port())})
-    start(func()error{firewall:=hostsecurity.NewFirewall(func(a netip.Addr)bool{ips:=own.Load();return ips==nil || (*ips)[a.Unmap()]})
-        if err:=firewall.Ensure(ctx);err!=nil{return err}
+    firewall:=hostsecurity.NewFirewall(func(a netip.Addr)bool{ips:=own.Load();return ips==nil || (*ips)[a.Unmap()]})
+    if err:=firewall.Ensure(ctx);err!=nil{cancel(); <-done; return err}
+    start(func()error{return firewall.RunEdgePolicy(ctx,policy,time.Second)})
+    start(func()error{
         return detector.RunCapture(ctx,hostsecurity.NewCaptureRules(57010),10*time.Second)})
     start(func()error{
         ticker:=time.NewTicker(10*time.Second)
@@ -117,7 +122,7 @@ func watch(parent context.Context) error {
     })
     err=<-done
     cancel()
-    for range 2 {
+    for range 3 {
         other:=<-done
         if other!=nil && !errors.Is(other,context.Canceled){err=errors.Join(err,other)}
     }
