@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/observation"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
@@ -137,6 +138,10 @@ func RegisterObservations(router *gin.Engine, a *Admin, service *observation.Ser
 			return
 		}
 		value, err := service.Record(c.Request.Context(), identity.IP, body.Addresses, body.Failure)
+		if errors.Is(err, logarchive.ErrBudgetFull) {
+			detail(c, http.StatusServiceUnavailable, "日志归档容量已满，本次观测未写入")
+			return
+		}
 		if errors.Is(err, observation.ErrRateLimit) {
 			detail(c, 429, err.Error())
 			return

@@ -125,3 +125,54 @@ func TestLogNodeOutboxPublicKeyOnlyAndDurableAcknowledgement(t *testing.T) {
 		t.Fatal("Master lost source-bound log", e)
 	}
 }
+
+func TestAccessIngestCoalescesAcrossPacketsAndReplay(t *testing.T) {
+	ctx := context.Background()
+	master, node := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	key, err := vault.New(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := OpenCatalog(t.TempDir(), key, master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Configure(ctx, Target{node, strings.Repeat("c", 32), "https://logs.test"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := c.IngestPublic(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		`{"kind":"access","fields":{"message":"first"}}`,
+		`{"kind":"access","fields":{"events":[{"message":"second"},{"message":"third"}]}}`,
+	} {
+		packet, err := sealIngest(pub, master, node, []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := c.Ingest(ctx, node, packet); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	events, err := c.PendingForMaster(ctx, Access)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("pending event count %d, err %v", len(events), err)
+	}
+	for i, marker := range []string{"first", "second", "third"} {
+		if !bytes.Contains(events[i], []byte(marker)) || !bytes.Contains(events[i], []byte(node)) {
+			t.Fatalf("event %d lost message or origin", i)
+		}
+	}
+	if err := c.PublishCapture(ctx, time.Now(), Access, true); err != nil {
+		t.Fatal(err)
+	}
+	status, err := c.QueueStatus(ctx, 1)
+	if err != nil || status["records"] != 1 || status["durable_pending"] != 0 {
+		t.Fatal(status, err)
+	}
+}

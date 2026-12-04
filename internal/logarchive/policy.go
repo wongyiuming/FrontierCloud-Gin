@@ -15,6 +15,7 @@ const (
 )
 
 var ErrPolicy = errors.New("log archive policy refused")
+var ErrBudgetFull = errors.New("log archive budget exhausted")
 
 type Kind string
 

@@ -66,6 +66,17 @@ func (c *Catalog) AppendTransaction(ctx context.Context, q Transaction, kind Kin
 	if e = c.admitDisk(); e != nil {
 		return true, e
 	}
+	if kind == Access {
+		var values []json.RawMessage
+		if _, batch := event["events"].([]any); batch {
+			if e := json.Unmarshal(raw, &values); e != nil {
+				return true, e
+			}
+		} else {
+			values = []json.RawMessage{raw}
+		}
+		return true, c.appendPending(ctx, q, kind, now, now.Add(time.Millisecond), values, len(raw))
+	}
 	record, p, e := Seal(c.vault, c.master, kind, now, now.Add(time.Millisecond), raw)
 	if e != nil {
 		return true, e
@@ -80,8 +91,11 @@ func (c *Catalog) AppendTransaction(ctx context.Context, q Transaction, kind Kin
 		return true, e
 	}
 	n, e := result.RowsAffected()
-	if e != nil || n != 1 {
-		return true, ErrPolicy
+	if e != nil {
+		return true, e
+	}
+	if n != 1 {
+		return true, ErrBudgetFull
 	}
 	_, e = q.ExecContext(ctx, "INSERT INTO log_entries(id,kind,started,ended,manifest,cipher,cost) VALUES(?,?,?,?,?,?,?)", record.Header.ID, string(kind), record.Header.StartMillis, record.Header.EndMillis, manifest, p, cost)
 	return true, e

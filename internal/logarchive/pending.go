@@ -63,10 +63,17 @@ func (c *Catalog) QueueCapture(ctx context.Context, kind Kind, start, end time.T
 	if e != nil || json.Unmarshal([]byte(p), &cfg) != nil || !cfg.Enabled {
 		return ErrPolicy
 	}
+	if e = c.appendPending(ctx, tx, kind, start, end, added, len(raw)); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+func (c *Catalog) appendPending(ctx context.Context, tx Transaction, kind Kind, start, end time.Time, added []json.RawMessage, rawBytes int) error {
 	var old string
 	var oldStart, oldEnd int64
 	var oldCost int
-	e = tx.QueryRowContext(ctx, "SELECT started,ended,sealed,cost FROM log_pending WHERE kind=?", kind).Scan(&oldStart, &oldEnd, &old, &oldCost)
+	e := tx.QueryRowContext(ctx, "SELECT started,ended,sealed,cost FROM log_pending WHERE kind=?", kind).Scan(&oldStart, &oldEnd, &old, &oldCost)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
@@ -78,7 +85,7 @@ func (c *Catalog) QueueCapture(ctx context.Context, kind Kind, start, end time.T
 			return ErrBlock
 		}
 	}
-	if old != "" && (len(oldPlain)+len(raw) > MaxPlainBytes-1024 || end.Sub(time.UnixMilli(oldStart)) >= captureBlockWindow) {
+	if old != "" && (len(oldPlain)+rawBytes > MaxPlainBytes-1024 || end.Sub(time.UnixMilli(oldStart)) >= captureBlockWindow) {
 		if e = c.publishPending(ctx, tx, kind, oldStart, oldEnd, oldPlain, oldCost); e != nil {
 			return e
 		}
@@ -117,7 +124,7 @@ func (c *Catalog) QueueCapture(ctx context.Context, kind Kind, start, end time.T
 	if e != nil {
 		return e
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (c *Catalog) publishPending(ctx context.Context, q Transaction, kind Kind, start, end int64, plain string, oldCost int) error {
