@@ -100,6 +100,10 @@ self.addEventListener('activate', event => event.waitUntil(self.clients.claim())
 self.addEventListener('message', event => {
     const data = event.data || {};
     if (!event.source?.id || !/^[a-f0-9]{32}$/.test(data.token || '')) return;
+    if (data.type === 'fc-crypto-claim') {
+        event.waitUntil(self.clients.claim());
+        return;
+    }
     if (data.type === 'fc-crypto-register') {
         const registration = registerCapability(event, data).catch(() => {
             event.ports[0]?.postMessage({error: '加密播放会话检查失败，请重试'});

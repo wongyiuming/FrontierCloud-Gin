@@ -338,6 +338,9 @@
                         resolve();
                     };
                     navigator.serviceWorker.addEventListener('controllerchange', changed);
+                    if (!navigator.serviceWorker.controller) {
+                        registration.active?.postMessage({type: 'fc-crypto-claim', token});
+                    }
                     changed();
                 });
             }
