@@ -227,9 +227,10 @@ func (r *Runtime) step(ctx context.Context, now time.Time) {
 	if e != nil || !cfg.Enabled || r.remote == nil {
 		return
 	}
-	if e = r.Catalog.PublishCapture(ctx, now, "", false); e != nil {
+	publishErr := r.Catalog.PublishCapture(ctx, now, "", false)
+	if publishErr != nil {
+		// Releasing acknowledged or expired entries can free the budget needed to publish.
 		r.last.Store("capture_publish_failed")
-		return
 	}
 	expired, e := r.Catalog.ExpiryPage(ctx, now)
 	if e != nil {
@@ -296,7 +297,7 @@ func (r *Runtime) step(ctx context.Context, now time.Time) {
 		if e != nil {
 			_ = r.Catalog.Retry(ctx, ref.ID, now)
 			r.last.Store("transfer_failed")
-		} else {
+		} else if publishErr == nil {
 			r.last.Store("")
 		}
 	}

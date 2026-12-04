@@ -238,3 +238,50 @@ func TestLogCatalogRestartAndDirectMoveWithoutMasterBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestFullBudgetStillExpiresOldBlocksAndPublishesPending(t *testing.T) {
+	ctx := context.Background()
+	key, err := vault.New(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := OpenCatalog(t.TempDir(), key, strings.Repeat("a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	target := Target{strings.Repeat("b", 32), strings.Repeat("c", 32), "https://logs.test"}
+	if _, err := c.Configure(ctx, target, 0); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	raw := []byte(`[{"message":"expiry fixture"}]`)
+	for i := range 3 {
+		stamp := now.Add(time.Duration(i) * time.Second)
+		if err := c.AppendBatch(ctx, Audit, stamp, stamp.Add(time.Millisecond), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := now.Add(Retention + time.Hour)
+	start := later.Add(-2 * captureBlockWindow)
+	if err := c.QueueCapture(ctx, Access, start, start.Add(time.Millisecond), raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Exec("UPDATE log_budget SET used_bytes=? WHERE id=1", 128<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PublishCapture(ctx, later, Access, false); err == nil {
+		t.Fatal("fixture did not exhaust publication budget")
+	}
+	r := NewRuntime(c, &testRemote{fail: true}, func() bool { return true })
+	r.step(ctx, later)
+	var used int
+	if err := c.db.QueryRow("SELECT used_bytes FROM log_budget WHERE id=1").Scan(&used); err != nil || used >= 128<<20 {
+		t.Fatal("failed publication prevented expiry", used, err)
+	}
+	r.step(ctx, later)
+	status, err := c.QueueStatus(ctx, 1)
+	if err != nil || status["durable_pending"] != 0 {
+		t.Fatal("pending capture did not recover", status, err)
+	}
+}
