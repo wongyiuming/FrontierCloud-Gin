@@ -400,7 +400,7 @@ func (c *Catalog) Acknowledge(ctx context.Context, entry Entry, cfg Configuratio
 	return e
 }
 func (c *Catalog) Cleaned(ctx context.Context, id string) error {
-	_, e := c.db.ExecContext(ctx, "UPDATE log_entries SET cleanup='',cleanup_member='' WHERE id=?", id)
+	_, e := c.db.ExecContext(ctx, "UPDATE log_entries SET cleanup='',cleanup_member='',error_code='',retry_at=0 WHERE id=?", id)
 	return e
 }
 func (c *Catalog) UsesNode(ctx context.Context, member string) bool {
@@ -450,7 +450,7 @@ func (c *Catalog) ReleaseLocal(ctx context.Context, id string, now time.Time) er
 	if e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "UPDATE log_entries SET cipher=NULL,cost=cost-? WHERE id=?", size, id); e != nil {
+	if _, e = tx.ExecContext(ctx, "UPDATE log_entries SET cipher=NULL,cost=cost-?,error_code='',retry_at=0 WHERE id=?", size, id); e != nil {
 		return e
 	}
 	if _, e = tx.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes-? WHERE id=1", size); e != nil {

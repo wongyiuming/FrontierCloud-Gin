@@ -182,7 +182,23 @@ func TestLogCatalogRestartAndDirectMoveWithoutMasterBytes(t *testing.T) {
 	remote := &testRemote{nodes: map[string]*Replica{a.MemberID: one, b.MemberID: two}}
 	r := NewRuntime(c, remote, func() bool { return true })
 	r.step(ctx, now)
+	var id string
+	if e := c.db.QueryRowContext(ctx, "SELECT id FROM log_entries").Scan(&id); e != nil {
+		t.Fatal(e)
+	}
+	checkRetryCleared := func() {
+		t.Helper()
+		var retry int64
+		var code string
+		if err := c.db.QueryRowContext(ctx, "SELECT retry_at,error_code FROM log_entries WHERE id=?", id).Scan(&retry, &code); err != nil || retry != 0 || code != "" {
+			t.Fatalf("completed task retained retry state: %d %q %v", retry, code, err)
+		}
+	}
+	if err := c.Retry(ctx, id, now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	r.step(ctx, now)
+	checkRetryCleared()
 	page, more, e := c.Query(ctx, now.Add(-14*time.Hour), now, now, Audit, false, "")
 	if e != nil || more || len(page) != 1 {
 		t.Fatal("bounded query", len(page), e)
@@ -209,7 +225,11 @@ func TestLogCatalogRestartAndDirectMoveWithoutMasterBytes(t *testing.T) {
 	}
 	remote.fail = false
 	r.step(ctx, now.Add(2*time.Minute))
+	if err := c.Retry(ctx, id, now); err != nil {
+		t.Fatal(err)
+	}
 	r.step(ctx, now.Add(2*time.Minute))
+	checkRetryCleared()
 	if remote.stores != 1 || remote.pulls < 1 {
 		t.Fatal("move used Master cached bytes instead of source pull", remote.stores, remote.pulls)
 	}
