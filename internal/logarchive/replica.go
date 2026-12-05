@@ -52,7 +52,7 @@ func OpenReplica(dataRoot string) (*Replica, error) {
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	for _, q := range []string{"PRAGMA busy_timeout=100", "PRAGMA auto_vacuum=INCREMENTAL", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA wal_autocheckpoint=128", "PRAGMA max_page_count=65536", `CREATE TABLE IF NOT EXISTS replicas(master TEXT NOT NULL,id TEXT NOT NULL,sha TEXT NOT NULL,payload BLOB NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(master,id))`, `CREATE INDEX IF NOT EXISTS replica_expiry ON replicas(expires,master,id)`} {
+	for _, q := range []string{"PRAGMA busy_timeout=100", "PRAGMA auto_vacuum=INCREMENTAL", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA wal_autocheckpoint=128", `CREATE TABLE IF NOT EXISTS replicas(master TEXT NOT NULL,id TEXT NOT NULL,sha TEXT NOT NULL,payload BLOB NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(master,id))`, `CREATE INDEX IF NOT EXISTS replica_expiry ON replicas(expires,master,id)`} {
 		if _, e = db.Exec(q); e != nil {
 			db.Close()
 			return nil, e

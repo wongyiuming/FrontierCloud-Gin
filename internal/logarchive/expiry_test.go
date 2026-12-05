@@ -67,3 +67,21 @@ func TestLogLifecycleExpiresWithOfflineNodeAndPreservesLiveBlocks(t *testing.T) 
 		t.Fatal("expiry removed a live block", status, e)
 	}
 }
+
+func TestReplicaCanGrowBeyond256MiB(t *testing.T) {
+	r, err := OpenReplica(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var pages, bytesPerPage int64
+	if err := r.db.QueryRow("PRAGMA max_page_count").Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.db.QueryRow("PRAGMA page_size").Scan(&bytesPerPage); err != nil {
+		t.Fatal(err)
+	}
+	if pages*bytesPerPage <= 256<<20 {
+		t.Fatal("replica capacity is capped at 256 MiB despite available storage")
+	}
+}
