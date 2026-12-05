@@ -292,6 +292,7 @@ async function startRecording() {
     elements.pauseResume.disabled = false;
     setStatus('正在录制纯人声支路；媒体和返听数字信号不会进入录音。');
     elements.media.play().catch(error => {
+      if (state.recorder !== recorder || recorder.state !== 'recording') return;
       setStatus(`录音继续，但媒体播放失败：${errorText(error)}`, true);
     });
   } catch (error) {

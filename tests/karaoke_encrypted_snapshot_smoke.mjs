@@ -335,3 +335,27 @@ for (const scenario of ['plain', 'encrypted', 'http-error', 'decrypt-error', 'la
     }
 }
 console.log('karaoke-encrypted-snapshot-smoke-ok: optional account and lyrics, immutable encrypted recording snapshot');
+
+// A pending media.play() may reject after the user has already stopped recording.
+for (const stopped of [true, false]) {
+    let rejectPlay;
+    const play = new Promise((_, reject) => { rejectPlay = reject; });
+    context.MediaRecorder = class {
+        static isTypeSupported() { return true; }
+        addEventListener() {}
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; }
+    };
+    nodes.get('media').play = () => play;
+    vm.runInContext(`state.ready=true; state.phase='idle'; state.sourceLyrics=[];
+        prepareAudioGraph=()=>{state.graph={recordDestination:{stream:{}}};state.audioContext={resume:async()=>{}}};
+        openMicrophone=async()=>({});stopMicrophone=()=>{};replaceMicrophone=()=>{};
+        applyOutputDevice=async()=>{};showLyrics=()=>{};`, context);
+    await vm.runInContext('startRecording()', context);
+    assert.equal(vm.runInContext('state.recorder.state', context), 'recording');
+    if (stopped) vm.runInContext("stopRecording();setStatus('stopped')", context);
+    rejectPlay(new Error('play interrupted'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (stopped) assert.equal(nodes.get('status').textContent, 'stopped');
+    else assert.match(nodes.get('status').textContent, /媒体播放失败/);
+}
