@@ -67,7 +67,7 @@ func configureProjectLogs(settings config.Config, s runtimeHTTP, router *gin.Eng
 		httpapi.RegisterAdminLogs(router, a, s.Control, nil)
 		return disabled()
 	}
-	catalog.ConfigureDiskAdmission(settings.DataRoot)
+	catalog.ConfigureDiskAdmission(settings.DataRoot, settings.LogArchiveBudgetMiB)
 	if s.Sealed != nil && s.Sealed.tree != nil {
 		s.Sealed.tree.ConfigureLogArchive(catalog)
 	}

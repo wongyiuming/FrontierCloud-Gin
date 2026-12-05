@@ -23,6 +23,7 @@ type Catalog struct {
 	master   string
 	ownsDB   bool
 	dataRoot string
+	budgetBytes int64
 }
 
 var catalogSchema = []string{
@@ -69,7 +70,17 @@ func ExistingCatalog(db *sql.DB, master *vault.Vault, masterID string) (*Catalog
 }
 
 // Reserve business headroom rather than consuming the final free disk bytes.
-func (c *Catalog) ConfigureDiskAdmission(root string) { c.dataRoot = root }
+func (c *Catalog) ConfigureDiskAdmission(root string, budgetMiB int) {
+	c.dataRoot = root
+	c.budgetBytes = int64(budgetMiB) << 20
+}
+
+func (c *Catalog) budgetLimit() int64 {
+	if c.budgetBytes == 0 {
+		return 128 << 20
+	}
+	return c.budgetBytes
+}
 func (c *Catalog) admitDisk() error {
 	if c.dataRoot == "" {
 		return nil
@@ -244,7 +255,7 @@ func (c *Catalog) AppendBatch(ctx context.Context, kind Kind, start, end time.Ti
 	}
 	defer tx.Rollback()
 	cost := len(manifest) + len(p) + 512
-	result, e := tx.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes+? WHERE id=1 AND used_bytes<=?", cost, (128<<20)-cost)
+	result, e := tx.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes+? WHERE id=1 AND used_bytes<=?", cost, c.budgetLimit()-int64(cost))
 	if e != nil {
 		return e
 	}
@@ -405,7 +416,7 @@ func (c *Catalog) UsesNode(ctx context.Context, member string) bool {
 	return e == nil || !errors.Is(e, sql.ErrNoRows)
 }
 func (c *Catalog) QueueStatus(ctx context.Context, generation int64) (map[string]int64, error) {
-	values := map[string]int64{}
+	values := map[string]int64{"budget_bytes": c.budgetLimit()}
 	for key, q := range map[string]string{"records": "SELECT COUNT(*) FROM log_entries", "pending": "SELECT COUNT(*) FROM log_entries WHERE remote_generation<>? OR cleanup<>''", "failed": "SELECT COUNT(*) FROM log_entries WHERE error_code<>''", "durable_pending": "SELECT COUNT(*) FROM log_pending", "used_bytes": "SELECT used_bytes FROM log_budget WHERE id=1"} {
 		var n int64
 		var e error

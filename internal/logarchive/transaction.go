@@ -86,7 +86,7 @@ func (c *Catalog) AppendTransaction(ctx context.Context, q Transaction, kind Kin
 		return true, e
 	}
 	cost := len(manifest) + len(p) + 512
-	result, e := q.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes+? WHERE id=1 AND used_bytes<=?", cost, (128<<20)-cost)
+	result, e := q.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes+? WHERE id=1 AND used_bytes<=?", cost, c.budgetLimit()-int64(cost))
 	if e != nil {
 		return true, e
 	}

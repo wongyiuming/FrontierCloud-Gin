@@ -26,7 +26,7 @@ Disabling admission stops new archive work, not preservation of existing logs.
 
 The SQLite implementation stores encrypted capture buffers, manifests and jobs
 inside the existing Master database. A deployment snapshot must retain the
-associated Master secrets. It reserves a 128 MiB log budget and 1 GiB physical business headroom.
+associated Master secrets. The Master defaults to a 128 MiB log budget. Set LOG_ARCHIVE_BUDGET_MIB (128–4096) to size it for the local ciphertext and the 35-day manifest index. The separate 1 GiB physical business headroom still applies.
 Resource producers hold a bounded 16 MiB public-key encrypted outbox; heartbeat
 acknowledgements follow Master commit. Archive replicas have a separate bounded
 namespace. Exhaustion is reported and never authorizes deleting unexpired logs.

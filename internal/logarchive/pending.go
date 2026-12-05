@@ -104,7 +104,7 @@ func (c *Catalog) appendPending(ctx context.Context, tx Transaction, kind Kind, 
 		return e
 	}
 	cost := len(sealed) + 256
-	result, e := tx.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes+? WHERE id=1 AND used_bytes+?<=134217728", cost-oldCost, cost-oldCost)
+	result, e := tx.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes+? WHERE id=1 AND used_bytes+?<=?", cost-oldCost, cost-oldCost, c.budgetLimit())
 	if e != nil {
 		return e
 	}
@@ -137,7 +137,7 @@ func (c *Catalog) publishPending(ctx context.Context, q Transaction, kind Kind, 
 		return e
 	}
 	cost := len(manifest) + len(p) + 512
-	result, e := q.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes+? WHERE id=1 AND used_bytes+?<=134217728", cost-oldCost, cost-oldCost)
+	result, e := q.ExecContext(ctx, "UPDATE log_budget SET used_bytes=used_bytes+? WHERE id=1 AND used_bytes+?<=?", cost-oldCost, cost-oldCost, c.budgetLimit())
 	if e != nil {
 		return e
 	}

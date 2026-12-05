@@ -285,3 +285,41 @@ func TestFullBudgetStillExpiresOldBlocksAndPublishesPending(t *testing.T) {
 		t.Fatal("pending capture did not recover", status, err)
 	}
 }
+
+func TestBudgetIncreaseAdmitsWebRTCWithoutDiscardingAccounting(t *testing.T) {
+	ctx := context.Background()
+	key, _ := vault.New(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32)))
+	c, err := OpenCatalog(t.TempDir(), key, strings.Repeat("a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Configure(ctx, Target{strings.Repeat("b", 32), strings.Repeat("c", 32), "https://logs.test"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Exec("UPDATE log_budget SET used_bytes=? WHERE id=1", 128<<20); err != nil {
+		t.Fatal(err)
+	}
+	write := func() error {
+		tx, err := c.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := c.AppendTransaction(ctx, tx, WebRTC, map[string]any{"outcome": "timeout"}); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err := write(); !errors.Is(err, ErrBudgetFull) {
+		t.Fatal("default limit", err)
+	}
+	c.ConfigureDiskAdmission("", 256)
+	if err := write(); err != nil {
+		t.Fatal(err)
+	}
+	status, err := c.QueueStatus(ctx, 1)
+	if err != nil || status["budget_bytes"] != 256<<20 || status["used_bytes"] <= 128<<20 || status["records"] != 1 {
+		t.Fatal(status, err)
+	}
+}

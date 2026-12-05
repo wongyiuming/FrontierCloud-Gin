@@ -46,6 +46,7 @@ type Config struct {
 	NginxMedia             bool
 	STUNPort               int
 	WebRTCCooldown         int
+	LogArchiveBudgetMiB    int
 	AdminSessionTTL        int
 	AdminFailedWindow      int
 	AdminMaxFailed         int
@@ -151,6 +152,10 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	value.STUNPort, err = integer(getenv("WEBRTC_STUN_PORT"), 3478)
 	if err != nil || value.STUNPort < 1 || value.STUNPort > 65535 {
 		return Config{}, errors.New("invalid WEBRTC_STUN_PORT")
+	}
+	value.LogArchiveBudgetMiB, err = integer(getenv("LOG_ARCHIVE_BUDGET_MIB"), 128)
+	if err != nil || value.LogArchiveBudgetMiB < 128 || value.LogArchiveBudgetMiB > 4096 {
+		return Config{}, errors.New("LOG_ARCHIVE_BUDGET_MIB must be between 128 and 4096")
 	}
 	value.WebRTCCooldown, err = integer(getenv("WEBRTC_REPORT_COOLDOWN"), 30)
 	if err != nil || value.WebRTCCooldown < 10 || value.WebRTCCooldown > 3600 {

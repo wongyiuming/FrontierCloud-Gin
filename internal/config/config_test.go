@@ -105,3 +105,12 @@ func TestBusinessConfigDoesNotConsumeRetiredReleaseCredentials(t *testing.T) {
 		t.Fatal("retired release inputs changed business configuration", err)
 	}
 }
+
+func TestLogArchiveBudgetLimits(t *testing.T) {
+	for raw, want := range map[string]int{"": 128, "128": 128, "256": 256, "4096": 4096, "127": 0, "4097": 0, "invalid": 0} {
+		cfg, err := LoadFrom(environment(map[string]string{"LOG_ARCHIVE_BUDGET_MIB": raw}))
+		if (err != nil) != (want == 0) || err == nil && cfg.LogArchiveBudgetMiB != want {
+			t.Fatalf("budget %q: got %d, err %v", raw, cfg.LogArchiveBudgetMiB, err)
+		}
+	}
+}

@@ -37,7 +37,7 @@
         if(selected&&!Array.from(selector.options).some(o=>o.value===selected)){const option=new Option(`${current.configuration.target.origin}（当前不可选，已有日志保留）`,selected);option.disabled=true;selector.add(option)}
         selector.value=selected||'';$('logConfigure').textContent=current.configuration.enabled?'移动日志节点':'启用日志节点';
         const q=current.queue,c=current.capture;
-        $('logHealth').textContent=`${current.configuration.enabled?'已启用':'未启用；现有日志周期保持原样'} · 加密块 ${q.records} · 加密缓冲 ${q.durable_pending} 类 · 主站日志预算 ${(q.used_bytes/1048576).toFixed(1)} / 128 MiB · 待归档/移动 ${q.pending} · 失败待重试 ${q.failed} · 本进程丢弃 ${c.dropped_this_process} · ${c.last_error||'状态正常'} · ${current.idle.can_run?'闲时可执行':'等待业务空闲'}`;
+        $('logHealth').textContent=`${current.configuration.enabled?'已启用':'未启用；现有日志周期保持原样'} · 加密块 ${q.records} · 加密缓冲 ${q.durable_pending} 类 · 主站日志预算 ${(q.used_bytes/1048576).toFixed(1)} / ${q.budget_bytes/1048576} MiB · 待归档/移动 ${q.pending} · 失败待重试 ${q.failed} · 本进程丢弃 ${c.dropped_this_process} · ${c.last_error||'状态正常'} · ${current.idle.can_run?'闲时可执行':'等待业务空闲'}`;
         const type=$('logType'),chosen=type.value;type.replaceChildren(new Option('请选择日志类型',''));for(const kind of current.types)type.add(new Option(labels[kind]||kind,kind));type.value=chosen||'access';syncQuery();
     }
     $('logConfigure').onclick=async()=>{
