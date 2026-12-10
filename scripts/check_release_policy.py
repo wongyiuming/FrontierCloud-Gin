@@ -28,7 +28,9 @@ for path in ("scripts/registry_images.py", "scripts/trusted_native_publish.py"):
             f"Publication must require only Web and Nginx: {path}")
 for token in ('promote-main:', 'reviewed.data.commit.tree.sha !== commit.data.commit.tree.sha',
               'head_sha: source', 'head_sha: context.sha', "pr?.base?.ref === 'main'",
-              "pr?.head?.ref === 'dev'", 'listPullRequestsAssociatedWithCommit'):
+              "pr?.head?.ref && pr.head.ref !== 'main'", 'listPullRequestsAssociatedWithCommit',
+              'pr?.head?.repo?.full_name === `${owner}/${repo}`', 'branch: sourceBranch',
+              'run?.head_branch === sourceBranch'):
     require(token in workflow, f"Reviewed CI promotion guard missing: {token}")
 require('github.paginate' not in workflow, "Promotion lookup must remain bounded")
 

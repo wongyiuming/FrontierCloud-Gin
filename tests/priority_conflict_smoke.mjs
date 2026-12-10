@@ -8,7 +8,7 @@ const element = id => {
     if (!elements.has(id)) elements.set(id, {
         value:'', disabled:false, textContent:'', title:'', dataset:{},
         classList:{add(){}, remove(){}, toggle(){}, contains(){return false;}},
-        querySelectorAll:()=>controls, children:[], append(){}, appendChild(){}, setAttribute(){},
+        querySelectorAll:()=>controls, children:[], addEventListener(){}, append(){}, appendChild(){}, setAttribute(){},
     });
     return elements.get(id);
 };

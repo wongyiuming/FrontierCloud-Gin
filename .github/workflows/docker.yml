@@ -82,23 +82,20 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const response = await github.rest.actions.listWorkflowRuns({
-              owner,
-              repo,
-              workflow_id: 'docker.yml',
-              event: 'push',
-              head_sha: context.sha,
-              branch: context.ref.slice(11),
-              per_page: 20,
-            });
-            const runs = Array.isArray(response.data?.workflow_runs)
-              ? response.data.workflow_runs
-              : [];
-            const run = runs.find(item =>
-              item?.head_sha === context.sha &&
-              item?.head_branch === context.ref.slice(11) &&
-              item?.event === 'push'
-            );
+            const branch = context.ref.slice('refs/heads/'.length);
+            let run;
+            for (const delay of [0, 2000, 5000, 10000]) {
+              if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+              const response = await github.rest.actions.listWorkflowRuns({
+                owner, repo, workflow_id: 'docker.yml', event: 'push',
+                head_sha: context.sha, branch, per_page: 20,
+              });
+              run = response.data.workflow_runs.find(item =>
+                item.head_sha === context.sha && item.head_branch === branch &&
+                item.event === 'push' && item.id === context.runId
+              );
+              if (run) break;
+            }
             if (!run) {
               core.setFailed(`source ${context.sha} cannot be resolved by the promotion query`);
               return;
