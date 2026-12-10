@@ -153,6 +153,9 @@ func TestInvalidPortWindowSurvivesLogArchiveActivation(t *testing.T) {
 	if err := sqlDB.QueryRow("SELECT COUNT(*) FROM ip_security_audit_log WHERE ip_address=? AND action='invalid_port'", ip).Scan(&plain); err != nil || plain != 1 {
 		t.Fatalf("unexpected plaintext events: %d %v", plain, err)
 	}
+	if err := catalog.PublishCapture(ctx, time.Now(), logarchive.Security, true); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().Add(time.Millisecond)
 	entries, _, err := catalog.Query(ctx, now.Add(-time.Hour), now, now, logarchive.Security, false, "")
 	if err != nil || len(entries) == 0 {

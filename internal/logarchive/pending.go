@@ -155,6 +155,15 @@ func (c *Catalog) publishPending(ctx context.Context, q Transaction, kind Kind, 
 // PublishCapture seals at most the ten known pending kinds. Queries request
 // only their selected kind; the idle worker publishes mature rotation windows.
 func (c *Catalog) PublishCapture(ctx context.Context, now time.Time, kind Kind, force bool) error {
+	return c.publishCapture(ctx, now, kind, force, 0, 0)
+}
+
+// PublishForQuery leaves unrelated pending windows alone, even when the budget is full.
+func (c *Catalog) PublishForQuery(ctx context.Context, kind Kind, from, until int64) error {
+	return c.publishCapture(ctx, time.Now(), kind, true, from, until)
+}
+
+func (c *Catalog) publishCapture(ctx context.Context, now time.Time, kind Kind, force bool, from, until int64) error {
 	kinds := Kinds()
 	if kind != "" {
 		if !validKind(kind) {
@@ -179,7 +188,7 @@ func (c *Catalog) PublishCapture(ctx context.Context, now time.Time, kind Kind, 
 			tx.Rollback()
 			return e
 		}
-		if !force && now.Sub(time.UnixMilli(start)) < captureBlockWindow {
+		if (until > 0 && (start >= until || end <= from)) || (!force && now.Sub(time.UnixMilli(start)) < captureBlockWindow) {
 			tx.Rollback()
 			continue
 		}

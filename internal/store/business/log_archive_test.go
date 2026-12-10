@@ -55,6 +55,9 @@ func TestLogActivationPreservesSecurityAndTransactionalAudits(t *testing.T) {
 	if e = db.Observations().RecordObservations(ctx, ip, []string{"192.0.2.1"}, "accepted"); e != nil {
 		t.Fatal(e)
 	}
+	if err := catalog.PublishCapture(ctx, time.Now(), logarchive.Security, true); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().Add(time.Millisecond)
 	for _, kind := range []logarchive.Kind{logarchive.Security, logarchive.Audit, logarchive.WebRTC} {
 		entries, _, e := catalog.Query(ctx, now.Add(-time.Hour), now, now, kind, false, "")

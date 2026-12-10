@@ -114,7 +114,7 @@ func RegisterAdminLogs(router *gin.Engine, a *Admin, service *node.Service, logs
 			return
 		}
 		if request.After == "" {
-			if e = logs.Catalog.PublishCapture(c.Request.Context(), time.Now(), request.Kind, true); e != nil {
+			if e = logs.Catalog.PublishForQuery(c.Request.Context(), request.Kind, request.Start, request.End); e != nil {
 				detail(c, 503, "近期日志正在等待持久化，请稍后重试")
 				return
 			}

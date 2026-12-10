@@ -66,7 +66,7 @@ func (c *Catalog) AppendTransaction(ctx context.Context, q Transaction, kind Kin
 	if e = c.admitDisk(); e != nil {
 		return true, e
 	}
-	if kind == Access {
+	if kind == Access || kind == Security {
 		var values []json.RawMessage
 		if _, batch := event["events"].([]any); batch {
 			if e := json.Unmarshal(raw, &values); e != nil {

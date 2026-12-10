@@ -54,7 +54,13 @@ func TestLogPendingRestartCoalescingAndImmutablePublication(t *testing.T) {
 			t.Fatal("pending plaintext persisted")
 		}
 	}
-	if e = c.PublishCapture(ctx, time.Now(), Access, true); e != nil {
+	if e = c.PublishForQuery(ctx, Access, now.Add(-time.Hour).UnixMilli(), now.UnixMilli()); e != nil {
+		t.Fatal(e)
+	}
+	if pending, err := c.PendingForMaster(ctx, Access); err != nil || len(pending) != 20 {
+		t.Fatal("unrelated historical query flushed recent events", err)
+	}
+	if e = c.PublishForQuery(ctx, Access, now.UnixMilli(), time.Now().UnixMilli()); e != nil {
 		t.Fatal(e)
 	}
 	entries, more, e := c.Query(ctx, now.Add(-time.Second), time.Now(), time.Now(), Access, false, "")
