@@ -207,6 +207,13 @@ func TestLogCatalogRestartAndDirectMoveWithoutMasterBytes(t *testing.T) {
 	if len(v.Ciphertext) != 0 || v.Remote != a {
 		t.Fatal("12h release or destination acknowledgement failed")
 	}
+	if err := c.Retry(ctx, id, now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	status, err := c.QueueStatus(ctx, cfg.Generation)
+	if err != nil || status["failed"] != 0 {
+		t.Fatal("completed remote block counted as a pending retry", status, err)
+	}
 	if !c.UsesNode(ctx, a.MemberID) {
 		t.Fatal("archive node lost protection")
 	}

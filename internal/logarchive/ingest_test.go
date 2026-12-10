@@ -86,6 +86,9 @@ func TestLogNodeOutboxPublicKeyOnlyAndDurableAcknowledgement(t *testing.T) {
 	if e = catalog.Ingest(ctx, node, packet); e != nil {
 		t.Fatal("lost ack replay", e)
 	}
+	if err := catalog.PublishCapture(ctx, time.Now(), Node, true); err != nil {
+		t.Fatal(err)
+	}
 	status, e := catalog.QueueStatus(ctx, 1)
 	if e != nil || status["records"] != 1 {
 		t.Fatal("replay duplicated archived log", status, e)
@@ -126,7 +129,14 @@ func TestLogNodeOutboxPublicKeyOnlyAndDurableAcknowledgement(t *testing.T) {
 	}
 }
 
-func TestAccessIngestCoalescesAcrossPacketsAndReplay(t *testing.T) {
+func TestIngestCoalescesAcrossPacketsAndReplay(t *testing.T) {
+	for _, kind := range []Kind{Access, Security, Application, Node} {
+		t.Run(string(kind), func(t *testing.T) { checkBatchReplay(t, kind) })
+	}
+}
+
+func checkBatchReplay(t *testing.T, kind Kind) {
+	t.Helper()
 	ctx := context.Background()
 	master, node := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	key, err := vault.New(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32)))
@@ -149,6 +159,7 @@ func TestAccessIngestCoalescesAcrossPacketsAndReplay(t *testing.T) {
 		`{"kind":"access","fields":{"message":"first"}}`,
 		`{"kind":"access","fields":{"events":[{"message":"second"},{"message":"third"}]}}`,
 	} {
+		raw = strings.Replace(raw, "access", string(kind), 1)
 		packet, err := sealIngest(pub, master, node, []byte(raw))
 		if err != nil {
 			t.Fatal(err)
@@ -159,7 +170,7 @@ func TestAccessIngestCoalescesAcrossPacketsAndReplay(t *testing.T) {
 			}
 		}
 	}
-	events, err := c.PendingForMaster(ctx, Access)
+	events, err := c.PendingForMaster(ctx, kind)
 	if err != nil || len(events) != 3 {
 		t.Fatalf("pending event count %d, err %v", len(events), err)
 	}
@@ -168,7 +179,7 @@ func TestAccessIngestCoalescesAcrossPacketsAndReplay(t *testing.T) {
 			t.Fatalf("event %d lost message or origin", i)
 		}
 	}
-	if err := c.PublishCapture(ctx, time.Now(), Access, true); err != nil {
+	if err := c.PublishCapture(ctx, time.Now(), kind, true); err != nil {
 		t.Fatal(err)
 	}
 	status, err := c.QueueStatus(ctx, 1)

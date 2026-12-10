@@ -417,10 +417,10 @@ func (c *Catalog) UsesNode(ctx context.Context, member string) bool {
 }
 func (c *Catalog) QueueStatus(ctx context.Context, generation int64) (map[string]int64, error) {
 	values := map[string]int64{"budget_bytes": c.budgetLimit()}
-	for key, q := range map[string]string{"records": "SELECT COUNT(*) FROM log_entries", "pending": "SELECT COUNT(*) FROM log_entries WHERE remote_generation<>? OR cleanup<>''", "failed": "SELECT COUNT(*) FROM log_entries WHERE error_code<>''", "durable_pending": "SELECT COUNT(*) FROM log_pending", "used_bytes": "SELECT used_bytes FROM log_budget WHERE id=1"} {
+	for key, q := range map[string]string{"records": "SELECT COUNT(*) FROM log_entries", "pending": "SELECT COUNT(*) FROM log_entries WHERE remote_generation<>? OR cleanup<>''", "failed": "SELECT COUNT(*) FROM log_entries WHERE error_code<>'' AND (remote_generation<>? OR cleanup<>'' OR cipher IS NOT NULL)", "durable_pending": "SELECT COUNT(*) FROM log_pending", "used_bytes": "SELECT used_bytes FROM log_budget WHERE id=1"} {
 		var n int64
 		var e error
-		if key == "pending" {
+		if key == "pending" || key == "failed" {
 			e = c.db.QueryRowContext(ctx, q, generation).Scan(&n)
 		} else {
 			e = c.db.QueryRowContext(ctx, q).Scan(&n)
