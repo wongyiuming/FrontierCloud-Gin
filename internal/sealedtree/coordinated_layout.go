@@ -1,6 +1,12 @@
 package sealedtree
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
+
+var ErrCategoryLayout = fmt.Errorf("%w: incompatible category layout", ErrConflict)
+var ErrDirectoryOwner = fmt.Errorf("%w: directory uses another storage member", ErrConflict)
 
 // CheckMediaCategoryLayoutTx preserves the existing upload rule: a music or
 // video category may contain direct media or media one directory deeper, but
@@ -98,7 +104,7 @@ func (s *SQLStore) checkMediaCategoryLayoutReadTx(ctx context.Context, tx treeQu
 				return ErrInvalid
 			}
 			if placement.OwnerID != ownerID {
-				return ErrConflict
+				return ErrDirectoryOwner
 			}
 			return nil
 		})
@@ -126,7 +132,7 @@ func (s *SQLStore) checkMediaCategoryLayoutReadTx(ctx context.Context, tx treeQu
 			return ErrInvalid
 		}
 		if placement.OwnerID != ownerID {
-			return ErrConflict
+			return ErrDirectoryOwner
 		}
 		return nil
 	}
@@ -143,7 +149,7 @@ func (s *SQLStore) checkMediaCategoryLayoutReadTx(ctx context.Context, tx treeQu
 				return inspectDescendants(entry.ObjectID, depth+1)
 			}
 			if !nested || depth != 1 {
-				return ErrConflict
+				return ErrCategoryLayout
 			}
 			return checkOwner(entry, index, pending)
 		})
@@ -151,7 +157,7 @@ func (s *SQLStore) checkMediaCategoryLayoutReadTx(ctx context.Context, tx treeQu
 	return s.scanDirectEntriesTx(ctx, tx, category, func(entry Entry, index string, pending *Placement) error {
 		if entry.Kind != "directory" {
 			if nested {
-				return ErrConflict
+				return ErrCategoryLayout
 			}
 			return checkOwner(entry, index, pending)
 		}

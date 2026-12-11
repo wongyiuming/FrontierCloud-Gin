@@ -39,6 +39,10 @@ func SelectedPrepareFailureClass(err error) (string, string) {
 		cause = "cancelled"
 	case errors.Is(err, sealedtree.ErrFenceChanged):
 		cause = "fence_changed"
+	case errors.Is(err, sealedtree.ErrCategoryLayout):
+		cause = "category_layout"
+	case errors.Is(err, sealedtree.ErrDirectoryOwner):
+		cause = "directory_owner"
 	case errors.Is(err, sealedtree.ErrConflict):
 		cause = "conflict"
 	case errors.Is(err, sealedtree.ErrInvalid):

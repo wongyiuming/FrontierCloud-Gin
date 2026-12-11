@@ -25,7 +25,7 @@ func TestSelectedPrepareFailureClass(t *testing.T) {
 	for _, tc := range []struct {
 		err   error
 		cause string
-	}{{context.Canceled, "cancelled"}, {context.DeadlineExceeded, "deadline"}, {sealedtree.ErrConflict, "conflict"}, {sealedtree.ErrInvalid, "invalid"}, {store.ErrNodeState, "state"}, {store.ErrStorageCapacity, "capacity"}, {errors.New("secret"), "other"}} {
+	}{{context.Canceled, "cancelled"}, {context.DeadlineExceeded, "deadline"}, {sealedtree.ErrConflict, "conflict"}, {sealedtree.ErrCategoryLayout, "category_layout"}, {sealedtree.ErrDirectoryOwner, "directory_owner"}, {sealedtree.ErrInvalid, "invalid"}, {store.ErrNodeState, "state"}, {store.ErrStorageCapacity, "capacity"}, {errors.New("secret"), "other"}} {
 		stage, cause := SelectedPrepareFailureClass(tc.err)
 		if stage != "other" || cause != tc.cause {
 			t.Fatalf("unexpected classification %s/%s", stage, cause)

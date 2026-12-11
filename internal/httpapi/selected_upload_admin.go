@@ -49,7 +49,14 @@ func (a *Admin) selectedAdminAllowed(c *gin.Context, mutating bool) bool {
 	return true
 }
 func selectedRuntimeError(c *gin.Context, err error) {
-	_ = err
+	switch {
+	case errors.Is(err, sealedtree.ErrCategoryLayout):
+		detail(c, http.StatusConflict, "该分类已有不同层级的媒体。请沿用现有目录层级，或新建分类上传。")
+		return
+	case errors.Is(err, sealedtree.ErrDirectoryOwner):
+		detail(c, http.StatusConflict, "该目录已有文件归属其他节点。请选择原存储节点，或上传到新目录。")
+		return
+	}
 	detail(c, http.StatusConflict, "上传状态不可用，请重试或查询状态")
 }
 
