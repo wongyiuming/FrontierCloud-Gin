@@ -765,6 +765,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if item.path == "/karaoke/" && resp.StatusCode == http.StatusOK && strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
+	}
 	if item.path == "/media-crypto-sw.js" {
 		w.Header().Set("Content-Security-Policy", resp.Header.Get("Content-Security-Policy"))
 		w.Header().Set("Service-Worker-Allowed", resp.Header.Get("Service-Worker-Allowed"))

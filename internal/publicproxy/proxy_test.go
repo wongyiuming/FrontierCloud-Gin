@@ -569,3 +569,21 @@ func TestTruncatedKeyResponseFailsBeforeHeaders(t *testing.T) {
 		t.Fatalf("truncated key response accepted: status=%d body=%q error=%v", resp.StatusCode, body, err)
 	}
 }
+
+func TestKaraokePageMicrophonePolicy(t *testing.T) {
+	const deny = "camera=(), microphone=(), geolocation=()"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "script-src 'nonce-test'")
+		w.Header().Set("Permissions-Policy", deny)
+		io.WriteString(w, "<html></html>")
+	}))
+	defer server.Close()
+	h := testProxy(t, server)
+	for path, want := range map[string]string{"/karaoke/": "camera=(), microphone=(self), geolocation=()", "/api/v1/media": deny} {
+		w := invoke(h, http.MethodGet, path, "")
+		if w.Code != 200 || strings.Join(w.Header().Values("Permissions-Policy"), ",") != want {
+			t.Errorf("%s: %d %v", path, w.Code, w.Header())
+		}
+	}
+}
