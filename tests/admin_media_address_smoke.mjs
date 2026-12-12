@@ -89,7 +89,7 @@ function fixture(holdTree) {
             if (value.includes('/admin/tree')) { if (holdTree) await gate; return response({path: 'music/album', items: payload}); }
             if (value.endsWith('/storage-pool')) {
                 if (poolGate) await poolGate;
-                return response({standalone: false, members: [], upload_destinations: poolDestinations});
+                return response({standalone: false, selected_upload: true, members: [], upload_destinations: poolDestinations});
             }
             return response({items: []}); },
     });

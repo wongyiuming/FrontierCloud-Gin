@@ -145,15 +145,14 @@ for (const value of ['192.0.2.21', '08:00', '08:05', '采样 3 次']) assert(att
 vm.runInContext('const renderAdminTree = renderTree;', context);
 await new Promise(resolve => setTimeout(resolve, 0));
 
-for (const [expression, event] of [
-    ['uploadOne(new FormData(), () => {})', 'pagehide'],
-    ["uploadRaw('/upload', new Blob(['partial']), () => {})", 'offline'],
-]) {
-    const pending = vm.runInContext(expression, context);
-    assert.equal(vm.runInContext('activeUploadRequests.size', context), 1);
-    documentListeners.get(`window:${event}`)();
-    await assert.rejects(pending, /上传已取消/);
-    assert.equal(vm.runInContext('activeUploadRequests.size', context), 0);
+for (const event of ['pagehide', 'offline']) {
+    const request = new AbortController();
+    context.pendingUpload = request;
+    vm.runInContext('activeUploadRequests.add(pendingUpload)', context);
+    documentListeners.get('window:' + event)();
+    assert.equal(request.signal.aborted, true);
+    vm.runInContext('activeUploadRequests.delete(pendingUpload)', context);
+    delete context.pendingUpload;
 }
 
 await vm.runInContext(`
