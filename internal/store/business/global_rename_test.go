@@ -216,10 +216,6 @@ func TestGlobalRenameDurableScopeFencesConcurrentCommitAndMetadataIdentity(t *te
 	}
 	constraint := "native_rename_drain_audit_fail"
 	ddl, drop := "CREATE TRIGGER "+constraint+" BEFORE INSERT ON node_audit WHEN NEW.action='rename-history-drained' BEGIN SELECT RAISE(ABORT,'injected'); END", "DROP TRIGGER "+constraint
-	if db.Backend() == "mysql" {
-		ddl = "ALTER TABLE node_audit ADD CONSTRAINT " + constraint + " CHECK (action <> 'rename-history-drained')"
-		drop = "ALTER TABLE node_audit DROP CHECK " + constraint
-	}
 	if _, err := d.Exec(ddl); err != nil {
 		t.Fatal(err)
 	}

@@ -90,9 +90,6 @@ func TestOpaqueCapacitySettledHistoryRecoversWithoutRereserving(t *testing.T) {
 				t.Fatal(err)
 			}
 			lock := ""
-			if db.Backend() == "mysql" {
-				lock = " FOR UPDATE"
-			}
 			if already, e := opaqueledger.SettlePublished(ctx, tx, key, treeKey, v, receipt, signature, lock); e != nil || already {
 				tx.Rollback()
 				t.Fatalf("settle: %v %v", already, e)

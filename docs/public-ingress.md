@@ -296,9 +296,7 @@ TLS termination on either side requires an explicitly configured
 is empty and rejects forwarded HTTPS assertions. The general proxy trust list
 does not grant this separate authority. Direct TLS needs no forwarded assertion.
 The verifier buffers complete session/key responses before
-committing the shared ingress lease and publishing them. MySQL commits the same
-transaction that acquired the row lock; a failed or ambiguous commit discards
-the response. Catalog and metadata responses follow the same rule because they
+committing the shared ingress lease and publishing them. A failed commit discards the response. Catalog and metadata responses follow the same rule because they
 can contain signed handles. The current implementation permits 64 KiB for key
 responses and 8 MiB for catalog, metadata, page and allowlisted asset responses, with four buffered requests
 per class across verifier instances; larger responses fail with 503. This is an explicit

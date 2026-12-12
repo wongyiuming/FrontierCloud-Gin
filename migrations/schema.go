@@ -10,12 +10,12 @@ import (
 
 const Generation = 15
 
-//go:embed mysql/0015-schema.json sqlite/0015-schema.json
+//go:embed sqlite/0015-schema.json
 var assets embed.FS
 
 func Statements(backend string) ([]string, error) {
 
-	if backend != "mysql" && backend != "sqlite" {
+	if backend != "sqlite" {
 		return nil, fmt.Errorf("unsupported schema backend %q", backend)
 	}
 	data, err := assets.ReadFile(fmt.Sprintf("%s/%04d-schema.json", backend, Generation))

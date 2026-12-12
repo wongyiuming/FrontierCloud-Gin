@@ -27,8 +27,7 @@ type categoryOwnerPreflightState struct {
 
 // PreflightCategoryAndOwner reads one consistent SQLite snapshot under the
 // real shared tree fence without holding the global ingress writer. All tree
-// writers must follow the fenced, generation-incrementing contract. MySQL and
-// wrapped/unknown SQLite drivers fail closed until separately proven.
+// writers must follow the fenced, generation-incrementing contract. Wrapped/unknown SQLite drivers fail closed until separately proven.
 func (s *SQLStore) PreflightCategoryAndOwner(ctx context.Context, parent, owner string) (*CategoryOwnerPreflight, error) {
 	if !s.valid() || ctx == nil || !hexID(parent) || !lowerHex(owner, 32) || s.prototypeOnly() {
 		return nil, ErrInvalid

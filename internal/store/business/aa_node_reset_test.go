@@ -62,10 +62,6 @@ func TestNodeResetAtomicIdentityRotationAndTombstones(t *testing.T) {
 	}
 	constraint := "native_reset_audit_fail"
 	ddl, drop := "CREATE TRIGGER "+constraint+" BEFORE INSERT ON node_audit WHEN NEW.action='reinitialize' BEGIN SELECT RAISE(ABORT,'injected reset audit failure'); END", "DROP TRIGGER "+constraint
-	if db.Backend() == "mysql" {
-		ddl = "ALTER TABLE node_audit ADD CONSTRAINT " + constraint + " CHECK (action <> 'reinitialize')"
-		drop = "ALTER TABLE node_audit DROP CHECK " + constraint
-	}
 	if _, err := raw.Exec(ddl); err != nil {
 		t.Fatal(err)
 	}

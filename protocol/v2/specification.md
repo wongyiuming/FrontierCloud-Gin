@@ -2,7 +2,7 @@
 
 Status: Go-only runtime protocol; historical wire/data formats remain stable.
 
-This node-to-node contract is implemented by Gin/Go with SQLite or MySQL. Historical canonical vectors retain existing bytes and semantics; they are data-format evidence, not support for a live Python peer. Python deployment and Python/Go mixed-runtime acceptance are prohibited. Internal database choices must not change wire identity.
+This node-to-node contract is implemented by Gin/Go with SQLite. Historical canonical vectors retain existing bytes and semantics; they are data-format evidence, not support for a live Python peer. Python deployment and Python/Go mixed-runtime acceptance are prohibited. Internal database choices must not change wire identity.
 
 The normative fixtures in `vectors/` are part of this specification. Where this
 document and an implementation disagree, a protocol change must update this

@@ -7,6 +7,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DevelopmentBuildBudgetTests(unittest.TestCase):
+    def test_sqlite_is_the_only_shipped_database(self):
+        self.assertFalse((ROOT / "internal/store/mysql").exists() and any((ROOT / "internal/store/mysql").iterdir()))
+        self.assertEqual(["sqlite"], sorted(p.name for p in (ROOT / "migrations").iterdir() if p.is_dir() and any(p.iterdir())))
+        self.assertNotIn("go-sql-driver/mysql", (ROOT / "go.mod").read_text())
+        for source in (ROOT / "internal").rglob("*.go"):
+            if not source.name.endswith("_test.go"):
+                self.assertNotRegex(source.read_text(encoding="utf-8"), r"(?i)\bmysql\b|ON DUPLICATE KEY UPDATE| FOR UPDATE\b| FOR SHARE\b", str(source))
+
     def test_development_fixtures_use_embedded_sqlite(self):
         for name in ('test-go-business.sh', 'test-native-api.sh'):
             with self.subTest(script=name):

@@ -21,8 +21,7 @@ with `enabled`, `native_quiescent`, `scope`, logical database diagnostics and
 `restore_ready=false`. No report exposes identity keys or business rows.
 Diagnostics reject missing stores, unknown roles and unsupported generations;
 they do not initialize a schema. SQLite inspection uses `mode=ro`, which cannot
-create a missing database or admit SQL writes. MySQL diagnostics use a read-only
-repeatable transaction; connection establishment also receives the wait context.
+create a missing database or admit SQL writes.
 
 `status` with an open fence reports no quiescence or database snapshot. With a
 closed fence it waits for exclusive native lifecycle ownership before inspecting
@@ -101,7 +100,7 @@ This command refuses pending mutations, malformed/duplicate-key manifests,
 missing exact successful rename audits, symlinks, staging and physical recovery
 markers. It removes only completed `rename_done` SQL history in one audited
 transaction, retaining original success audits, media bytes, IDs and counters.
-MySQL JSON normalization is compared semantically without allowing unknown or
+JSON is compared semantically without allowing unknown or
 lossy fields. Empty native lease files remain in place; live lock inodes are
 never removed. Replay drains zero rows. The fence stays closed on either outcome.
 

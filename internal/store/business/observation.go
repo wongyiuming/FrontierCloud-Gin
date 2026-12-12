@@ -20,11 +20,7 @@ func (r *Repository) RecordObservations(ctx context.Context, client string, addr
 	return r.write(ctx, func(q queryer) error {
 		now := timestamp(time.Now())
 		query := "INSERT INTO webrtc_observation_summary(client_ip,webrtc_ip_key,webrtc_ip,observation_count,matching_count,first_seen,last_seen,last_outcome) VALUES (?,?,?,1,?,?,?,?)"
-		if r.backend == "sqlite" {
-			query += " ON CONFLICT(client_ip,webrtc_ip_key) DO UPDATE SET observation_count=webrtc_observation_summary.observation_count+1,matching_count=webrtc_observation_summary.matching_count+excluded.matching_count,first_seen=MIN(first_seen,excluded.first_seen),last_outcome=CASE WHEN excluded.last_seen>=last_seen THEN excluded.last_outcome ELSE last_outcome END,last_seen=MAX(last_seen,excluded.last_seen)"
-		} else {
-			query += " ON DUPLICATE KEY UPDATE observation_count=observation_count+1,matching_count=matching_count+VALUES(matching_count),first_seen=LEAST(first_seen,VALUES(first_seen)),last_outcome=IF(VALUES(last_seen)>=last_seen,VALUES(last_outcome),last_outcome),last_seen=GREATEST(last_seen,VALUES(last_seen))"
-		}
+		query += " ON CONFLICT(client_ip,webrtc_ip_key) DO UPDATE SET observation_count=webrtc_observation_summary.observation_count+1,matching_count=webrtc_observation_summary.matching_count+excluded.matching_count,first_seen=MIN(first_seen,excluded.first_seen),last_outcome=CASE WHEN excluded.last_seen>=last_seen THEN excluded.last_outcome ELSE last_outcome END,last_seen=MAX(last_seen,excluded.last_seen)"
 		for _, address := range addresses {
 			// Equality is a useful claim statistic, not STUN verification.
 			matching := address != "" && address == client
@@ -119,9 +115,7 @@ func (r *Repository) Observations(ctx context.Context, f store.ObservationFilter
 	}
 	columns := "client_ip,webrtc_ip,observation_count,matching_count,first_seen,last_seen,last_outcome"
 	source := "(SELECT " + columns + ", '' AS node_id, 'unverified' AS verification FROM webrtc_observation_summary"
-	if r.backend == "sqlite" {
-		source += " UNION ALL SELECT client_ip,webrtc_ip,observation_count,0,first_seen,last_seen,'observed',node_id,'verified' FROM webrtc_verified_summary"
-	}
+	source += " UNION ALL SELECT client_ip,webrtc_ip,observation_count,0,first_seen,last_seen,'observed',node_id,'verified' FROM webrtc_verified_summary"
 	source += ") AS observations"
 	columns += ",node_id,verification"
 	if f.View == "pairs" {

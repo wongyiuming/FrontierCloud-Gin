@@ -17,11 +17,7 @@ func (r *Repository) upsertLyric(ctx context.Context, q queryer, trackID, trackP
 	}
 	now := timestamp(time.Now())
 	query := "INSERT INTO media_lyric_links (media_id,media_path,lyric_id,lyric_path,created_at,updated_at) VALUES (?,?,?,?,?,?)"
-	if r.backend == "sqlite" {
-		query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path,lyric_id=excluded.lyric_id,lyric_path=excluded.lyric_path,updated_at=excluded.updated_at"
-	} else {
-		query += " ON DUPLICATE KEY UPDATE media_path=VALUES(media_path),lyric_id=VALUES(lyric_id),lyric_path=VALUES(lyric_path),updated_at=VALUES(updated_at)"
-	}
+	query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path,lyric_id=excluded.lyric_id,lyric_path=excluded.lyric_path,updated_at=excluded.updated_at"
 	_, err := q.ExecContext(ctx, query, trackID, trackPath, lyricID, lyricPath, now, now)
 	return err
 }

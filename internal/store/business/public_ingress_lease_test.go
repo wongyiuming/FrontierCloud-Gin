@@ -486,17 +486,15 @@ func TestIngressSelectionCASAndUnsupportedBackend(t *testing.T) {
 	if _, release, err := unsupported.AcquireCurrentIngress(ctx); !errors.Is(err, store.ErrNodeState) || release != nil {
 		t.Fatal("unsupported backend admitted shared lease", err)
 	}
-	if db.Backend() == "sqlite" {
-		if _, err := raw.Exec("CREATE TRIGGER ingress_selection_audit_fault BEFORE INSERT ON node_audit BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := repo.CommitMasterPublicIngress(ctx, "https://public.test", 2, store.NodeAudit{}); err == nil {
-			t.Fatal("unaudited selection accepted")
-		}
-		still, err := repo.PublicIngress(ctx)
-		if err != nil || still != current {
-			t.Fatal("audit failure changed selection", still, err)
-		}
+	if _, err := raw.Exec("CREATE TRIGGER ingress_selection_audit_fault BEFORE INSERT ON node_audit BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitMasterPublicIngress(ctx, "https://public.test", 2, store.NodeAudit{}); err == nil {
+		t.Fatal("unaudited selection accepted")
+	}
+	still, err := repo.PublicIngress(ctx)
+	if err != nil || still != current {
+		t.Fatal("audit failure changed selection", still, err)
 	}
 	if _, err := raw.Exec("UPDATE public_ingress_config SET node_id=? WHERE singleton=1", routingFollower); err != nil {
 		t.Fatal(err)

@@ -156,16 +156,14 @@ func TestLegacyWritersRejectDurableTreeWithoutService(t *testing.T) {
 		}
 	}
 	check(repo)
-	if db.Backend() == "sqlite" {
-		var path string
-		if err := raw.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
-			t.Fatal(err)
-		}
-		opened, err := sqlitestore.OpenExisting(ctx, path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer opened.Close()
-		check(opened.Nodes().(*business.Repository))
+	var path string
+	if err := raw.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
+		t.Fatal(err)
 	}
+	opened, err := sqlitestore.OpenExisting(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	check(opened.Nodes().(*business.Repository))
 }

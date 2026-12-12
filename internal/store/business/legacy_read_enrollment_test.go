@@ -52,9 +52,6 @@ func TestLegacyEnrollmentIntentPinsOwnerAndRecoversAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	headFault := `CREATE TRIGGER fail_legacy_head BEFORE INSERT ON legacy_read_control_intents WHEN NEW.operation_index='` + headIndex + `' BEGIN SELECT RAISE(ABORT,'legacy-head-fault'); END`
-	if db.Backend() == "mysql" {
-		headFault = `CREATE TRIGGER fail_legacy_head BEFORE INSERT ON legacy_read_control_intents FOR EACH ROW BEGIN IF NEW.operation_index='` + headIndex + `' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='legacy-head-fault'; END IF; END`
-	}
 	if _, err = raw.Exec(headFault); err != nil {
 		t.Fatal(err)
 	}
@@ -122,9 +119,6 @@ func TestLegacyEnrollmentIntentPinsOwnerAndRecoversAtomically(t *testing.T) {
 		t.Fatal("wrong owner accepted", err)
 	}
 	trigger := `CREATE TRIGGER fail_legacy_enrollment BEFORE UPDATE ON legacy_read_control_intents BEGIN SELECT RAISE(ABORT,'legacy-enrollment-fault'); END`
-	if db.Backend() == "mysql" {
-		trigger = `CREATE TRIGGER fail_legacy_enrollment BEFORE UPDATE ON legacy_read_control_intents FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='legacy-enrollment-fault'`
-	}
 	if _, err = raw.Exec(trigger); err != nil {
 		t.Fatal(err)
 	}
@@ -315,21 +309,19 @@ func TestLegacyEnrollmentIntentPinsOwnerAndRecoversAtomically(t *testing.T) {
 	if _, err = repo.ConfirmLegacyReadDrain(ctx, identity, v, drainOperation, drainReceipt, drainSignature); err != nil {
 		t.Fatal("late receipt history", err)
 	}
-	if db.Backend() == "sqlite" {
-		var path string
-		if err = raw.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
-			t.Fatal(err)
-		}
-		opened, e := sqlitestore.OpenExisting(ctx, path)
-		if e != nil {
-			t.Fatal(e)
-		}
-		defer opened.Close()
-		if err = opened.Initialize(ctx); err == nil {
-			t.Fatal("normal startup accepted nonempty unintegrated intent")
-		}
-		repo = opened.Nodes().(*business.Repository)
+	var path string
+	if err = raw.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
+		t.Fatal(err)
 	}
+	opened, e := sqlitestore.OpenExisting(ctx, path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer opened.Close()
+	if err = opened.Initialize(ctx); err == nil {
+		t.Fatal("normal startup accepted nonempty unintegrated intent")
+	}
+	repo = opened.Nodes().(*business.Repository)
 	got, fresh, err := repo.RecoverLegacyReadEnrollment(ctx, identity, v, relationship, operation, challenge)
 	if err != nil || fresh || got.Receipt == nil || *got.Receipt != receipt || got.Signature != sig {
 		t.Fatal("reopen recovery", err)

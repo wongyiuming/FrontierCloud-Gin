@@ -78,8 +78,7 @@ func hasID(ctx context.Context, q Query, id, lock string) bool {
 // current Master vault identity, exact relationship instance, scope and
 // encrypted reservation within the caller's existing SQL transaction. It is
 // not source authorization, settlement, publication or proof of physical I/O.
-// The only supported lock suffixes are SQLite's empty suffix and MySQL's row
-// lock. The caller must hold its owner/tree/ingress fences in the agreed order.
+// The caller holds owner, tree and ingress fences in order.
 func VerifyPublished(ctx context.Context, q Query, key []byte, nodeVault *vault.Vault, receipt protocol.OpaqueCapacityReceipt, signature, lock string) error {
 	return verifyPublished(ctx, q, key, nodeVault, receipt, signature, lock, true)
 }
@@ -91,7 +90,7 @@ func VerifyCandidate(ctx context.Context, q Query, key []byte, nodeVault *vault.
 }
 
 func verifyPublished(ctx context.Context, q Query, key []byte, nodeVault *vault.Vault, receipt protocol.OpaqueCapacityReceipt, signature, lock string, requireRecorded bool) error {
-	if ctx == nil || q == nil || !ValidKey(key) || nodeVault == nil || signature == "" || lock != "" && lock != " FOR UPDATE" || receipt.Kind != "opaque-capacity-published-v1" || receipt.State != "published" {
+	if ctx == nil || q == nil || !ValidKey(key) || nodeVault == nil || signature == "" || lock != "" || receipt.Kind != "opaque-capacity-published-v1" || receipt.State != "published" {
 		return ErrInvalid
 	}
 	if _, err := receipt.Payload(); err != nil {

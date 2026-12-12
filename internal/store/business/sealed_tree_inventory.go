@@ -208,7 +208,7 @@ func (r *Repository) SealedTreeInventory(ctx context.Context) (store.SealedTreeI
 
 func (r *Repository) sealedTreeInventory(ctx context.Context, rowLimit int64) (store.SealedTreeInventory, error) {
 	var report store.SealedTreeInventory
-	if r == nil || r.db == nil || ctx == nil || rowLimit <= 0 || rowLimit > sealedInventoryMaxRows || (r.backend != "sqlite" && r.backend != "mysql") {
+	if r == nil || r.db == nil || ctx == nil || rowLimit <= 0 || rowLimit > sealedInventoryMaxRows || r.backend != "sqlite" {
 		return report, errSealedInventory
 	}
 	// One explicit request is capped and cancellable. Larger inventories need a
@@ -217,9 +217,6 @@ func (r *Repository) sealedTreeInventory(ctx context.Context, rowLimit int64) (s
 	defer cancel()
 	remaining := rowLimit
 	opts := &sql.TxOptions{ReadOnly: true}
-	if r.backend == "mysql" {
-		opts.Isolation = sql.LevelRepeatableRead
-	}
 	tx, err := r.db.BeginTx(ctx, opts)
 	if err != nil {
 		return report, errSealedInventory

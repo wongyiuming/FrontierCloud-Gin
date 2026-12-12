@@ -1,5 +1,5 @@
 // Package business implements domain repositories over the selected SQL driver.
-// Only this persistence layer chooses SQLite/MySQL SQL variants.
+// Only this persistence layer chooses SQLite SQL variants.
 package business
 
 import (
@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	driver "github.com/go-sql-driver/mysql"
 	"sort"
 	"strings"
 	"sync"
@@ -30,9 +29,6 @@ type Repository struct {
 	publicOriginMu      sync.RWMutex
 	publicOrigin        string
 	peerIngressEnabled  atomic.Bool
-	ingressReadersMu    sync.Mutex
-	ingressReaders      int
-	ingressReadersWake  chan struct{}
 	ownerControlMu      sync.RWMutex
 	ownerControlAcquire func(context.Context, bool) (store.OwnerControlLease, error)
 }
@@ -49,7 +45,6 @@ type catalogWrite struct {
 	producer *logarchive.Producer
 	queryer
 	changed bool
-	mysql   bool
 }
 
 func (q *catalogWrite) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
@@ -69,46 +64,12 @@ type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// SQLite reserves the write lock BEFORE any reads; MySQL uses row locks. The
+// SQLite reserves the write lock BEFORE any reads. The
 // connection is retained until commit/rollback so pooled connections never see
 // a transaction created on another connection.
 func (r *Repository) write(ctx context.Context, fn func(queryer) error) error {
 	if r.backend != "sqlite" {
-		// Only database-only callbacks may enter this retry boundary. Retry a
-		// fully rolled-back deadlock, never a network/ambiguous commit failure.
-		for attempt := 0; ; attempt++ {
-			err := func() error {
-				tx, err := r.db.BeginTx(ctx, nil)
-				if err != nil {
-					return err
-				}
-				defer tx.Rollback()
-				writes := &catalogWrite{queryer: tx, mysql: true, logs: r.logArchive.Load(), producer: r.logProducer.Load()}
-				if err := fn(writes); err != nil {
-					return err
-				}
-				err = tx.Commit()
-				if err == nil && writes.changed {
-					r.generation.Add(1)
-				}
-				return err
-			}()
-			var mysqlError *driver.MySQLError
-			if err == nil || attempt >= 5 || !errors.As(err, &mysqlError) || (mysqlError.Number != 1213 && mysqlError.Number != 1205) {
-				return err
-			}
-			jitter := make([]byte, 1)
-			if _, err := rand.Read(jitter); err != nil {
-				return err
-			}
-			timer := time.NewTimer(time.Duration((5<<attempt)+int(jitter[0])%10) * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
-		}
+		return store.ErrNodeState
 	}
 	conn, err := r.db.Conn(ctx)
 	if err != nil {
@@ -145,22 +106,13 @@ func locator(path string) string {
 }
 func timestamp(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.000000") }
 func (r *Repository) ignoreInsert() string {
-	if r.backend == "sqlite" {
-		return "INSERT OR IGNORE"
-	}
-	return "INSERT IGNORE"
+	return "INSERT OR IGNORE"
 }
 func (r *Repository) lock() string {
-	if r.backend == "mysql" {
-		return " FOR UPDATE"
-	}
 	return ""
 }
 
 func (r *Repository) shareLock() string {
-	if r.backend == "mysql" {
-		return " FOR SHARE"
-	}
 	return ""
 }
 
@@ -247,7 +199,7 @@ func (r *Repository) ensureWithLock(ctx context.Context, q queryer, o store.Medi
 
 func (r *Repository) EnsureObjects(ctx context.Context, items []store.MediaObject) (map[string]string, error) {
 	result := map[string]string{}
-	// Deterministic lock order prevents multi-object MySQL deadlocks.
+	// Deterministic lock order prevents inconsistent multi-object ordering.
 	items = append([]store.MediaObject(nil), items...)
 	sort.Slice(items, func(i, j int) bool { return locator(items[i].Path) < locator(items[j].Path) })
 	err := r.legacyWrite(ctx, func(q queryer) error {
@@ -363,11 +315,7 @@ func (r *Repository) recordPlayback(ctx context.Context, q queryer, id, mediaPat
 	now := time.Now().UTC()
 	stamp := timestamp(now)
 	query := "INSERT INTO media_playback_stats (media_id,media_path,play_score,preference,created_at,updated_at) VALUES (?,?,0,0,?,?)"
-	if r.backend == "sqlite" {
-		query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path"
-	} else {
-		query += " ON DUPLICATE KEY UPDATE media_path=VALUES(media_path)"
-	}
+	query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path"
 	if _, err := q.ExecContext(ctx, query, id, mediaPath, stamp, stamp); err != nil {
 		return err
 	}

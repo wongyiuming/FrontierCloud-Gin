@@ -80,7 +80,7 @@ managed; no operator certificate paths or dynamic public port overrides remain.
 
 ## Verification and promotion
 
-Run full Go behavior tests, relevant race tests, SQLite/MySQL real Gin black-box
+Run full Go behavior tests, relevant race tests, SQLite real Gin black-box
 tests, the actual Nginx maintenance test, and `scripts/test-browser-security.sh`
 on the bounded development host. The new browser gate uses a fresh loopback
 Compose project, short-lived self-signed test certificate and synthetic WAVs;

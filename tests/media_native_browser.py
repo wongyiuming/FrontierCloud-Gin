@@ -61,7 +61,7 @@ def regular(path, root, maximum):
 
 
 def read_fixture(path, workspace):
-    if path != workspace / path.parent.name / 'media-browser-fixture.json' or path.parent.name not in ('go-sqlite', 'go-mysql'):
+    if path != workspace / path.parent.name / 'media-browser-fixture.json' or path.parent.name not in ('go-sqlite',):
         raise ValueError('exact database browser handoff required')
     value = json.loads(regular(path, workspace, 32768))
     if value.get('format') != FORMAT or value.get('database') != path.parent.name or not re.fullmatch('[a-f0-9]{32}', value.get('nonce', '')):
@@ -660,15 +660,15 @@ def main():
     completed = set()
     deadline = time.monotonic() + 45 * 60
     while time.monotonic() < deadline:
-        for database in ('go-sqlite', 'go-mysql'):
+        for database in ('go-sqlite',):
             fixture = workspace / database / 'media-browser-fixture.json'
             if database not in completed and fixture.is_file():
                 run_fixture(fixture, workspace, arguments.audio)
                 completed.add(database)
-        if completed == {'go-sqlite', 'go-mysql'}:
+        if completed == {'go-sqlite'}:
             return
         time.sleep(.5)
-    raise TimeoutError('both default database browser handoffs did not complete')
+    raise TimeoutError('SQLite browser handoff did not complete')
 
 
 if __name__ == '__main__':

@@ -177,11 +177,7 @@ func (r *Repository) MovePriority(ctx context.Context, scope store.PriorityScope
 				}
 			}
 			query := "INSERT INTO media_playback_stats(media_id,media_path,play_score,preference,created_at,updated_at) VALUES (?,?,0,?,?,?)"
-			if r.backend == "sqlite" {
-				query += " ON CONFLICT(media_id) DO UPDATE SET preference=excluded.preference,updated_at=excluded.updated_at"
-			} else {
-				query += " ON DUPLICATE KEY UPDATE preference=VALUES(preference),updated_at=VALUES(updated_at)"
-			}
+			query += " ON CONFLICT(media_id) DO UPDATE SET preference=excluded.preference,updated_at=excluded.updated_at"
 			if _, e = q.ExecContext(ctx, query, id, v.Path, v.Preference, now, now); e != nil {
 				return e
 			}

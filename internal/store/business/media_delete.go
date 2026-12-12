@@ -11,23 +11,16 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
-// Exact binary path scopes on BOTH backends. SQLite LIKE alone is normally
+// Exact binary path scopes. SQLite LIKE alone is normally
 // case-insensitive, even on a binary-collated column.
 func (r *Repository) pathScope(column, path string, directory bool) (string, []any) {
 	exact := column + "=?"
 	args := []any{path}
-	if r.backend == "mysql" {
-		exact = "(" + column + "=? AND BINARY " + column + "=BINARY ?)"
-		args = append(args, path)
-	}
 	if !directory {
 		return exact, args
 	}
 	prefix := path + "/"
 	binaryPrefix := "substr(" + column + ",1,length(?))=?"
-	if r.backend == "mysql" {
-		binaryPrefix = "BINARY LEFT(" + column + ",CHAR_LENGTH(?))=BINARY ?"
-	}
 	return "(" + exact + " OR (" + column + " LIKE ? ESCAPE '!' AND " + binaryPrefix + "))", append(args, escapeLike(prefix)+"%", prefix, prefix)
 }
 

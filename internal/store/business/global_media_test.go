@@ -249,9 +249,6 @@ func TestGlobalReservationsFolderAffinityIdempotentFinalizeAndCapacity(t *testin
 
 func TestGlobalReservationAndFinalizationAuditFailurePreserveFunds(t *testing.T) {
 	db := database(t)
-	if db.Backend() != "sqlite" {
-		t.Skip("SQLite audit failure injection")
-	}
 	ctx := context.Background()
 	pool, nodes := db.Pool(), db.Nodes()
 	sqlDB := db.(interface{ Database() *sql.DB }).Database()

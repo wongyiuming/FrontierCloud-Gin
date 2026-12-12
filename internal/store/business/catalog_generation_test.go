@@ -44,9 +44,6 @@ func TestCatalogGenerationDoesNotPublishRolledBackAudit(t *testing.T) {
 	g := repo.(interface{ CatalogGeneration() uint64 })
 	conn := db.(interface{ Database() *sql.DB }).Database()
 	query := "CREATE TRIGGER reject_cache_audit BEFORE INSERT ON admin_audit_log BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
-	if db.Backend() == "mysql" {
-		query = "CREATE TRIGGER reject_cache_audit BEFORE INSERT ON admin_audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='audit unavailable'"
-	}
 	if _, err := conn.Exec(query); err != nil {
 		t.Fatal(err)
 	}

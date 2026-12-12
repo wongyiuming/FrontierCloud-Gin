@@ -151,9 +151,6 @@ func TestOpaqueCapacityReservationIsEncryptedAtomicAndRecoverable(t *testing.T) 
 		t.Fatal("failed reservation changed capacity", err)
 	}
 	trigger := "CREATE TRIGGER fail_opaque_capacity BEFORE UPDATE ON cluster_storage_members BEGIN SELECT RAISE(ABORT,'fixture'); END"
-	if db.Backend() == "mysql" {
-		trigger = "CREATE TRIGGER fail_opaque_capacity BEFORE UPDATE ON cluster_storage_members FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'"
-	}
 	if _, err := raw.Exec(trigger); err != nil {
 		t.Fatal(err)
 	}

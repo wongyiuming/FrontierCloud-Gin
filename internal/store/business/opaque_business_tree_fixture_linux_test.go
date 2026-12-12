@@ -45,9 +45,6 @@ func TestFixtureRealBusinessTreeAndCapacityShareTransaction(t *testing.T) {
 		return
 	}
 	db := database(t)
-	if db.Backend() != "sqlite" {
-		t.Skip("tree runtime supports SQLite only")
-	}
 	raw := db.(interface{ Database() *sql.DB }).Database()
 	var path string
 	if err := raw.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {

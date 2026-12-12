@@ -7,16 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
@@ -38,19 +35,6 @@ func TestSelectedOpaqueReservationPinsPolicyAndRollsBackAtomically(t *testing.T)
 	query.Set("_synchronous", "NORMAL")
 	uri.RawQuery = query.Encode()
 	backend, driver, dsn := "sqlite", "sqlite", uri.String()
-	if host := os.Getenv("FRONTIERCLOUD_TEST_MYSQL_HOST"); host != "" {
-		if host != "mysql-fixture" || !strings.HasPrefix(os.Getenv("FRONTIERCLOUD_TEST_MYSQL_DATABASE"), "fc_business_") {
-			t.Fatal("isolated MySQL fixture host and database required")
-		}
-		password, err := os.ReadFile(os.Getenv("FRONTIERCLOUD_TEST_MYSQL_PASSWORD_FILE"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := mysqldriver.NewConfig()
-		cfg.Net, cfg.Addr, cfg.DBName = "tcp", net.JoinHostPort(host, "3306"), os.Getenv("FRONTIERCLOUD_TEST_MYSQL_DATABASE")
-		cfg.User, cfg.Passwd, cfg.ParseTime = os.Getenv("FRONTIERCLOUD_TEST_MYSQL_USER"), strings.TrimSpace(string(password)), true
-		backend, driver, dsn = "mysql", "mysql", cfg.FormatDSN()
-	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -130,9 +114,6 @@ func TestSelectedOpaqueReservationPinsPolicyAndRollsBackAtomically(t *testing.T)
 		return r.reserveSelectedOpaqueCapacity(ctx, key, v, upload, parent, session, revision, endpoint, 10*store.GiB, strings.Repeat("c", 64))
 	}
 	trigger := `CREATE TRIGGER fail_selected_reserve BEFORE UPDATE OF reserved_bytes ON cluster_storage_members BEGIN SELECT RAISE(ABORT,'capacity-fault'); END`
-	if backend == "mysql" {
-		trigger = `CREATE TRIGGER fail_selected_reserve BEFORE UPDATE ON cluster_storage_members FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='capacity-fault'`
-	}
 	if _, err = db.Exec(trigger); err != nil {
 		t.Fatal(err)
 	}

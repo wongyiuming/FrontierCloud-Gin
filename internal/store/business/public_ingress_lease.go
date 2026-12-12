@@ -7,11 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"sync"
-	"time"
 
-	driver "github.com/go-sql-driver/mysql"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/filelease"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
@@ -19,9 +16,6 @@ import (
 // PreparePublicIngressLease establishes the inode before native inventory pins
 // its selected SQLite state. Every acquisition verifies the named inode.
 func (r *Repository) PreparePublicIngressLease(ctx context.Context) error {
-	if r.backend == "mysql" {
-		return ctx.Err()
-	}
 	release, err := r.ingressLease(ctx, true)
 	if err != nil {
 		return err
@@ -31,7 +25,7 @@ func (r *Repository) PreparePublicIngressLease(ctx context.Context) error {
 }
 
 // ingressLease orders requests and state changes made by native processes using
-// the same SQLite database path. MySQL uses transactional row locks instead.
+// the same SQLite database path.
 func (r *Repository) ingressLease(ctx context.Context, exclusive bool) (func(), error) {
 	if r.backend != "sqlite" {
 		return nil, store.ErrNodeState
@@ -83,38 +77,6 @@ func (r *Repository) ingressLease(ctx context.Context, exclusive bool) (func(), 
 	}
 	var once sync.Once
 	return func() { once.Do(func() { release(); root.Close() }) }, nil
-}
-
-func mysqlIngressBusy(err error) bool {
-	var e *driver.MySQLError
-	return errors.As(err, &e) && e.Number == 3572 // ER_LOCK_NOWAIT
-}
-
-// Row locks and rollback are only authoritative with a transactional engine.
-// Check while the table's metadata lock is held, not just at process startup.
-func verifyIngressEngine(ctx context.Context, q queryer) error {
-	var engine sql.NullString
-	if err := q.QueryRowContext(ctx, "SELECT ENGINE FROM information_schema.tables WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='public_ingress_config'").Scan(&engine); err != nil {
-		return err
-	}
-	if !engine.Valid || !strings.EqualFold(engine.String, "InnoDB") {
-		return store.ErrNodeState
-	}
-	return nil
-}
-
-// Do not retain a pooled connection while waiting for an ingress row lock.
-// Otherwise simultaneous selection attempts could occupy every connection
-// needed by the handlers whose shared leases they are waiting to drain.
-func waitIngressRetry(ctx context.Context) error {
-	timer := time.NewTimer(20 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 // ingressWrite holds the exclusive gate in the SAME transaction as the
@@ -190,11 +152,6 @@ func (r *Repository) ingressWrite(ctx context.Context, fn func(queryer) error) e
 func (r *Repository) checkOwnerControlMarker(ctx context.Context, q queryer, lease store.OwnerControlLease) error {
 	var tag string
 	query := "SELECT fence_tag FROM sealed_tree_owner_fence WHERE singleton=1"
-	if tx, ok := q.(*catalogWrite); ok && tx.mysql {
-		// Avoid starting a stale MySQL consistent-read snapshot before the
-		// protected writer acquires its business row locks.
-		query += " FOR SHARE"
-	}
 	err := q.QueryRowContext(ctx, query).Scan(&tag)
 	if errors.Is(err, sql.ErrNoRows) {
 		if lease == nil {
@@ -216,14 +173,7 @@ func (r *Repository) checkOwnerControlMarker(ctx context.Context, q queryer, lea
 }
 
 func (r *Repository) verifyOwnerFenceEngine(ctx context.Context, q queryer) error {
-	if r.backend == "sqlite" {
-		return nil
-	}
-	if r.backend != "mysql" {
-		return store.ErrNodeState
-	}
-	var engine sql.NullString
-	if err := q.QueryRowContext(ctx, "SELECT ENGINE FROM information_schema.tables WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='sealed_tree_owner_fence'").Scan(&engine); err != nil || !engine.Valid || !strings.EqualFold(engine.String, "InnoDB") {
+	if r.backend != "sqlite" {
 		return store.ErrNodeState
 	}
 	return nil
@@ -252,36 +202,12 @@ func (r *Repository) ingressWriteSQL(ctx context.Context, fn func(queryer) error
 			return ctx.Err()
 		})
 	}
-	if r.backend == "sqlite" {
-		release, err := r.ingressLease(ctx, true)
-		if err != nil {
-			return err
-		}
-		defer release()
-		return r.write(ctx, fn)
+	release, err := r.ingressLease(ctx, true)
+	if err != nil {
+		return err
 	}
-	if r.backend != "mysql" {
-		return store.ErrNodeState
-	}
-	for {
-		err := r.write(ctx, func(q queryer) error {
-			var singleton int
-			err := q.QueryRowContext(ctx, "SELECT singleton FROM public_ingress_config WHERE singleton=1 FOR UPDATE NOWAIT").Scan(&singleton)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			if err := verifyIngressEngine(ctx, q); err != nil {
-				return err
-			}
-			return fn(q)
-		})
-		if !mysqlIngressBusy(err) {
-			return err
-		}
-		if err = waitIngressRetry(ctx); err != nil {
-			return err
-		}
-	}
+	defer release()
+	return r.write(ctx, fn)
 }
 
 type ownerControlContextKey struct{}
@@ -587,156 +513,6 @@ func (r *Repository) AcquireOwnerControlShared(ctx context.Context) (store.Owner
 		return nil, store.ErrNodeState
 	}
 	return lease, nil
-}
-
-// Reserve at least half of a bounded pool for normal business work. Waiting
-// readers do not take connections. A one-connection pool cannot safely serve a
-// request while its lease is held and therefore fails closed.
-func (r *Repository) reserveIngressReader(ctx context.Context) (func(), error) {
-	for {
-		r.ingressReadersMu.Lock()
-		limit := 8
-		if max := r.db.Stats().MaxOpenConnections; max > 0 && max/2 < limit {
-			limit = max / 2
-		}
-		if limit == 0 {
-			r.ingressReadersMu.Unlock()
-			return nil, store.ErrNodeState
-		}
-		if r.ingressReaders < limit {
-			r.ingressReaders++
-			r.ingressReadersMu.Unlock()
-			var once sync.Once
-			return func() {
-				once.Do(func() {
-					r.ingressReadersMu.Lock()
-					r.ingressReaders--
-					if r.ingressReadersWake != nil {
-						close(r.ingressReadersWake)
-						r.ingressReadersWake = nil
-					}
-					r.ingressReadersMu.Unlock()
-				})
-			}, nil
-		}
-		if r.ingressReadersWake == nil {
-			r.ingressReadersWake = make(chan struct{})
-		}
-		wake := r.ingressReadersWake
-		r.ingressReadersMu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-wake:
-		}
-	}
-}
-
-// mysqlIngressReadLease keeps the connection owning the shared row lock until
-// the caller either commits the admission or abandons it. No SQL is executed
-// on the transaction between its checked locking reads and Commit: a failed
-// operation could otherwise roll the whole transaction back while leaving the
-// session alive. Commit uses that same connection without database/sql retry.
-type mysqlIngressReadLease struct {
-	mu        sync.Mutex
-	done      bool
-	tx        *sql.Tx
-	conn      *sql.Conn
-	cancel    context.CancelFunc
-	unreserve func()
-}
-
-func (l *mysqlIngressReadLease) Commit() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.done {
-		return store.ErrNodeState
-	}
-	l.done = true
-	err := l.tx.Commit()
-	l.cancel()
-	_ = l.conn.Close()
-	l.unreserve()
-	return err
-}
-
-func (l *mysqlIngressReadLease) Release() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.done {
-		return
-	}
-	l.done = true
-	_ = l.tx.Rollback()
-	l.cancel()
-	_ = l.conn.Close()
-	l.unreserve()
-}
-
-// The transaction's lifetime is detached from request cancellation once the
-// lock is held: a disconnected client can still have a handler unwinding. The
-// caller's deferred release ends the transaction; a process crash closes it.
-func (r *Repository) acquireMySQLIngressLease(ctx context.Context) (store.PublicIngress, *mysqlIngressReadLease, error) {
-	unreserve, err := r.reserveIngressReader(ctx)
-	if err != nil {
-		return store.PublicIngress{}, nil, err
-	}
-	if _, err = r.ExistingPublicIngress(ctx); err != nil {
-		unreserve()
-		return store.PublicIngress{}, nil, err
-	}
-	for {
-		conn, err := r.db.Conn(ctx)
-		if err != nil {
-			unreserve()
-			return store.PublicIngress{}, nil, err
-		}
-		txContext, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		stop := context.AfterFunc(ctx, cancel)
-		tx, err := conn.BeginTx(txContext, nil)
-		var current store.PublicIngress
-		if err == nil {
-			err = tx.QueryRowContext(ctx, "SELECT node_id,public_origin,generation FROM public_ingress_config WHERE singleton=1 FOR SHARE NOWAIT").Scan(&current.NodeID, &current.PublicOrigin, &current.Generation)
-		}
-		if err == nil {
-			err = verifyIngressEngine(ctx, tx)
-		}
-		var identityID, role string
-		if err == nil {
-			err = tx.QueryRowContext(ctx, "SELECT node_id,`role` FROM node_identity WHERE singleton=1").Scan(&identityID, &role)
-		}
-		if err == nil && (role != "Master" || !nodeIDPattern.MatchString(identityID) || !nodeIDPattern.MatchString(current.NodeID) || !validPublicOrigin(current.PublicOrigin) || current.Generation < 1 || r.configuredPublicOrigin() == "" || current.NodeID == identityID && current.PublicOrigin != r.configuredPublicOrigin() || current.NodeID != identityID && !r.peerIngressEnabled.Load()) {
-			err = store.ErrNodeState
-		}
-		if err == nil && current.NodeID != identityID {
-			if validateActivePeerIngress(ctx, tx, current.NodeID, current.PublicOrigin) != nil {
-				err = store.ErrNodeState
-			}
-		}
-		stopped := stop()
-		if err == nil && (!stopped || ctx.Err() != nil) {
-			err = ctx.Err()
-			if err == nil {
-				err = context.Canceled
-			}
-		}
-		if err == nil {
-			return current, &mysqlIngressReadLease{tx: tx, conn: conn, cancel: cancel, unreserve: unreserve}, nil
-		}
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-		cancel()
-		_ = conn.Close()
-		if !mysqlIngressBusy(err) {
-			unreserve()
-			return store.PublicIngress{}, nil, err
-		}
-		if err = waitIngressRetry(ctx); err != nil {
-			unreserve()
-			return store.PublicIngress{}, nil, err
-		}
-	}
 }
 
 // A local file lease cannot be silently released by a database disconnect.

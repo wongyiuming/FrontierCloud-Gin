@@ -73,9 +73,7 @@ func (r *Repository) exportMediaSourceSnapshot(ctx context.Context, v *vault.Vau
 		return empty, errSourceSnapshot
 	}
 	isolation := sql.LevelSerializable
-	if r.backend == "mysql" {
-		isolation = sql.LevelRepeatableRead
-	} else if r.backend != "sqlite" {
+	if r.backend != "sqlite" {
 		return empty, errSourceSnapshot
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: isolation, ReadOnly: true})
@@ -103,7 +101,9 @@ func (r *Repository) exportMediaSourceSnapshot(ctx context.Context, v *vault.Vau
 		// SQL bounds every cell before the driver allocates it. Oversized
 		// values fail closed below rather than being silently truncated.
 		from := strings.Index(spec.query, " FROM ")
-		if from < 0 { return empty, errSourceSnapshot }
+		if from < 0 {
+			return empty, errSourceSnapshot
+		}
 		bounded := make([]string, len(spec.columns))
 		for i, column := range spec.columns {
 			bounded[i] = "SUBSTR(" + column + ",1,65537)"

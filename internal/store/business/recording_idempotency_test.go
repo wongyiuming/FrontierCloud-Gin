@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -21,9 +20,6 @@ import (
 // The table/column are synthetic and exist only in this isolated fixture.
 // Production migration, key handling, lifecycle fencing and HTTP remain gated.
 func TestRecordingRequestIdempotencySynthetic(t *testing.T) {
-	if os.Getenv("FRONTIERCLOUD_TEST_MYSQL_HOST") != "" && os.Getenv("FRONTIERCLOUD_TEST_MYSQL_DATABASE_PREFIX") == "" {
-		t.Skip("a disposable per-test MySQL database is required for DDL")
-	}
 	db := database(t)
 	ctx := context.Background()
 	raw := db.(interface{ Database() *sql.DB }).Database()
@@ -37,9 +33,6 @@ func TestRecordingRequestIdempotencySynthetic(t *testing.T) {
 		t.Fatal(err)
 	}
 	ddl := `CREATE TABLE recording_request_intents(user_id CHAR(32) NOT NULL,request_id CHAR(32) NOT NULL,request_mac CHAR(64) NOT NULL,recording_id CHAR(32) NOT NULL,owner_id CHAR(32) NOT NULL,record_mac CHAR(64) NOT NULL,binding_mac CHAR(64) NOT NULL,created_at BIGINT NOT NULL,PRIMARY KEY(user_id,request_id),UNIQUE(recording_id))`
-	if db.Backend() == "mysql" {
-		ddl += " ENGINE=InnoDB"
-	}
 	if _, err := raw.Exec(ddl); err != nil {
 		t.Fatal(err)
 	}
@@ -148,10 +141,6 @@ func TestRecordingRequestIdempotencySynthetic(t *testing.T) {
 	failingRequest := strings.Repeat("c", 32)
 	failureDDL := `CREATE TRIGGER request_intent_fault BEFORE INSERT ON recording_request_intents WHEN NEW.request_id='` + failingRequest + `' BEGIN SELECT RAISE(ABORT,'injected intent failure'); END`
 	dropFailure := `DROP TRIGGER request_intent_fault`
-	if db.Backend() == "mysql" {
-		failureDDL = `ALTER TABLE recording_request_intents ADD CONSTRAINT request_intent_fault CHECK (request_id <> '` + failingRequest + `')`
-		dropFailure = `ALTER TABLE recording_request_intents DROP CHECK request_intent_fault`
-	}
 	if _, err := raw.Exec(failureDDL); err != nil {
 		t.Fatal(err)
 	}

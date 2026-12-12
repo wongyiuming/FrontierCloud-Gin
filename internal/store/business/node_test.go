@@ -183,9 +183,6 @@ func TestNodePairConsumptionNonceRevocationAndHeartbeatTransactions(t *testing.T
 
 func TestNodeAuditFailureRollsBackIssuedPair(t *testing.T) {
 	db := database(t)
-	if db.Backend() != "sqlite" {
-		t.Skip("SQLite audit trigger injection")
-	}
 	ctx := context.Background()
 	repo := db.Nodes()
 	sqlDB := db.(interface{ Database() *sql.DB }).Database()

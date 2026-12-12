@@ -3307,7 +3307,7 @@
     },
     "/api/v1/media/admin/upload/lyric": {
       "post": {
-        "description": "Publish an LRC only when its managed-object record commits atomically.\n\nThe physical file is staged/published first. Object registration and the\nsuccess audit then share one MySQL transaction. A failure before that\ntransaction commits removes the file; failures in cache invalidation after\ncommit never remove a durable, registered lyric.",
+        "description": "Publish an LRC only when its managed-object record commits atomically.\n\nThe physical file is staged/published first. Object registration and the\nsuccess audit then share one SQLite transaction. A failure before that\ntransaction commits removes the file; failures in cache invalidation after\ncommit never remove a durable, registered lyric.",
         "operationId": "upload_lyric_api_v1_media_admin_upload_lyric_post",
         "requestBody": {
           "content": {

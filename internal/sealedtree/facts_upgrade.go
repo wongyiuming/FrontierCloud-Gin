@@ -11,7 +11,7 @@ import (
 // at v2 is reported only when expectedRevision matches; after a lost response
 // the caller must re-read and reconcile, not assume an unrelated write was
 // this upgrade. This does not migrate legacy plaintext tables, WAL or backups,
-// nor does it install a product route or make a MySQL tree runtime available.
+// nor does it install a product route.
 func (s *SQLStore) UpgradeFactsToV2(ctx context.Context, objectID string, expectedRevision int64) (int64, bool, error) {
 	if !s.valid() || ctx == nil || !hexID(objectID) || objectID == s.rootID || expectedRevision < 1 {
 		return 0, false, ErrInvalid

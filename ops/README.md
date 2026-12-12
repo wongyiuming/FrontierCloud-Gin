@@ -2,7 +2,7 @@
 
 Python operator drivers live in scripts/ops, never inside Web. They target the
 five-node Gin inventory only (one Master, two Direct, two Relay); old ten-node
-inventories fail closed. Provision with SQLite or MySQL and verified native
+inventories fail closed. Provision with SQLite and verified native
 image seeds. Heavy acceptance remains on the development host, not hosted CI.
 
 Changing these repository files does not modify an installed timer, service or

@@ -140,8 +140,7 @@ func TestMasterPromotionStableIdentityAllocationAndFollowerCapacity(t *testing.T
 	if _, err = sqlDB.Exec("UPDATE cluster_compute_members SET enabled=1,worker_slots=4,available_slots=3,cpu_percent=29,memory_available_bytes=1024,capabilities=? WHERE member_id=?", legacyCapabilities, memberID); err != nil {
 		t.Fatal(err)
 	}
-	// MySQL JSON storage can normalize whitespace at INSERT time; preserve
-	// the driver's stored representation, rather than the fixture's spelling.
+
 	var storedCapabilities string
 	if err = sqlDB.QueryRow("SELECT capabilities FROM cluster_compute_members WHERE member_id=?", memberID).Scan(&storedCapabilities); err != nil {
 		t.Fatal(err)
@@ -230,9 +229,6 @@ func TestFollowerConfigurationPreservesReservationsAndBackupReady(t *testing.T) 
 
 func TestPromotionAuditFailureRollsBackRoleCatalogAndAllocation(t *testing.T) {
 	db := database(t)
-	if db.Backend() != "sqlite" {
-		t.Skip("SQLite audit fault injection")
-	}
 	ctx := context.Background()
 	sqlDB := db.(interface{ Database() *sql.DB }).Database()
 	nodes := db.Nodes()

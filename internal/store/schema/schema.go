@@ -21,9 +21,6 @@ func Initialize(ctx context.Context, db *sql.DB, backend string) error {
 	if err != nil {
 		return err
 	}
-	if backend == "mysql" {
-		return initializeMySQL(ctx, db, statements)
-	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -241,35 +238,4 @@ func checkEmptyTree(ctx context.Context, conn *sql.Conn, statements []string, re
 		}
 	}
 	return nil
-}
-
-// MySQL is used by isolated repository tests. The product deployment selects SQLite.
-func initializeMySQL(ctx context.Context, db *sql.DB, statements []string) error {
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	var acquired int
-	if err = conn.QueryRowContext(ctx, "SELECT GET_LOCK(CONCAT('fc-schema:', LEFT(SHA2(DATABASE(),256),48)), 60)").Scan(&acquired); err != nil || acquired != 1 {
-		return fmt.Errorf("cannot acquire schema lock: %v", err)
-	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT RELEASE_LOCK(CONCAT('fc-schema:', LEFT(SHA2(DATABASE(),256),48)))")
-	var tables int
-	if err = conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()").Scan(&tables); err != nil {
-		return err
-	}
-	if tables != 0 {
-		return requireCurrent(ctx, conn)
-	}
-	for _, ddl := range statements {
-		if _, err = conn.ExecContext(ctx, ddl); err != nil {
-			return err
-		}
-	}
-	if _, err = conn.ExecContext(ctx, "INSERT INTO ip_security_projection(singleton) VALUES (1)"); err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, "INSERT INTO frontiercloud_schema VALUES (1, ?, ?)", migrations.Generation, time.Now().Unix())
-	return err
 }

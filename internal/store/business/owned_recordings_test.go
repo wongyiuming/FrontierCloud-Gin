@@ -144,9 +144,7 @@ func TestOwnedRecordingQuotaReplayPhysicalDeletionAndUnusedTicketTombstone(t *te
 	// The real-driver suite shares a disposable DB. Earlier standalone media
 	// objects legitimately block Follower revocation; do not delete those rows
 	// just to make this ownership-tombstone test pass.
-	if db.Backend() == "sqlite" {
-		if e = nodes.RevokeRelationship(ctx, relID, false, store.NodeAudit{}); e != nil {
-			t.Fatal("empty Follower cannot revoke", e)
-		}
+	if e = nodes.RevokeRelationship(ctx, relID, false, store.NodeAudit{}); e != nil {
+		t.Fatal("empty Follower cannot revoke", e)
 	}
 }

@@ -15,19 +15,15 @@ import (
 
 const activePeerAddress = "SELECT 1 FROM node_relationships WHERE direction='downstream' AND state='active' AND verified_peer_ip="
 
-func protectedPeer(ctx context.Context, q queryer, ip string) (bool,error) {
-    var protected bool
-    err:=q.QueryRowContext(ctx,"SELECT EXISTS("+activePeerAddress+"?)",ip).Scan(&protected)
-    return protected,err
+func protectedPeer(ctx context.Context, q queryer, ip string) (bool, error) {
+	var protected bool
+	err := q.QueryRowContext(ctx, "SELECT EXISTS("+activePeerAddress+"?)", ip).Scan(&protected)
+	return protected, err
 }
 
 func (r *Repository) lockIP(ctx context.Context, q queryer, ip string) error {
 	query := "INSERT INTO ip_security_locks(ip_address) VALUES (?)"
-	if r.backend == "sqlite" {
-		query += " ON CONFLICT(ip_address) DO UPDATE SET ip_address=excluded.ip_address"
-	} else {
-		query += " ON DUPLICATE KEY UPDATE ip_address=VALUES(ip_address)"
-	}
+	query += " ON CONFLICT(ip_address) DO UPDATE SET ip_address=excluded.ip_address"
 	if _, err := q.ExecContext(ctx, query, ip); err != nil {
 		return err
 	}
@@ -52,7 +48,7 @@ func (r *Repository) IPBlock(ctx context.Context, ip string) (*store.IPBan, erro
 	var id int64
 	var kind string
 	var expiry sqlDate
-	err := r.db.QueryRowContext(ctx, "SELECT id,ban_kind,expires_at FROM ip_auto_ban_events WHERE ip_address=? AND status='active' AND expires_at>? AND NOT EXISTS(SELECT 1 FROM ip_permanent_whitelist WHERE ip_address=?) AND NOT EXISTS("+activePeerAddress+"?) ORDER BY banned_at DESC,id DESC LIMIT 1", ip, timestamp(time.Now()), ip,ip).Scan(&id, &kind, &expiry)
+	err := r.db.QueryRowContext(ctx, "SELECT id,ban_kind,expires_at FROM ip_auto_ban_events WHERE ip_address=? AND status='active' AND expires_at>? AND NOT EXISTS(SELECT 1 FROM ip_permanent_whitelist WHERE ip_address=?) AND NOT EXISTS("+activePeerAddress+"?) ORDER BY banned_at DESC,id DESC LIMIT 1", ip, timestamp(time.Now()), ip, ip).Scan(&id, &kind, &expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -104,9 +100,11 @@ func (r *Repository) recordInvalidSecurityEvent(ctx context.Context, ip, action,
 		if err := r.lockIP(ctx, q, ip); err != nil {
 			return err
 		}
-		protected,err:=protectedPeer(ctx,q,ip)
-        if err!=nil || protected {return err}
-        var whitelisted int
+		protected, err := protectedPeer(ctx, q, ip)
+		if err != nil || protected {
+			return err
+		}
+		var whitelisted int
 		err = q.QueryRowContext(ctx, "SELECT 1 FROM ip_permanent_whitelist WHERE ip_address=?"+r.lock(), ip).Scan(&whitelisted)
 		if err == nil {
 			count = 0
@@ -127,11 +125,7 @@ func (r *Repository) recordInvalidSecurityEvent(ctx context.Context, ip, action,
 			return err
 		}
 		query := "INSERT INTO ip_security_summary(ip_address,attack_count,last_attack_at) VALUES (?,1,?)"
-		if r.backend == "sqlite" {
-			query += " ON CONFLICT(ip_address) DO UPDATE SET attack_count=ip_security_summary.attack_count+1,last_attack_at=MAX(COALESCE(last_attack_at,excluded.last_attack_at),excluded.last_attack_at)"
-		} else {
-			query += " ON DUPLICATE KEY UPDATE attack_count=attack_count+1,last_attack_at=GREATEST(COALESCE(last_attack_at,VALUES(last_attack_at)),VALUES(last_attack_at))"
-		}
+		query += " ON CONFLICT(ip_address) DO UPDATE SET attack_count=ip_security_summary.attack_count+1,last_attack_at=MAX(COALESCE(last_attack_at,excluded.last_attack_at),excluded.last_attack_at)"
 		if _, err := q.ExecContext(ctx, query, ip, timestamp(now)); err != nil {
 			return err
 		}
@@ -199,11 +193,16 @@ func (r *Repository) SetIPPolicy(ctx context.Context, ip, action, note string, a
 		now := time.Now().UTC()
 		stamp := timestamp(now)
 		ipAction := ""
-		if action=="whitelist_remove" || action=="reban" || action=="permanent_ban" {
-            protected,err:=protectedPeer(ctx,q,ip)
-            if err!=nil {return err}; if protected {return store.ErrPolicy}
-        }
-        switch action {
+		if action == "whitelist_remove" || action == "reban" || action == "permanent_ban" {
+			protected, err := protectedPeer(ctx, q, ip)
+			if err != nil {
+				return err
+			}
+			if protected {
+				return store.ErrPolicy
+			}
+		}
+		switch action {
 		case "unban":
 			if _, err := q.ExecContext(ctx, "UPDATE ip_auto_ban_events SET status='unbanned',released_at=?,released_by_session_hash=? WHERE ip_address=? AND status='active'", stamp, optional(audit.SessionHash), ip); err != nil {
 				return err
@@ -211,11 +210,7 @@ func (r *Repository) SetIPPolicy(ctx context.Context, ip, action, note string, a
 			ipAction = "unban"
 		case "whitelist":
 			query := "INSERT INTO ip_permanent_whitelist(ip_address,created_at,created_by_session_hash,note) VALUES (?,?,?,?)"
-			if r.backend == "sqlite" {
-				query += " ON CONFLICT(ip_address) DO UPDATE SET note=excluded.note"
-			} else {
-				query += " ON DUPLICATE KEY UPDATE note=VALUES(note)"
-			}
+			query += " ON CONFLICT(ip_address) DO UPDATE SET note=excluded.note"
 			if _, err := q.ExecContext(ctx, query, ip, stamp, optional(audit.SessionHash), bounded(note, 255)); err != nil {
 				return err
 			}

@@ -102,9 +102,6 @@ func TestMasterUploadRequiresHeldOwnerFenceWhenMarked(t *testing.T) {
 		t.Fatal("marker replacement", err)
 	}
 	trigger := `CREATE TRIGGER fail_master_owner BEFORE INSERT ON media_objects BEGIN SELECT RAISE(ABORT,'fixture'); END`
-	if db.Backend() == "mysql" {
-		trigger = `CREATE TRIGGER fail_master_owner BEFORE INSERT ON media_objects FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'`
-	}
 	if _, err = raw.ExecContext(ctx, trigger); err != nil {
 		t.Fatal(err)
 	}

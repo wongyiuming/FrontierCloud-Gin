@@ -54,7 +54,7 @@ links the verified cases and hashes of their original reports:
 | Acceptance | Recorded evidence |
 | --- | --- |
 | Seven compiled-`fc` protection cases; existing bytes/resources unchanged | The `guards` section of the [third run](audits/2026-10-12-installation-native-third.json) |
-| Master SQLite/MySQL, Direct/Relay, actual pull failure | Five completed cases in the [fifth run](audits/2026-10-12-installation-native-fifth.json) |
+| Master SQLite, Direct/Relay, actual pull failure | Five completed cases in the [fifth run](audits/2026-10-12-installation-native-fifth.json) |
 | Actual CA rejection; prepared receipt/vault key preserved; repeated install refused before pull/up | The [sixth run](audits/2026-10-12-installation-native-sixth.json) |
 | Readiness mismatch, stale observation, pending CA rejection, retained failure state | [Final operator race suite](audits/2026-10-12-installation-readiness-race-final.txt) |
 

@@ -79,9 +79,6 @@ func TestOpaquePublishedReceiptIsPinnedAndDoesNotSettle(t *testing.T) {
 	}
 	raw := db.(interface{ Database() *sql.DB }).Database()
 	trigger := `CREATE TRIGGER fail_publish_receipt BEFORE UPDATE ON sealed_tree_capacity_scopes BEGIN SELECT RAISE(ABORT,'fixture'); END`
-	if db.Backend() == "mysql" {
-		trigger = `CREATE TRIGGER fail_publish_receipt BEFORE UPDATE ON sealed_tree_capacity_scopes FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'`
-	}
 	if _, err = raw.Exec(trigger); err != nil {
 		t.Fatal(err)
 	}
@@ -131,9 +128,6 @@ func TestOpaquePublishedReceiptIsPinnedAndDoesNotSettle(t *testing.T) {
 		}
 		defer tx.Rollback()
 		lock := ""
-		if db.Backend() == "mysql" {
-			lock = " FOR UPDATE"
-		}
 		return opaqueledger.VerifyPublished(ctx, tx, key, proofVault, proof, sig, lock)
 	}
 	if err := verifyReceipt(receipt, signature, v); err != nil {
@@ -336,9 +330,6 @@ func TestOpaquePublishedReceiptRejectsRepairedOwner(t *testing.T) {
 		}
 		defer tx.Rollback()
 		lock := ""
-		if db.Backend() == "mysql" {
-			lock = " FOR UPDATE"
-		}
 		return opaqueledger.VerifyPublished(ctx, tx, key, v, receipt, signature, lock)
 	}
 	if err := verifyOwner(); err != nil {
@@ -374,9 +365,6 @@ func TestOpaquePublishedReceiptRejectsRepairedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	lock := ""
-	if db.Backend() == "mysql" {
-		lock = " FOR UPDATE"
-	}
 	if already, e := opaqueledger.SettlePublished(ctx, tx, key, treeKey, v, receipt, signature, lock); e != nil || already {
 		tx.Rollback()
 		t.Fatal("follower settlement or scope encoding failed", e)

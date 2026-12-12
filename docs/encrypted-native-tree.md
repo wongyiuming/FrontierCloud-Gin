@@ -80,7 +80,7 @@ Name records written by the experimental v2 format use fixed 4096-byte
 component padding and accept up to 1024 Unicode scalar values; v1 records
 remain readable with their original 1024-byte envelope. The version and its
 coarse padding bucket are observable. Complete-path and subtree move limits,
-the source's MySQL character-count semantics and old-record recovery must be
+character-count semantics and old-record recovery must be
 verified before migration; supporting a component in isolation is not proof
 that every historical path can be imported.
 
@@ -135,7 +135,7 @@ copies, does not fence subsequent writes, and always reports runtime not ready.
 Large datasets require a separate resumable, fenced inventory design rather
 than raising the cap blindly. The explicit local command is
 `frontiercloud sealed-tree-inventory`; it opens an existing SQLite store in
-read-only mode or uses read-only MySQL queries/transactions, validates the
+read-only mode, validates the
 existing Master/Standalone identity, and does not initialize a
 database or tree. It must be invoked at an appropriate idle point and its
 result is informational only; it does not hold a migration fence after return.
@@ -236,9 +236,7 @@ the read fence and reauthenticate each intent when publishing. Other platforms
 fail closed; filesystem or node compromise can invalidate any later read. This
 single-filesystem experiment does not establish remote-node receipts, ownership
 or authorization, quota, or clustered durability, and must not be enabled in
-the application. The product's SQLite and MySQL schemas have dormant, checked
-tree tables, but startup rejects nonempty tree state; the prototype itself has
-no MySQL runtime store, product route, eviction or backup format. Synthetic tests exercise
+the application. The prototype is separate from the SQLite runtime. Synthetic tests exercise
 tampering, binary Unicode distinctions, fixed-size records, concurrent writers,
 crash rollback and scanning synthetic SQLite/WAL files for plaintext.
 
@@ -290,8 +288,7 @@ gate for every legacy writer or offline command. If the root commits but its
 private identity binding or tree fence is missing, the experiment refuses to
 recreate them and maintenance must remain enabled; no automatic crash repair
 journal exists. Whole-database rollback, non-cooperating path ABA and writers
-on other hosts remain outside that local maintenance proof. MySQL tree runtime
-and its cross-host fence are not implemented.
+on other hosts remain outside that local maintenance proof.
 
 The unpublished SQLite transaction experiment can verify a pinned owner
 receipt and finalize a tree pending row together with reserved-to-used

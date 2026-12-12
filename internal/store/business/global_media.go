@@ -355,8 +355,7 @@ func (r *Repository) FinalizeRecoveredUpload(ctx context.Context, id, objectID s
 		return result, nodeConflict("invalid recovered upload receipt")
 	}
 	err = r.legacyWrite(ctx, func(q queryer) error {
-		// Match all other reservation writes: identity, upload, then member.
-		// Locking the upload first can deadlock MySQL with normal finalize.
+
 		if _, err := readNode(ctx, q, r.lock()); err != nil {
 			return err
 		}
@@ -398,9 +397,7 @@ func (r *Repository) finalizeUpload(ctx context.Context, q queryer, id, objectID
 		return err
 	}
 	if v.State == "complete" {
-		// A preceding marker read may have established a MySQL repeatable-read
-		// snapshot before the node/upload locks were acquired. The completed
-		// placement must be read at the same current version as those locks.
+
 		*result, err = scanGlobal(q.QueryRowContext(ctx, "SELECT "+globalColumns+globalTables+" WHERE g.media_id=?"+r.lock(), v.MediaID))
 		if err != nil {
 			return err

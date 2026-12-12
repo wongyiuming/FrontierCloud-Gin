@@ -317,7 +317,7 @@ func (r *Repository) reserveOpaqueCapacityTx(ctx context.Context, q queryer, key
 			return store.ErrNodeState
 		}
 		if intent.Bytes == 0 {
-			// Do not depend on MySQL reporting an affected row for an unchanged
+			// Do not depend on the driver reporting an affected row for an unchanged
 			// zero-byte counter. The locked member, intent and account still
 			// commit atomically; no physical capacity is claimed as freed.
 			return nil

@@ -2,9 +2,7 @@
 
 ## Supported combinations
 
-Only Gin/Go serves the backend and certificate controller. The default is Gin + SQLite; the
-only database alternative is Gin + MySQL. .env selects DB_TYPE and the MySQL
-Compose overlay; it does not migrate existing data. Python deployment is
+Only Gin/Go serves the backend and certificate controller. SQLite is the only database engine. Python deployment is
 prohibited. The retired application tree app/, main.py, updater/server.py and
 updater/release_evidence.py, including illustrative code, are removed. The unused
 Python migration package marker is removed; Go migration code and schema assets
@@ -39,12 +37,12 @@ and the [dated repair audit](audits/2026-10-08-native-repairs.md).
 | Pair/role/heartbeat/resource transport | internal/node, five-node native matrix |
 | Backup/protocol/token/capabilities | internal/backup, internal/protocol, protocol/v2/vectors |
 | Release proof/manual upgrade/recovery | internal/release, internal/operator, native operator acceptance |
-| HTTP black-box in Python | tests/test_gin_http.py, both SQLite/MySQL real native processes |
+| HTTP black-box in Python | tests/test_gin_http.py, native SQLite processes |
 | Browser/UI/continuous audio | retained Python UI contracts, JS smoke, isolated real Chromium |
 
 The HTTP driver starts its own native binary, fresh temporary data/secrets and
 loopback listener. It accepts no production target URL. scripts/test-native-api.sh
-owns disposable Redis/MySQL containers and runs it for both database choices.
+uses disposable Redis for SQLite acceptance.
 Full Go tests include transaction rollback, media mutation races, persisted
 identity, security and transport failures rather than substituting source-string
 assertions for runtime behavior.
@@ -61,8 +59,7 @@ python3 tests/operator_recovery_acceptance.py --help
 ```
 
 Fleet acceptance uses exactly five native nodes: one Master, two Direct, two
-Relay, repeated with SQLite and MySQL Master selection. All storage appliances
-use embedded SQLite; MySQL is a Master/business deployment alternative. Fixtures use private CA
+Relay. All nodes use SQLite. Fixtures use private CA
 HTTPS, exact private source artifacts, disposable namespaces and independent
 data. They never reuse or stop a deployed node and never globally prune Docker.
 The release matrix retains manual upgrades and explicit recovery, business/data

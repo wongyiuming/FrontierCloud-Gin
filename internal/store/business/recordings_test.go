@@ -63,21 +63,19 @@ func TestRecordingQuotaConcurrentFinalizeDeletionAndCrashStates(t *testing.T) {
 	id := <-ids
 	digest := strings.Repeat("b", 64)
 	receipt := store.RecordingReceipt{ID: id, Bytes: 1024 * 1024, SHA256: digest, Metadata: &store.RecordingMetadata{Title: "本地尾部标题", Lyrics: []store.RecordingLyric{{Time: 1.2, Text: "歌词"}}}}
-	if db.Backend() == "sqlite" {
-		if _, e = raw.Exec("CREATE TRIGGER recording_finalize_audit_failure BEFORE INSERT ON karaoke_audit_log WHEN NEW.action='recording-finalize' BEGIN SELECT RAISE(ABORT,'audit fixture'); END"); e != nil {
-			t.Fatal(e)
-		}
-		err := repo.FinalizeRecording(ctx, user.ID, id, receipt, audit)
-		if _, e = raw.Exec("DROP TRIGGER recording_finalize_audit_failure"); e != nil {
-			t.Fatal(e)
-		}
-		if err == nil {
-			t.Fatal("audit failure not propagated")
-		}
-		row, e := repo.Recording(ctx, id)
-		if e != nil || row.State != "pending" || row.SHA256 != nil {
-			t.Fatal("failed audit committed publication", row, e)
-		}
+	if _, e = raw.Exec("CREATE TRIGGER recording_finalize_audit_failure BEFORE INSERT ON karaoke_audit_log WHEN NEW.action='recording-finalize' BEGIN SELECT RAISE(ABORT,'audit fixture'); END"); e != nil {
+		t.Fatal(e)
+	}
+	err := repo.FinalizeRecording(ctx, user.ID, id, receipt, audit)
+	if _, e = raw.Exec("DROP TRIGGER recording_finalize_audit_failure"); e != nil {
+		t.Fatal(e)
+	}
+	if err == nil {
+		t.Fatal("audit failure not propagated")
+	}
+	row, e := repo.Recording(ctx, id)
+	if e != nil || row.State != "pending" || row.SHA256 != nil {
+		t.Fatal("failed audit committed publication", row, e)
 	}
 	for range 16 {
 		wg.Go(func() {

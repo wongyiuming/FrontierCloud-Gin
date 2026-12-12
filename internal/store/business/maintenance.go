@@ -11,9 +11,6 @@ import (
 func (r *Repository) InspectMaintenance(ctx context.Context) (store.MaintenanceSnapshot, error) {
 	var empty store.MaintenanceSnapshot
 	level := sql.LevelSerializable
-	if r.backend == "mysql" {
-		level = sql.LevelRepeatableRead
-	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: level, ReadOnly: true})
 	if err != nil {
 		return empty, err

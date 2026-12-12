@@ -340,9 +340,7 @@ func TestPublicRoutingRevisionRaceAndAuditRollback(t *testing.T) {
 		t.Fatal("CAS failed", wins, value, err)
 	}
 	trigger := "CREATE TRIGGER public_routing_audit_fault BEFORE INSERT ON node_audit BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
-	if db.Backend() == "mysql" {
-		trigger = "CREATE TRIGGER public_routing_audit_fault BEFORE INSERT ON node_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='audit unavailable'"
-	} else if db.Backend() != "sqlite" {
+	if db.Backend() != "sqlite" {
 		t.Fatal("unsupported database fixture", db.Backend())
 	}
 	if _, err := raw.Exec(trigger); err != nil {

@@ -14,7 +14,7 @@ import (
 // ingress writer, tree mutation, then SQLite BEGIN IMMEDIATE. All operations
 // inside fn must be database-only and must roll back on any error. The caller
 // must supply a bounded context and authenticate the Admin independently.
-// MySQL and unconfigured Owner/tree fences fail closed until implemented.
+// Unconfigured Owner/tree fences fail closed until implemented.
 func (r *Repository) withSelectedMutation(ctx context.Context, tree *sealedtree.SQLStore, fn func(context.Context, queryer, *sealedtree.CoordinatedMutation) error) error {
 	if r == nil || ctx == nil || tree == nil || fn == nil || r.backend != "sqlite" {
 		return store.ErrNodeState

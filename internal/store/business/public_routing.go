@@ -167,13 +167,6 @@ func (r *Repository) AcquireCurrentIngress(ctx context.Context) (store.PublicIng
 
 // AcquireExistingIngress cannot lazily initialize under another held fence.
 func (r *Repository) AcquireExistingIngress(ctx context.Context) (store.PublicIngress, store.PublicIngressLease, error) {
-	if r.backend == "mysql" {
-		current, lease, err := r.acquireMySQLIngressLease(ctx)
-		if err != nil {
-			return store.PublicIngress{}, nil, err
-		}
-		return current, lease, nil
-	}
 	release, err := r.ingressLease(ctx, false)
 	if err != nil {
 		return store.PublicIngress{}, nil, err

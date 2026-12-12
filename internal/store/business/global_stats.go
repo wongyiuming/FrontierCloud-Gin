@@ -53,11 +53,7 @@ func (r *Repository) SetGlobalPreference(ctx context.Context, id string, value i
 		}
 		now := timestamp(time.Now())
 		query := "INSERT INTO media_playback_stats(media_id,media_path,play_score,preference,created_at,updated_at) VALUES (?,?,0,?,?,?)"
-		if r.backend == "sqlite" {
-			query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path,preference=excluded.preference,updated_at=excluded.updated_at"
-		} else {
-			query += " ON DUPLICATE KEY UPDATE media_path=VALUES(media_path),preference=VALUES(preference),updated_at=VALUES(updated_at)"
-		}
+		query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path,preference=excluded.preference,updated_at=excluded.updated_at"
 		if _, err = q.ExecContext(ctx, query, id, path, value, now, now); err != nil {
 			return err
 		}

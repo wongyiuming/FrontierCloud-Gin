@@ -62,9 +62,7 @@ func (r *Repository) DrainCompletedRenames(ctx context.Context, confirmation str
 				rows.Close()
 				return err
 			}
-			// MySQL JSON normalizes whitespace/key ordering. Require exact typed
-			// JSON semantics, not its textual layout; reject duplicate/unknown
-			// keys, wrong-case fields, trailing values and lossy numeric types.
+
 			value, err := protocol.ParseStrictJSON(raw, 16*1024*1024)
 			if err != nil {
 				rows.Close()

@@ -38,22 +38,12 @@ func scanMember(row rowScanner) (v store.StorageMember, err error) {
 }
 func (r *Repository) upsertMember(ctx context.Context, q queryer, v store.StorageMember, columns []string) error {
 	query := "INSERT INTO cluster_storage_members(" + memberColumns + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
-	if r.backend == "sqlite" {
-		query += " ON CONFLICT(member_id) DO UPDATE SET "
-		for i, column := range columns {
-			if i > 0 {
-				query += ","
-			}
-			query += column + "=excluded." + column
+	query += " ON CONFLICT(member_id) DO UPDATE SET "
+	for i, column := range columns {
+		if i > 0 {
+			query += ","
 		}
-	} else {
-		query += " ON DUPLICATE KEY UPDATE "
-		for i, column := range columns {
-			if i > 0 {
-				query += ","
-			}
-			query += column + "=VALUES(" + column + ")"
-		}
+		query += column + "=excluded." + column
 	}
 	_, err := q.ExecContext(ctx, query, v.ID, v.RelationshipID, v.Kind, v.Transport, v.Enabled, v.Allocation, v.Used, v.Reserved, v.PhysicalFree, v.Health, v.Writable, v.UpdatedAt)
 	return err

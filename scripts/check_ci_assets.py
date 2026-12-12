@@ -16,7 +16,7 @@ for path in (root / "protocol").rglob("*.json"):
 schema = (root / "migrations" / "schema.go").read_text(encoding="utf-8")
 generation = int(re.search(r"^const Generation = (\d+)", schema, re.M).group(1))
 basename = f"{generation:04d}-schema.json"
-for backend in ("sqlite", "mysql"):
+for backend in ("sqlite",):
     assets = root / "migrations" / backend
     assert list(assets.glob("*-schema.json")) == [assets / basename]
     document = json.loads((assets / basename).read_text(encoding="utf-8"))
