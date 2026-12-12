@@ -123,19 +123,15 @@ func (r *Replica) Read(ctx context.Context, master string, ref Reference, now ti
 	return p, nil
 }
 
-// Release removes only an exact owned copy after lifecycle expiry or a verified
-// destination move. The caller must authenticate that reason and receipt.
+// Release removes only expired ciphertext.
 func (r *Replica) Release(ctx context.Context, master string, ref Reference, expired bool, now time.Time) error {
 	if !identifier(master) || !ref.Valid() {
 		return ErrPolicy
 	}
-	q := "DELETE FROM replicas WHERE master=? AND id=? AND sha=?"
-	args := []any{master, ref.ID, ref.SHA256}
-	if expired {
-		q += " AND expires<=?"
-		args = append(args, now.Unix())
+	if !expired {
+		return ErrPolicy
 	}
-	_, e := r.db.ExecContext(ctx, q, args...)
+	_, e := r.db.ExecContext(ctx, "DELETE FROM replicas WHERE master=? AND id=? AND sha=? AND expires<=?", master, ref.ID, ref.SHA256, now.Unix())
 	if e != nil {
 		return e
 	}

@@ -13,7 +13,6 @@ import (
 
 type Remote interface {
 	Store(context.Context, Target, Reference, []byte, int64) error
-	Pull(context.Context, Target, Target, Reference, int64) error
 	Verify(context.Context, Target, Reference) error
 	Release(context.Context, Target, Reference, bool) error
 }
@@ -242,12 +241,10 @@ func (r *Runtime) step(ctx context.Context, now time.Time) {
 			return
 		}
 		ref := v.Record.Reference()
-		for _, target := range []Target{v.Remote, v.Cleanup} {
-			if target.MemberID != "" {
-				_ = r.remote.Release(ctx, target, ref, true)
-			}
+		if v.Remote.MemberID != "" {
+			_ = r.remote.Release(ctx, v.Remote, ref, true)
 		}
-		// Lifecycle expiry is independent from upload/move release. The remote
+		// Lifecycle expiry is independent from upload retries. The remote
 		// replica also expires its exact ciphertext without needing Master online.
 		deadline, stop := context.WithTimeout(context.Background(), time.Second)
 		if e = r.Catalog.ForgetExpired(deadline, ref.ID, now); e != nil {
@@ -266,19 +263,8 @@ func (r *Runtime) step(ctx context.Context, now time.Time) {
 		}
 		ref := v.Record.Reference()
 		e = nil
-		if v.Cleanup.MemberID != "" {
-			if e = r.remote.Verify(ctx, v.Remote, ref); e == nil {
-				e = r.remote.Release(ctx, v.Cleanup, ref, false)
-			}
-			if e == nil {
-				e = r.Catalog.Cleaned(ctx, ref.ID)
-			}
-		} else if v.RemoteGeneration != cfg.Generation {
-			if v.Remote.MemberID == cfg.Target.MemberID {
-				e = r.remote.Verify(ctx, cfg.Target, ref)
-			} else if v.Remote.MemberID != "" {
-				e = r.remote.Pull(ctx, cfg.Target, v.Remote, ref, time.UnixMilli(v.Record.Header.EndMillis).Add(Retention).Unix()+1)
-			} else if len(v.Ciphertext) > 0 {
+		if v.RemoteGeneration != cfg.Generation {
+			if v.Remote.MemberID == "" && len(v.Ciphertext) > 0 {
 				e = r.remote.Store(ctx, cfg.Target, ref, v.Ciphertext, time.UnixMilli(v.Record.Header.EndMillis).Add(Retention).Unix()+1)
 			} else {
 				e = ErrBlock

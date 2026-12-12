@@ -18,9 +18,9 @@ import (
 )
 
 type testRemote struct {
-	nodes         map[string]*Replica
-	pulls, stores int
-	fail          bool
+	nodes  map[string]*Replica
+	stores int
+	fail   bool
 }
 
 func TestLogSharedCatalogSnapshotAndBrowserVector(t *testing.T) {
@@ -110,17 +110,6 @@ func (r *testRemote) Store(c context.Context, t Target, ref Reference, p []byte,
 	}
 	return r.nodes[t.MemberID].Put(c, strings.Repeat("a", 32), ref, p, exp, time.Now())
 }
-func (r *testRemote) Pull(c context.Context, target, source Target, ref Reference, exp int64) error {
-	r.pulls++
-	if r.fail {
-		return ErrBlock
-	}
-	p, e := r.nodes[source.MemberID].Read(c, strings.Repeat("a", 32), ref, time.Now())
-	if e != nil {
-		return e
-	}
-	return r.nodes[target.MemberID].Put(c, strings.Repeat("a", 32), ref, p, exp, time.Now())
-}
 func (r *testRemote) Verify(c context.Context, t Target, ref Reference) error {
 	_, e := r.nodes[t.MemberID].Read(c, strings.Repeat("a", 32), ref, time.Now())
 	return e
@@ -132,7 +121,7 @@ func (r *testRemote) Release(c context.Context, t Target, ref Reference, expired
 	return r.nodes[t.MemberID].Release(c, strings.Repeat("a", 32), ref, expired, time.Now())
 }
 
-func TestLogCatalogRestartAndDirectMoveWithoutMasterBytes(t *testing.T) {
+func TestLogCatalogRestartAndFixedDestination(t *testing.T) {
 	ctx := context.Background()
 	key, _ := vault.New(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
 	root := t.TempDir()
@@ -217,46 +206,23 @@ func TestLogCatalogRestartAndDirectMoveWithoutMasterBytes(t *testing.T) {
 	if !c.UsesNode(ctx, a.MemberID) {
 		t.Fatal("archive node lost protection")
 	}
-	_, e = c.Configure(ctx, b, cfg.Generation)
+	if _, e = c.Configure(ctx, b, cfg.Generation); !errors.Is(e, ErrPolicy) {
+		t.Fatal("destination change accepted", e)
+	}
+	r.step(ctx, now.Add(2*time.Minute))
+	if !c.UsesNode(ctx, a.MemberID) || c.UsesNode(ctx, b.MemberID) || remote.stores != 1 {
+		t.Fatal("changed archive ownership")
+	}
+	if err := one.Release(ctx, strings.Repeat("a", 32), v.Record.Reference(), false, now); !errors.Is(err, ErrPolicy) {
+		t.Fatal("early release allowed")
+	}
+	p, e := one.Read(ctx, strings.Repeat("a", 32), v.Record.Reference(), now)
 	if e != nil {
 		t.Fatal(e)
 	}
-	remote.fail = true
-	r.step(ctx, now)
-	retained, e := c.Entry(ctx, v.Record.Header.ID)
-	if e != nil || retained.Remote != a {
-		t.Fatal("failed move lost old placement")
-	}
-	if _, e = one.Read(ctx, strings.Repeat("a", 32), v.Record.Reference(), now); e != nil {
-		t.Fatal("failed move removed source")
-	}
-	remote.fail = false
-	r.step(ctx, now.Add(2*time.Minute))
-	if err := c.Retry(ctx, id, now); err != nil {
-		t.Fatal(err)
-	}
-	r.step(ctx, now.Add(2*time.Minute))
-	checkRetryCleared()
-	if remote.stores != 1 || remote.pulls < 1 {
-		t.Fatal("move used Master cached bytes instead of source pull", remote.stores, remote.pulls)
-	}
-	final, e := c.Entry(ctx, v.Record.Header.ID)
-	if e != nil || final.Remote != b || final.Cleanup.MemberID != "" {
-		t.Fatal("move cleanup not committed", e)
-	}
-	if _, e = one.Read(ctx, strings.Repeat("a", 32), v.Record.Reference(), now); e == nil {
-		t.Fatal("old owned copy retained after successful move")
-	}
-	p, e := two.Read(ctx, strings.Repeat("a", 32), v.Record.Reference(), now)
-	if e != nil {
-		t.Fatal(e)
-	}
-	plain, e := OpenForMaster(key, final.Record, p)
+	plain, e := OpenForMaster(key, v.Record, p)
 	if e != nil || !bytes.Equal(plain, raw) {
-		t.Fatal("move changed log contents", e)
-	}
-	if c.UsesNode(ctx, a.MemberID) || !c.UsesNode(ctx, b.MemberID) {
-		t.Fatal("node protection did not follow placement")
+		t.Fatal("archive contents changed", e)
 	}
 	for _, suffix := range []string{"", "-wal"} {
 		p, e := os.ReadFile(filepath.Join(root, ".log-archive/catalog.sqlite") + suffix)

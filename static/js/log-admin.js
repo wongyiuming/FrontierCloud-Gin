@@ -35,16 +35,16 @@
         }
         const selected = current.configuration.target?.member_id;
         if(selected&&!Array.from(selector.options).some(o=>o.value===selected)){const option=new Option(`${current.configuration.target.origin}（当前不可选，已有日志保留）`,selected);option.disabled=true;selector.add(option)}
-        selector.value=selected||'';$('logConfigure').textContent=current.configuration.enabled?'移动日志节点':'启用日志节点';
+        selector.value=selected||'';$('logConfigure').textContent=current.configuration.enabled?'日志节点已固定':'启用日志节点';selector.disabled=current.configuration.enabled;$('logConfigure').disabled=current.configuration.enabled;
         const q=current.queue,c=current.capture;
-        $('logHealth').textContent=`${current.configuration.enabled?'已启用':'未启用；现有日志周期保持原样'} · 加密块 ${q.records} · 加密缓冲 ${q.durable_pending} 类 · 主站日志预算 ${(q.used_bytes/1048576).toFixed(1)} / ${q.budget_bytes/1048576} MiB · 待归档/移动 ${q.pending} · 失败待重试 ${q.failed} · 本进程丢弃 ${c.dropped_this_process} · ${c.last_error||'状态正常'} · ${current.idle.can_run?'闲时可执行':'等待业务空闲'}`;
+        $('logHealth').textContent=`${current.configuration.enabled?'已启用':'未启用；现有日志周期保持原样'} · 加密块 ${q.records} · 加密缓冲 ${q.durable_pending} 类 · 主站日志预算 ${(q.used_bytes/1048576).toFixed(1)} / ${q.budget_bytes/1048576} MiB · 待归档 ${q.pending} · 失败待重试 ${q.failed} · 本进程丢弃 ${c.dropped_this_process} · ${c.last_error||'状态正常'} · ${current.idle.can_run?'闲时可执行':'等待业务空闲'}`;
         const type=$('logType'),chosen=type.value;type.replaceChildren(new Option('请选择日志类型',''));for(const kind of current.types)type.add(new Option(labels[kind]||kind,kind));type.value=chosen||'access';syncQuery();
     }
     $('logConfigure').onclick=async()=>{
         const choice=$('logDestination').selectedOptions[0];if(!choice?.value||choice.disabled){$('logHealth').textContent='请选择在线且通过直连验证的节点';return}
         const member=choice.value;
-        if(!confirm(`确认${status.configuration.enabled?'移动':'启用'}日志节点？\n${$('logDestination').selectedOptions[0].text}\n仅在闲时传输密文，验证完成前保留来源。`))return;
-        $('logConfigure').disabled=true;try{await api(root+'/configure',{method:'POST',headers:requestHeaders(),body:JSON.stringify({member_id:member,generation,confirm:true})});await refresh()}catch(e){$('logHealth').textContent=e.message}finally{$('logConfigure').disabled=false}
+        if(!confirm(`确认启用并永久固定日志节点？\n${$('logDestination').selectedOptions[0].text}\n仅在闲时传输密文，验证完成前保留来源。`))return;
+        $('logConfigure').disabled=true;try{await api(root+'/configure',{method:'POST',headers:requestHeaders(),body:JSON.stringify({member_id:member,generation,confirm:true})});await refresh()}catch(e){$('logHealth').textContent=e.message}finally{$('logConfigure').disabled=!!status?.configuration.enabled}
     };
     function cancel(clear=true){run++;worker?.terminate();worker=null;$('logCancel').disabled=true;if(clear)$('logResults').textContent='';syncQuery()}
     $('logCancel').onclick=()=>{cancel();$('logQueryStatus').textContent='已取消，查询结果与临时密钥已清空'};

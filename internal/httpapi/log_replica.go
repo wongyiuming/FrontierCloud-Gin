@@ -34,14 +34,6 @@ func (r *logRemote) Store(ctx context.Context, t logarchive.Target, ref logarchi
 	_, e := r.node.LogArchiveCall(ctx, t, map[string]any{"action": "put", "reference": ref, "payload": p, "expires": expires})
 	return e
 }
-func (r *logRemote) Pull(ctx context.Context, target, source logarchive.Target, ref logarchive.Reference, expires int64) error {
-	grant, e := r.node.LogReadGrant(ctx, source, ref, target.Origin)
-	if e != nil {
-		return e
-	}
-	_, e = r.node.LogArchiveCall(ctx, target, map[string]any{"action": "pull", "reference": ref, "source_origin": source.Origin, "grant": grant, "expires": expires, "audience": target.Origin})
-	return e
-}
 func (r *logRemote) Verify(ctx context.Context, t logarchive.Target, ref logarchive.Reference) error {
 	_, e := r.node.LogArchiveCall(ctx, t, map[string]any{"action": "verify", "reference": ref})
 	return e
@@ -226,9 +218,6 @@ func RegisterLogReplica(router *gin.Engine, settings config.Config, resolver *ne
 			Reference logarchive.Reference `json:"reference"`
 			Payload   []byte               `json:"payload"`
 			Expires   int64                `json:"expires"`
-			Source    string               `json:"source_origin"`
-			Grant     node.Envelope        `json:"grant"`
-			Audience  string               `json:"audience"`
 			Expired   bool                 `json:"expired"`
 		}
 		decoder := json.NewDecoder(strings.NewReader(string(body)))
@@ -260,12 +249,6 @@ func RegisterLogReplica(router *gin.Engine, settings config.Config, resolver *ne
 		switch value.Action {
 		case "put":
 			e = store.Put(c.Request.Context(), rel.PeerID, value.Reference, value.Payload, value.Expires, time.Now())
-		case "pull":
-			var p []byte
-			p, e = fetchLogCiphertext(c.Request.Context(), value.Source, value.Audience, value.Grant, value.Reference)
-			if e == nil {
-				e = store.Put(c.Request.Context(), rel.PeerID, value.Reference, p, value.Expires, time.Now())
-			}
 		case "verify":
 			_, e = store.Read(c.Request.Context(), rel.PeerID, value.Reference, time.Now())
 		case "release":

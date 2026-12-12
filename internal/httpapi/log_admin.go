@@ -68,11 +68,15 @@ func RegisterAdminLogs(router *gin.Engine, a *Admin, service *node.Service, logs
 			Confirm    bool   `json:"confirm"`
 		}
 		if !smallStrictJSON(c, &request) || !request.Confirm {
-			detail(c, 422, "请选择直连日志节点并确认启用或移动")
+			detail(c, 422, "请选择直连日志节点并确认启用")
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
 		defer cancel()
+		if logs.Enabled() || request.Generation != 0 {
+			detail(c, 409, "日志节点已固定，无法更换")
+			return
+		}
 		target, e := service.LogArchiveTarget(ctx, request.MemberID)
 		if e != nil {
 			nodeAdminError(c, e)
@@ -90,7 +94,7 @@ func RegisterAdminLogs(router *gin.Engine, a *Admin, service *node.Service, logs
 		}
 		logs.Capture(logarchive.Audit, map[string]any{"action": "log_destination_selected", "node_id": target.MemberID, "generation": cfg.Generation})
 		service.Wake()
-		c.JSON(200, gin.H{"configuration": cfg, "state": "queued", "detail": "已保存日志节点；已有日志仅在闲时复制、验证并提交新位置，完成前保留来源"})
+		c.JSON(200, gin.H{"configuration": cfg, "state": "queued", "detail": "已固定日志节点，日志将在闲时加密归档"})
 	})
 	group.POST("/query", func(c *gin.Context) {
 		var request struct {

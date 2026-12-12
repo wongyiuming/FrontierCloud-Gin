@@ -288,6 +288,14 @@ separate badge and does not determine the transport color.
 Follower details may show system-wide CPU and memory from recent signed
 heartbeats. Missing samples are omitted and cannot affect reachability.
 
+### Fixed log archive destination
+
+An administrator can enable one verified Direct archive destination once.
+It remains Direct and cannot be replaced. There is no node-to-node archive
+copy or early remote deletion. Master retains local ciphertext for its
+configured window and releases it only after verification. Lifecycle expiry
+continues independently.
+
 ## Deployment version and data ownership
 
 An installation runs one pinned release. Initialization creates only that
