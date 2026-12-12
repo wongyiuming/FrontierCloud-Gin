@@ -73,18 +73,18 @@ func NewSelectedDirectReceiver(ctx context.Context, service *Service, fence *own
 }
 
 func (r *SelectedDirectReceiver) valid(ctx context.Context) bool {
-	if r == nil || ctx == nil || ctx.Err() != nil || r.service == nil || r.service.repo == nil || r.service.identity == nil || r.fence == nil || !sameLegacyVolume(r.service.volume, r.volume) {
+	if r == nil || ctx == nil || ctx.Err() != nil || r.service == nil || r.service.repo == nil || r.service.identity == nil || r.fence == nil || !sameSelectedVolume(r.service.volume, r.volume) {
 		return false
 	}
 	v, ok := r.volume.(interface {
-		VerifyLegacyOwnerVolume(context.Context, store.NodeRepository, *Identity, *ownerfence.Fence) error
+		VerifySelectedOwnerVolume(context.Context, store.NodeRepository, *Identity, *ownerfence.Fence) error
 		InventoryRoot() *os.Root
 	})
-	return ok && v.InventoryRoot() != nil && v.VerifyLegacyOwnerVolume(ctx, r.service.repo, r.service.identity, r.fence) == nil
+	return ok && v.InventoryRoot() != nil && v.VerifySelectedOwnerVolume(ctx, r.service.repo, r.service.identity, r.fence) == nil
 }
 
 func (r *SelectedDirectReceiver) ReadyFor(service *Service, volume any) bool {
-	return r != nil && service != nil && r.service == service && sameLegacyVolume(r.volume, volume) && sameLegacyVolume(service.volume, volume)
+	return r != nil && service != nil && r.service == service && sameSelectedVolume(r.volume, volume) && sameSelectedVolume(service.volume, volume)
 }
 
 func (r *SelectedDirectReceiver) Receive(ctx context.Context, token, origin string, deadline selectedupload.ReadDeadline, body io.ReadCloser, maximum time.Duration) (protocol.OpaqueCapacityReceipt, string, error) {

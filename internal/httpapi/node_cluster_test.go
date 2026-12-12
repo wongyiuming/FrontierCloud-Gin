@@ -42,8 +42,6 @@ type clusterHTTP struct {
 	mediaReadHook    func(string)
 	controlHook      func(string, http.Header, []byte)
 	dropControlReply func(string) bool
-	legacyTLSClient  *http.Client
-	legacyTLSURL     string
 }
 
 func (t *clusterHTTP) MediaReadRange(ctx context.Context, origin, objectID, resourceID, owner, token string, size, start, end int64) ([]byte, error) {
@@ -160,30 +158,6 @@ func (t *clusterHTTP) Request(ctx context.Context, origin, route, method string,
 	if t.controlHook != nil {
 		t.controlHook(route, r.Header.Clone(), append([]byte(nil), raw...))
 	}
-	if t.legacyTLSClient != nil && (route == protocol.LegacyReadDrainPath || route == protocol.LegacyReadEnrollmentPath || route == protocol.LegacyReadStatusPath) {
-		actual, err := http.NewRequestWithContext(ctx, method, t.legacyTLSURL+route, bytes.NewReader(raw))
-		if err != nil {
-			return nil, err
-		}
-		actual.Header = r.Header.Clone()
-		response, err := t.legacyTLSClient.Do(actual)
-		if err != nil {
-			return nil, err
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("control status %d", response.StatusCode)
-		}
-		body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-		if err != nil {
-			return nil, err
-		}
-		var result map[string]any
-		if err = controlJSON(body, &result); err != nil {
-			return nil, err
-		}
-		return result, nil
-	}
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, r)
 	if w.Code != 200 {
@@ -296,6 +270,7 @@ func clusterFixtureRoots(t *testing.T, origin string, transport *clusterHTTP, em
 	RegisterNodeControl(router, public.settings, resolver, service, nil, nil, nil)
 	RegisterNodeMedia(router, public.settings, resolver, service, public.media)
 	RegisterNodeStorage(router, public.settings, resolver, service, public.media)
+	registerInventoryFixtureUploads(router, public.settings, resolver, service, public.media)
 	var privateRecordings *recording.Storage
 	if len(withRecordings) > 0 && withRecordings[0] {
 		privateRecordings, err = recording.New(recordingRoot, db.Recordings(), db.Nodes())
@@ -817,7 +792,7 @@ func TestHostPolicyPairedRoundTrip(t *testing.T) {
 				t.Fatalf("signed policy got %q generation %d, want %q generation %d: %v", got, remoteGeneration, want, generation, err)
 			}
 			const address = "198.51.100.19"
-			if err := follower.ReportHostObservation(ctx,"udp", netip.MustParseAddr(address), 33001); err != nil {
+			if err := follower.ReportHostObservation(ctx, "udp", netip.MustParseAddr(address), 33001); err != nil {
 				t.Fatal(err)
 			}
 			auditDB, err := sql.Open("sqlite", filepath.Join(dir, "data.db"))
@@ -846,16 +821,16 @@ func TestHostPolicyPairedRoundTrip(t *testing.T) {
 			}
 			tcpIP := netip.MustParseAddr("198.51.100.27")
 			for attempt := 1; attempt <= 2; attempt++ {
-			    if err := follower.ReportHostObservation(ctx, "tcp", tcpIP, 22); err != nil {
-			        t.Fatalf("report TCP observation %d: %v", attempt, err)
-			    }
-			    snapshot, _, err := policy.PublishedHostPolicy(ctx)
-			    if err != nil {
-			        t.Fatal(err)
-			    }
-			    if blocked := strings.Contains(snapshot, tcpIP.String()+"\t"); blocked != (attempt == 2) {
-			        t.Fatalf("after %d TCP observations, blocked=%v", attempt, blocked)
-			    }
+				if err := follower.ReportHostObservation(ctx, "tcp", tcpIP, 22); err != nil {
+					t.Fatalf("report TCP observation %d: %v", attempt, err)
+				}
+				snapshot, _, err := policy.PublishedHostPolicy(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if blocked := strings.Contains(snapshot, tcpIP.String()+"\t"); blocked != (attempt == 2) {
+					t.Fatalf("after %d TCP observations, blocked=%v", attempt, blocked)
+				}
 			}
 
 		})

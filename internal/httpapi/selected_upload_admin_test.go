@@ -81,6 +81,25 @@ func TestSelectedAdminRoutesRequireRealSessionAndClosedGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	routes := map[string]bool{}
+	for _, r := range router.Routes() {
+		routes[r.Method+" "+r.Path] = true
+	}
+	for route, want := range map[string]bool{
+		"GET /api/v1/media/admin/download":                 false,
+		"GET /api/v1/media/admin/download/plan":            false,
+		"POST /api/v1/media/admin/download/plan":           true,
+		"GET /api/v1/media/admin/download/bytes":           true,
+		"HEAD /api/v1/media/admin/download/bytes":          true,
+		"POST /api/v1/media/admin/upload/item":             false,
+		"POST /api/v1/media/admin/upload/lyric":            false,
+		"POST /api/v1/media/admin/upload/session":          false,
+		"POST /api/v1/media/admin/upload/selected/prepare": true,
+	} {
+		if routes[route] != want {
+			t.Errorf("route %s registered=%t", route, routes[route])
+		}
+	}
 	if err = handler.ConfigureSelectedUploadRuntime(nil); err == nil {
 		t.Fatal("nil runtime installed")
 	}
@@ -137,8 +156,8 @@ func TestSelectedAdminRoutesRequireRealSessionAndClosedGate(t *testing.T) {
 		router.ServeHTTP(w, r)
 		return w
 	}
-	if w := get("/api/v1/media/admin/storage-pool"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"selected_upload":true`) {
-		t.Fatal("encrypted tree did not advertise the selected protocol", w.Code, w.Body.String())
+	if w := get("/api/v1/media/admin/storage-pool"); w.Code != http.StatusServiceUnavailable {
+		t.Fatal("missing runtime advertised an upload destination", w.Code, w.Body.String())
 	}
 	if w := get("/api/v1/media/admin/lyrics/catalog"); w.Code != http.StatusServiceUnavailable {
 		t.Fatal("tree lyric catalog bypassed unavailable runtime", w.Code)

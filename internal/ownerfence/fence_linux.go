@@ -330,3 +330,45 @@ func (l *Lease) Release() {
 		l.release = nil
 	}
 }
+
+func (f *Fence) MatchesRootAndCodec(root *os.Root, codec Codec) bool {
+	if f == nil || root == nil || codec == nil || !sameDirectory(f.root, f.absolute) {
+		return false
+	}
+	a, err := root.Stat(".")
+	if err != nil {
+		return false
+	}
+	b, err := f.root.Stat(".")
+	if err != nil || !os.SameFile(a, b) {
+		return false
+	}
+	random := make([]byte, 32)
+	if _, err = rand.Read(random); err != nil {
+		return false
+	}
+	defer clear(random)
+	const domain = directory + "/.volume-codec-check"
+	sealed, err := f.codec.SealOpaqueOwnerRecord(domain, random)
+	if err != nil {
+		return false
+	}
+	opened, err := codec.OpenOpaqueOwnerRecord(domain, sealed)
+	if err != nil {
+		return false
+	}
+	defer clear(opened)
+	if subtle.ConstantTimeCompare(random, opened) != 1 {
+		return false
+	}
+	sealed, err = codec.SealOpaqueOwnerRecord(domain, random)
+	if err != nil {
+		return false
+	}
+	openedOther, err := f.codec.OpenOpaqueOwnerRecord(domain, sealed)
+	if err != nil {
+		return false
+	}
+	defer clear(openedOther)
+	return subtle.ConstantTimeCompare(random, openedOther) == 1
+}

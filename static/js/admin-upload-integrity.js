@@ -26,7 +26,7 @@ function ensureUploadSiteTypeSelector() {
 
 const uploadSiteType = ensureUploadSiteTypeSelector();
 const uploadDestinations = new Map();
-let selectedUploadProtocol = null;
+let uploadPoolReady = false;
 let uploadPoolRefresh = null;
 
 for (const [buttonId, inputId, folder, lyric] of [
@@ -78,28 +78,32 @@ function readyMember(member) {
 
 function updateMediaUploadGate() {
     const destination = uploadDestinations.get(uploadSiteType?.value);
-    const waitingForPool = selectedUploadProtocol === null;
+    const waitingForPool = !uploadPoolReady;
     const blocked = waitingForPool || uploadRunning || !destination?.writable;
     $('uploadFiles').disabled = blocked;
     $('uploadFolder').disabled = blocked;
-    const lyricBlocked = waitingForPool || uploadRunning || selectedUploadProtocol && (blocked || destination.site_type !== 'primary');
+    const lyricBlocked = blocked || destination.site_type !== 'primary';
     for (const id of ['uploadLyrics', 'uploadLyricsFolder']) {
         $(id).disabled = lyricBlocked;
-        $(id).title = selectedUploadProtocol ? '请选择主站作为歌词的目标存储节点' : '';
+        $(id).title = uploadPoolReady ? '请选择主站作为歌词的目标存储节点' : '';
     }
     if (uploadSiteType) uploadSiteType.disabled = uploadRunning;
 }
 
 function refreshUploadSiteTypes() {
     if (!uploadPoolRefresh) {
-        uploadPoolRefresh = loadUploadSiteTypes().finally(() => { uploadPoolRefresh = null; });
+        uploadPoolRefresh = loadUploadSiteTypes().catch(error => {
+            uploadPoolReady = false;
+            updateMediaUploadGate();
+            throw error;
+        }).finally(() => { uploadPoolRefresh = null; });
     }
     return uploadPoolRefresh;
 }
 
 async function loadUploadSiteTypes() {
     const pool = await api('/api/v1/media/admin/storage-pool', {cache: 'no-store'});
-    if (typeof pool.standalone !== 'boolean') throw new Error('无法确认上传方式');
+    if (pool.selected_upload !== true) throw new Error('无法确认上传方式');
     const previous = uploadSiteType.value;
     const empty = document.createElement('option');
     empty.value = '';
@@ -122,8 +126,7 @@ async function loadUploadSiteTypes() {
     for (const [id, destination] of next) uploadDestinations.set(id, destination);
     uploadSiteType.replaceChildren(...options);
     uploadSiteType.value = next.get(previous)?.writable ? previous : '';
-    clusterUpload = !pool.standalone;
-    selectedUploadProtocol = pool.selected_upload === true;
+    uploadPoolReady = true;
     updateMediaUploadGate();
     if (visibleMediaItems.length) decorateMediaSiteBadges();
     return pool;
@@ -169,13 +172,6 @@ renderTree = async function renderTreeWithPlacementObservation() {
     await originalRenderTree();
     decorateMediaSiteBadges();
 };
-
-async function cancelClusterReservation(reservation) {
-    if (!reservation?.upload_id) return;
-    await api(`/api/v1/media/admin/upload/session/${reservation.upload_id}`, {
-        method: 'DELETE', headers: requestHeaders(false),
-    }).catch(() => {});
-}
 
 const selectedUploadBase = '/api/v1/media/admin/upload/selected';
 
@@ -284,12 +280,11 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
     }
     const selectedDestination = uploadDestinations.get(uploadSiteType.value);
     const selectedSiteType = selectedDestination?.site_type;
-    const selectedProtocol = selectedUploadProtocol;
-    if (selectedProtocol === null) {
+    if (!uploadPoolReady) {
         alert('上传方式尚未确认，请稍后重试');
         return;
     }
-    if (selectedProtocol && lyricUpload && (!selectedDestination?.writable || selectedSiteType !== 'primary')) {
+    if (lyricUpload && (!selectedDestination?.writable || selectedSiteType !== 'primary')) {
         alert('请选择主站作为歌词的目标存储节点');
         updateMediaUploadGate();
         return;
@@ -323,45 +318,6 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
     let skippedCount = 0;
     const knownNames = new Map();
     const summary = () => `成功 ${successCount}，失败 ${failedCount}${skippedCount ? `，跳过 ${skippedCount}` : ''}`;
-    const reservationOutcomes = new Map();
-    const heldReservations = new Set();
-
-    const prepareReservation = (index, encrypted) => {
-        if (!clusterUpload || lyricUpload || index >= files.length) return null;
-        if (reservationOutcomes.has(index)) return reservationOutcomes.get(index);
-        const file = files[index];
-        if (file.size > uploadLimits.max_upload_file_size) return null;
-        const outcome = api('/api/v1/media/admin/upload/session', {
-            method: 'POST', headers: requestHeaders(), body: JSON.stringify({
-                storage_member_id: selectedDestination.member_id,
-                site_type: selectedSiteType,
-                target_dir: currentPath,
-                relative_path: relativePaths ? relativePaths[index] : null,
-                filename: file.name,
-                size_bytes: encrypted.file.size,
-                storage_mode: 'encrypted',
-                encryption: encrypted.encryption,
-                preparation_token: encrypted.preparation_token,
-            }),
-        }).then(reservation => {
-            heldReservations.add(reservation);
-            if (reservation.member_id !== selectedDestination.member_id) {
-                return {reservation, error: new Error('服务器返回的上传目标与所选节点不一致，已停止上传')};
-            }
-            return {reservation};
-        }, error => ({error}));
-        reservationOutcomes.set(index, outcome);
-        return outcome;
-    };
-
-    const takeReservation = async (index, encrypted) => {
-        const outcome = await prepareReservation(index, encrypted);
-        if (!outcome) return null;
-        if (outcome.error) throw outcome.error;
-        heldReservations.delete(outcome.reservation);
-        return outcome.reservation;
-    };
-
     try {
         for (let index = 0; index < files.length; index += 1) {
             if (uploadInterrupted) break;
@@ -375,23 +331,21 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
 
             const relativeFolder = relativePaths ? relativePaths[index].split('/').slice(0, -1).join('/') : '';
             const folder = [lyricUpload ? 'lyrics' : currentPath, relativeFolder].filter(Boolean).join('/');
-            if (selectedProtocol) {
-                if (!knownNames.has(folder)) {
-                    const directory = new URL('/api/v1/media/admin/tree', window.location.origin);
-                    directory.searchParams.set('path', folder);
-                    // An unavailable listing does not decide whether a name is occupied.
-                    const view = await api(directory.href, {cache: 'no-store'}).catch(() => null);
-                    knownNames.set(folder, new Set(Array.isArray(view?.items) ? view.items.map(item => item.name) : []));
-                }
-                if (uploadInterrupted) break;
-                if (knownNames.get(folder).has(file.name)) {
-                    skippedCount += 1;
-                    completedUnits += fileUnits;
-                    addUploadResult(displayName, 'skip', '同名资源已存在，已跳过');
-                    setProgress('currentProgress', 'currentPercent', 100);
-                    setProgress('totalProgress', 'totalPercent', completedUnits / totalUnits * 100);
-                    continue;
-                }
+            if (!knownNames.has(folder)) {
+                const directory = new URL('/api/v1/media/admin/tree', window.location.origin);
+                directory.searchParams.set('path', folder);
+                // An unavailable listing does not decide whether a name is occupied.
+                const view = await api(directory.href, {cache: 'no-store'}).catch(() => null);
+                knownNames.set(folder, new Set(Array.isArray(view?.items) ? view.items.map(item => item.name) : []));
+            }
+            if (uploadInterrupted) break;
+            if (knownNames.get(folder).has(file.name)) {
+                skippedCount += 1;
+                completedUnits += fileUnits;
+                addUploadResult(displayName, 'skip', '同名资源已存在，已跳过');
+                setProgress('currentProgress', 'currentPercent', 100);
+                setProgress('totalProgress', 'totalPercent', completedUnits / totalUnits * 100);
+                continue;
             }
 
             const fileLimit = lyricUpload ? uploadLimits.max_lyric_file_size : uploadLimits.max_upload_file_size;
@@ -403,7 +357,6 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
                 continue;
             }
 
-            let reservation = null;
             let encrypted = null;
             let selectedUploadID = null;
             try {
@@ -418,47 +371,14 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
                 if (!window.FrontierMediaCrypto) throw new Error('上传组件未加载，请刷新页面后重试');
                 $('currentFileLabel').textContent = `当前：${displayName} · 正在加密`;
                 encrypted = await window.FrontierMediaCrypto.encryptUploadFile(file, fraction => progress(fraction * 0.25));
-                const outgoingFile = encrypted.file;
                 if (uploadInterrupted) throw new Error('上传已中断，请重新选择文件重试');
-                const transferProgress = fraction => progress(0.25 + fraction * 0.75);
-                let result;
-                if (selectedProtocol) {
-                    selectedUploadID = crypto.randomUUID().replaceAll('-', '');
-                    result = await publishSelectedUpload(encrypted, file, {
-                        folder, destination: selectedDestination, id: selectedUploadID,
-                    }, progress, stage => { $('currentFileLabel').textContent = `当前：${displayName} · ${stage}`; });
-                } else if (clusterUpload && !lyricUpload) {
-                    reservation = await takeReservation(index, encrypted);
-                    try {
-                        if (uploadInterrupted) throw new Error('上传已中断，请重新选择文件重试');
-                        await uploadRaw(reservation.upload_url, outgoingFile, transferProgress, reservation.transport === 'Direct');
-                        result = reservation.transport === 'Direct'
-                        ? await api(`/api/v1/media/admin/upload/session/${reservation.upload_id}/finalize`, {
-                            method: 'POST', headers: requestHeaders(), body: '{}',
-                        })
-                        : {path: reservation.path};
-                    } catch (error) {
-                        await cancelClusterReservation(reservation);
-                        throw error;
-                    }
-                } else {
-                    const formData = new FormData();
-                    if (!lyricUpload) {
-                        formData.append('target_dir', currentPath);
-                        formData.append('site_type', selectedSiteType);
-                        formData.append('storage_member_id', selectedDestination.member_id);
-                    }
-                    if (relativePaths) formData.append('relative_path', relativePaths[index]);
-                    formData.append('storage_mode', 'encrypted');
-                    formData.append('encryption', JSON.stringify(encrypted.encryption));
-                    formData.append('preparation_token', encrypted.preparation_token);
-                    formData.append('file', outgoingFile, file.name);
-                    result = await uploadOne(formData, transferProgress,
-                        lyricUpload ? '/api/v1/media/admin/upload/lyric' : '/api/v1/media/admin/upload/item');
-                }
+                selectedUploadID = crypto.randomUUID().replaceAll('-', '');
+                const result = await publishSelectedUpload(encrypted, file, {
+                    folder, destination: selectedDestination, id: selectedUploadID,
+                }, progress, stage => { $('currentFileLabel').textContent = `当前：${displayName} · ${stage}`; });
                 successCount += 1;
-                if (selectedProtocol) knownNames.get(folder).add(file.name);
-                const siteType = lyricUpload ? null : (reservation?.site_type || result?.site_type || selectedSiteType);
+                knownNames.get(folder).add(file.name);
+                const siteType = lyricUpload ? null : (result?.site_type || selectedSiteType);
                 const placementDetail = siteType ? `${result.path} · ${uploadSiteLabels[siteType]}` : result.path;
                 addUploadResult(displayName, 'ok', placementDetail);
             } catch (error) {
@@ -482,13 +402,6 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
             setProgress('totalProgress', 'totalPercent', completedUnits / totalUnits * 100);
         }
     } finally {
-        for (const outcomePromise of reservationOutcomes.values()) {
-            const outcome = await outcomePromise;
-            if (outcome.reservation && heldReservations.has(outcome.reservation)) {
-                heldReservations.delete(outcome.reservation);
-                await cancelClusterReservation(outcome.reservation);
-            }
-        }
         setUploadControlsDisabled(false);
         $('uploadSummary').textContent = uploadInterrupted
             ? `已中断：${summary()}，未上传 ${files.length - successCount - failedCount - skippedCount}`
@@ -503,27 +416,15 @@ $('download').onclick = async () => {
     const paths = [...selected];
     if (!paths.length) return;
     try {
-        if (sealedMediaDownload === null || !sealedMediaDownload && selectedUploadProtocol !== false) {
+        if (!sealedMediaDownload) {
             throw new Error('下载方式尚未确认，请刷新管理台后重试');
         }
-        if (sealedMediaDownload) {
-            const targets = paths.map(path => ({path, resource_id: selectedItemResourceIDs.get(path), kind: selectedItemKinds.get(path)}));
-            if (targets.some(target => !target.resource_id)) throw new Error('请选择有资源标识的文件或子目录');
-            const plan = await api('/api/v1/media/admin/download/plan', {
-                method: 'POST', headers: requestHeaders(), body: JSON.stringify({targets}), cache: 'no-store',
-            });
-            await window.FrontierMediaCrypto.downloadPlan(plan.items, plan.force_zip === true);
-            return;
-        }
-        const plan = await api(`/api/v1/media/admin/download/plan?paths=${encodeURIComponent(JSON.stringify(paths))}`, {cache: 'no-store'});
-        if (plan.items?.some(item => item.encryption || item.encrypted)) {
-            await window.FrontierMediaCrypto.downloadPlan(plan.items);
-            return;
-        }
-        const anchor = document.createElement('a');
-        anchor.href = `/api/v1/media/admin/download?paths=${encodeURIComponent(JSON.stringify(paths))}`;
-        anchor.download = paths.length === 1 ? paths[0].split('/').pop() : 'media-download.zip';
-        anchor.click();
+        const targets = paths.map(path => ({path, resource_id: selectedItemResourceIDs.get(path), kind: selectedItemKinds.get(path)}));
+        if (targets.some(target => !target.resource_id)) throw new Error('请选择有资源标识的文件或子目录');
+        const plan = await api('/api/v1/media/admin/download/plan', {
+            method: 'POST', headers: requestHeaders(), body: JSON.stringify({targets}), cache: 'no-store',
+        });
+        await window.FrontierMediaCrypto.downloadPlan(plan.items, plan.force_zip === true);
     } catch (error) { alert(error.message); }
 };
 

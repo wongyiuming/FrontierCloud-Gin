@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"reflect"
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/fsutil"
@@ -36,14 +37,14 @@ func NewSelectedLocalReceiver(ctx context.Context, service *Service, fence *owne
 	return r, nil
 }
 func (r *SelectedLocalReceiver) valid(ctx context.Context) bool {
-	if r == nil || ctx == nil || ctx.Err() != nil || r.service == nil || r.service.repo == nil || r.service.identity == nil || r.fence == nil || !sameLegacyVolume(r.service.volume, r.volume) {
+	if r == nil || ctx == nil || ctx.Err() != nil || r.service == nil || r.service.repo == nil || r.service.identity == nil || r.fence == nil || !sameSelectedVolume(r.service.volume, r.volume) {
 		return false
 	}
 	v, ok := r.volume.(interface {
-		VerifyLegacyOwnerVolume(context.Context, store.NodeRepository, *Identity, *ownerfence.Fence) error
+		VerifySelectedOwnerVolume(context.Context, store.NodeRepository, *Identity, *ownerfence.Fence) error
 		InventoryRoot() *os.Root
 	})
-	if !ok || v.InventoryRoot() == nil || v.VerifyLegacyOwnerVolume(ctx, r.service.repo, r.service.identity, r.fence) != nil {
+	if !ok || v.InventoryRoot() == nil || v.VerifySelectedOwnerVolume(ctx, r.service.repo, r.service.identity, r.fence) != nil {
 		return false
 	}
 	id, err := r.service.repo.ReadIdentity(ctx)
@@ -137,4 +138,9 @@ func (r *SelectedLocalReceiver) SelectedLocalOperation(ctx context.Context, clai
 		return zero, "", err
 	}
 	return receipt, signature, nil
+}
+
+func sameSelectedVolume(a, b any) bool {
+	x, y := reflect.ValueOf(a), reflect.ValueOf(b)
+	return x.IsValid() && y.IsValid() && x.Kind() == reflect.Pointer && y.Kind() == reflect.Pointer && !x.IsNil() && !y.IsNil() && x.Type() == y.Type() && x.Pointer() == y.Pointer()
 }

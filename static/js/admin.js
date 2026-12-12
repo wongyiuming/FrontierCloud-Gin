@@ -27,7 +27,6 @@ function interruptUploadRequests() {
 }
 window.addEventListener('pagehide', interruptUploadRequests);
 window.addEventListener('offline', interruptUploadRequests);
-let clusterUpload = false;
 let mediaSearchTimer = null;
 let securityTimer = null;
 let storagePoolTimer = null;
@@ -261,8 +260,8 @@ function updateToolbar() {
         : '未选择';
     const selectedRows = [...document.querySelectorAll('.tree-row.selected')];
     const mutationPending = selectedRows.some(row => row.dataset.mutationState);
-    $('download').disabled = !count || mutationPending || sealedMediaDownload === null ||
-        sealedMediaDownload && selectedItemResourceIDs.size !== count;
+    $('download').disabled = !count || mutationPending || !sealedMediaDownload ||
+        selectedItemResourceIDs.size !== count;
     updateMediaDeleteControls(mutationPending);
     const canHide = count && selectionKind === 'directory'
         && selectedRows.length === count
@@ -485,34 +484,6 @@ function parseXhrData(xhr) {
     } catch (_error) {
         return {};
     }
-}
-
-function uploadOne(formData, onProgress, endpoint = '/api/v1/media/admin/upload/item') {
-    return new Promise((resolve, reject) => {
-        const xhr = trackedUploadRequest();
-        xhr.open('POST', endpoint);
-        xhr.responseType = 'json';
-        xhr.setRequestHeader('X-CSRF-Token', csrf());
-        xhr.upload.onprogress = event => {
-            if (event.lengthComputable) onProgress(event.loaded / event.total);
-        };
-        xhr.onerror = () => reject(new Error('网络连接中断'));
-        xhr.onabort = () => reject(new Error('上传已取消'));
-        xhr.onload = () => {
-            const data = parseXhrData(xhr);
-            if (xhr.status === 401) {
-                reject(new Error('特权模式已失效，请重新提权'));
-                location.href = '/api/v1/media';
-                return;
-            }
-            if (xhr.status < 200 || xhr.status >= 300) {
-                reject(new Error(formatErrorDetail(data.detail)));
-                return;
-            }
-            resolve(data);
-        };
-        xhr.send(formData);
-    });
 }
 
 function lyricRelationSet(kind, path) {
@@ -1389,24 +1360,6 @@ function priorityMediaRow(item, data) {
     return row;
 }
 
-function uploadRaw(url, file, onProgress, direct = false) {
-    return new Promise((resolve, reject) => {
-        const xhr = trackedUploadRequest();
-        xhr.open('PUT', url); xhr.responseType = 'json';
-        if (!direct) xhr.setRequestHeader('X-CSRF-Token', csrf());
-        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-        xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress(event.loaded / event.total); };
-        xhr.onerror = () => reject(new Error('存储节点连接中断'));
-        xhr.onabort = () => reject(new Error('上传已取消'));
-        xhr.onload = () => {
-            const data = parseXhrData(xhr);
-            if (xhr.status < 200 || xhr.status >= 300) reject(new Error(formatErrorDetail(data.detail)));
-            else resolve(data);
-        };
-        xhr.send(file);
-    });
-}
-
 function renderMediaPriority(data) {
     const list = $('priorityList');
     list.innerHTML = '';
@@ -1869,7 +1822,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
         if (status.node_role === 'Master') {
-            clusterUpload = true;
             refreshStoragePool().catch(() => {});
             storagePoolTimer = setInterval(() => refreshStoragePool().catch(() => {}), 10000);
         }

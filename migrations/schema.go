@@ -68,20 +68,6 @@ func RecordingAudioStatements(backend string) ([]string, error) {
 	return result, nil
 }
 
-func LegacyReadIntentStatements(backend string) ([]string, error) {
-	all, err := Statements(backend)
-	if err != nil {
-		return nil, err
-	}
-	var result []string
-	for _, statement := range all {
-		if strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS legacy_read_control_intents") || strings.HasPrefix(statement, "CREATE UNIQUE INDEX IF NOT EXISTS uq_legacy_read_control_") {
-			result = append(result, statement)
-		}
-	}
-	return result, nil
-}
-
 // SealedTreeStatements returns the current encrypted-tree DDL.
 func SealedTreeStatements(backend string) ([]string, error) {
 	all, err := Statements(backend)

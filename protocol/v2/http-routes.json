@@ -30,12 +30,6 @@
     ]
   },
   {
-    "path": "/internal/v1/storage/{original}",
-    "methods": [
-      "OPTIONS"
-    ]
-  },
-  {
     "path": "/internal/v1/storage/{original}/delete",
     "methods": [
       "POST"
@@ -79,12 +73,6 @@
     "path": "/internal/v1/recordings/users/{user_id}/delete",
     "methods": [
       "POST"
-    ]
-  },
-  {
-    "path": "/internal/v1/storage/{original}",
-    "methods": [
-      "PUT"
     ]
   },
   {
@@ -365,24 +353,6 @@
     ]
   },
   {
-    "path": "/api/v1/media/admin/upload/item",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/api/v1/media/admin/upload/lyric",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/api/v1/media/admin/upload/session",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
     "path": "/api/v1/media/admin/hide",
     "methods": [
       "POST"
@@ -398,12 +368,6 @@
     "path": "/api/v1/media/admin/storage-pool",
     "methods": [
       "GET"
-    ]
-  },
-  {
-    "path": "/api/v1/media/admin/upload/session/{upload_id}",
-    "methods": [
-      "DELETE"
     ]
   },
   {
@@ -444,24 +408,6 @@
   },
   {
     "path": "/api/v1/media/admin/tree/search",
-    "methods": [
-      "GET"
-    ]
-  },
-  {
-    "path": "/api/v1/media/admin/upload/session/{upload_id}/bytes",
-    "methods": [
-      "PUT"
-    ]
-  },
-  {
-    "path": "/api/v1/media/admin/upload/session/{upload_id}/finalize",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/api/v1/media/admin/download",
     "methods": [
       "GET"
     ]
@@ -723,6 +669,79 @@
     "path": "/api/v1/media/admin/priority-order",
     "methods": [
       "GET",
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/download/plan",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/download/bytes",
+    "methods": [
+      "GET",
+      "HEAD"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/hidden-directory",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/prepare",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/{upload_id}/resume",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/{upload_id}/bytes",
+    "methods": [
+      "PUT"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/{upload_id}/recover",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/{upload_id}/cleanup",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/{upload_id}/status",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/{upload_id}/complete",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/{upload_id}/cancel",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/v1/media/admin/upload/selected/{upload_id}/cancel/finish",
+    "methods": [
       "POST"
     ]
   }

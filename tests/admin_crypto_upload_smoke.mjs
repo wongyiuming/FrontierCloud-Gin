@@ -26,7 +26,7 @@ const node = id => {
     return nodes.get(id);
 };
 const memberID = 'a'.repeat(32);
-let destinations = [{member_id: memberID, site_type: 'primary', address:'https://master.test', writable:true}];
+let destinations = [{member_id: memberID, site_type: 'direct', address:'https://direct.test', writable:true}];
 const body = new Element();
 const alerts = [];
 const requests = [];
@@ -103,9 +103,6 @@ const context = {
                 ...(selectedTransport === 'Direct' ? {capability: 'fixture-owner-capability'} : {}),
             };
         }
-        if (url.endsWith('/upload/session')) return {member_id: ticketMemberID, upload_id: 'reservation', transport: 'Direct',
-            upload_url: 'https://direct.example/upload', path: 'music/category/a.mp3'};
-        if (url.endsWith('/finalize')) return {path: 'music/category/a.mp3'};
         return {};
     },
     async uploadOne(form, progress, endpoint) {
@@ -168,7 +165,6 @@ assert.deepEqual(requests.find(request => request.url.endsWith('/download/plan')
     {targets: [{path: folder, resource_id: resourceID, kind: 'directory'}]});
 assert.deepEqual(downloadPlans, [{items: [{path: 'music/category/a.mp3'}], zip: true}]);
 context.selected.clear();
-selectedProtocol = false;
 await context.refreshStoragePool();
 assert.equal(node('uploadSiteType').value, '', 'target selection starts empty');
 
@@ -186,82 +182,8 @@ assert.equal(transfers.length, 0, 'encryption failure never submits plaintext');
 assert.match(results.at(-1)[2], /browser encryption failed/);
 
 encryptionFails = false;
-serverFails = true;
-await node('fileInput').onchange({target: Object.assign(node('fileInput'), {files: [file]})});
-assert.equal(cleanupCalls, 1, 'failed storage upload cleans the ciphertext temporary file');
-assert.equal(transfers[0].form.fields.get('storage_mode'), 'encrypted');
-assert.equal(transfers[0].form.fields.get('file').name, 'temporary-ciphertext');
-assert.equal(transfers[0].form.fields.get('preparation_token'), 'signed-preparation');
-
-serverFails = false;
-await context.runUploadTask([{name: 'a.lrc', size: 20}], null, true);
-assert.equal(transfers.at(-1).endpoint, '/api/v1/media/admin/upload/lyric');
-assert.equal(transfers.at(-1).form.fields.get('storage_mode'), 'encrypted');
-assert.equal(cleanupCalls, 2);
-
-context.clusterUpload = true;
-const before = requests.length;
-await context.runUploadTask([file, {...file, name: 'b.mp3'}]);
-const reservations = requests.slice(before).filter(request => request.url.endsWith('/upload/session'));
-assert.equal(reservations.length, 2);
-assert(reservations.every(request => request.body.storage_mode === 'encrypted' && request.body.size_bytes === 516));
-assert(reservations.every(request => request.body.preparation_token === 'signed-preparation'));
-assert(reservations.every(request => request.body.storage_member_id === memberID), 'every file remains bound to the selected owner');
-assert.equal(transfers.at(-1).file.name, 'temporary-ciphertext');
-assert.equal(cleanupCalls, 4, 'successful direct uploads also remove ciphertext temporary files');
-
-context.clusterUpload = false;
-interrupted = true;
-const transferredBeforeInterrupt = transfers.length;
-await context.runUploadTask([file, {...file, name: 'not-started.mp3'}]);
-assert.equal(transfers.length, transferredBeforeInterrupt + 1, 'offline task must not start another file');
-assert.equal(cleanupCalls, 5, 'interruption cleans the prepared ciphertext');
-assert.equal(node('uploadSummary').textContent, '已中断：成功 0，失败 1，未上传 1');
-
-context.navigator.onLine = false;
-const beforeOfflineRetry = {transfers:transfers.length,encryption:encryptedCalls};
-await context.runUploadTask([file, {...file, name:'still-offline.mp3'}]);
-assert.equal(transfers.length,beforeOfflineRetry.transfers);
-assert.equal(encryptedCalls,beforeOfflineRetry.encryption,'offline retry must not prepare ciphertext');
-assert.equal(context.uploadInterrupted,true);
-assert.match(alerts.at(-1),/离线/);
-context.navigator.onLine=true;
-interrupted=false;
-await context.runUploadTask([file]);
-assert.equal(context.uploadInterrupted,false);
-assert.equal(node('uploadSummary').textContent,'完成：成功 1，失败 0');
-
-for (const [button, input] of [['uploadFolder', 'folderInput'], ['uploadLyrics', 'lyricsInput'], ['uploadLyricsFolder', 'lyricsFolderInput']]) {
-    node(button).onclick();
-    assert.equal(node(input).clicks, 1, `${button} opens its own file picker`);
-}
 const otherID = 'b'.repeat(32);
-destinations = [
-    {member_id:memberID,site_type:'direct',address:'https://first.test',writable:true},
-    {member_id:otherID,site_type:'direct',address:'https://chosen.test',writable:true},
-];
-await context.refreshStoragePool();
-node('uploadSiteType').value = otherID;
-await context.runUploadTask([file]);
-assert.equal(transfers.at(-1).form.fields.get('storage_member_id'), otherID);
-assert(node('uploadSiteType').options.some(option => option.value === otherID && option.textContent.includes('https://chosen.test')));
-destinations[1].writable = false;
-await context.refreshStoragePool();
-assert.equal(node('uploadSiteType').value, '', 'unavailable previous selection is cleared without selecting a replacement');
-assert.equal(node('uploadFiles').disabled, true);
 const noFallbackTransfers = transfers.length;
-await context.runUploadTask([file]);
-assert.equal(transfers.length,noFallbackTransfers,'another ready node must not receive the upload');
-context.clusterUpload = true;
-node('uploadSiteType').value = memberID;
-ticketMemberID = otherID;
-const mismatchStart = requests.length;
-await context.runUploadTask([file]);
-assert.equal(transfers.length,noFallbackTransfers,'a ticket for another owner never receives bytes');
-assert.match(results.at(-1)[2],/所选节点不一致/);
-assert(requests.slice(mismatchStart).some(request=>request.url.endsWith('/upload/session/reservation')),
-    'a mismatched reservation is cancelled through the existing lifecycle');
-
 const checksum = vm.runInContext('uploadSHA256', context);
 for (const size of [0, 1, 55, 56, 63, 64, 65, 1024 * 1024 + 121]) {
     const input = Uint8Array.from({length: size}, (_, index) => index % 237);

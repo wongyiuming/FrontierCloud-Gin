@@ -197,10 +197,6 @@ func VerifyPreparedSQLiteRuntime(ctx context.Context, db *sql.DB) error {
 	if err := verifySQLite(ctx, conn, statements); err != nil {
 		return err
 	}
-	var unsettled bool
-	if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM legacy_read_control_intents)").Scan(&unsettled); err != nil || unsettled {
-		return fmt.Errorf("unresolved legacy-read control state")
-	}
 	return nil
 }
 
@@ -229,7 +225,7 @@ func checkEmptyTree(ctx context.Context, conn *sql.Conn, statements []string, re
 		table := definition.FindStringSubmatch(ddl)[2]
 		if !(strings.HasPrefix(table, "sealed_tree_") && requireEmpty ||
 			strings.HasPrefix(table, "selected_upload_") ||
-			table == "legacy_read_control_intents" || table == "sealed_recording_audio" && requireEmpty) {
+			table == "sealed_recording_audio" && requireEmpty) {
 			continue
 		}
 		var occupied bool

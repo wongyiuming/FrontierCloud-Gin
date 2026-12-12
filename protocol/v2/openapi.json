@@ -68,47 +68,6 @@
         "title": "Body_elevate_api_v1_media_admin_elevate_post",
         "type": "object"
       },
-      "Body_upload_item_api_v1_media_admin_upload_item_post": {
-        "properties": {
-          "file": {
-            "contentMediaType": "application/octet-stream",
-            "title": "File",
-            "type": "string"
-          },
-          "relative_path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Relative Path"
-          },
-          "site_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Site Type"
-          },
-          "target_dir": {
-            "default": "",
-            "title": "Target Dir",
-            "type": "string"
-          }
-        },
-        "required": [
-          "file"
-        ],
-        "title": "Body_upload_item_api_v1_media_admin_upload_item_post",
-        "type": "object"
-      },
       "Body_upload_logo_api_v1_media_admin_upload_brand__kind__post": {
         "properties": {
           "file": {
@@ -121,31 +80,6 @@
           "file"
         ],
         "title": "Body_upload_logo_api_v1_media_admin_upload_brand__kind__post",
-        "type": "object"
-      },
-      "Body_upload_lyric_api_v1_media_admin_upload_lyric_post": {
-        "properties": {
-          "file": {
-            "contentMediaType": "application/octet-stream",
-            "title": "File",
-            "type": "string"
-          },
-          "relative_path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Relative Path"
-          }
-        },
-        "required": [
-          "file"
-        ],
-        "title": "Body_upload_lyric_api_v1_media_admin_upload_lyric_post",
         "type": "object"
       },
       "CertificateJob": {
@@ -1676,46 +1610,6 @@
           }
         },
         "summary": "Rename Directory",
-        "tags": [
-          "MediaAdmin"
-        ]
-      }
-    },
-    "/api/v1/media/admin/download": {
-      "get": {
-        "operationId": "download_objects_api_v1_media_admin_download_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "paths",
-            "required": true,
-            "schema": {
-              "title": "Paths",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Download Objects",
         "tags": [
           "MediaAdmin"
         ]
@@ -3266,244 +3160,6 @@
         ]
       }
     },
-    "/api/v1/media/admin/upload/item": {
-      "post": {
-        "operationId": "upload_item_api_v1_media_admin_upload_item_post",
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_upload_item_api_v1_media_admin_upload_item_post"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Upload Item",
-        "tags": [
-          "MediaAdmin"
-        ]
-      }
-    },
-    "/api/v1/media/admin/upload/lyric": {
-      "post": {
-        "description": "Publish an LRC only when its managed-object record commits atomically.\n\nThe physical file is staged/published first. Object registration and the\nsuccess audit then share one SQLite transaction. A failure before that\ntransaction commits removes the file; failures in cache invalidation after\ncommit never remove a durable, registered lyric.",
-        "operationId": "upload_lyric_api_v1_media_admin_upload_lyric_post",
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_upload_lyric_api_v1_media_admin_upload_lyric_post"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Upload Lyric",
-        "tags": [
-          "MediaAdmin"
-        ]
-      }
-    },
-    "/api/v1/media/admin/upload/session": {
-      "post": {
-        "operationId": "create_upload_session_api_v1_media_admin_upload_session_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SiteTypeUploadReservation"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Create Upload Session",
-        "tags": [
-          "MediaAdmin"
-        ]
-      }
-    },
-    "/api/v1/media/admin/upload/session/{upload_id}": {
-      "delete": {
-        "operationId": "cancel_upload_session_api_v1_media_admin_upload_session__upload_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Cancel Upload Session",
-        "tags": [
-          "MediaAdmin"
-        ]
-      }
-    },
-    "/api/v1/media/admin/upload/session/{upload_id}/bytes": {
-      "put": {
-        "operationId": "upload_session_bytes_api_v1_media_admin_upload_session__upload_id__bytes_put",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Upload Session Bytes",
-        "tags": [
-          "MediaAdmin"
-        ]
-      }
-    },
-    "/api/v1/media/admin/upload/session/{upload_id}/finalize": {
-      "post": {
-        "operationId": "finalize_direct_upload_api_v1_media_admin_upload_session__upload_id__finalize_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Finalize Direct Upload",
-        "tags": [
-          "MediaAdmin"
-        ]
-      }
-    },
     "/api/v1/media/admin/users": {
       "get": {
         "operationId": "list_users_api_v1_media_admin_users_get",
@@ -4424,6 +4080,214 @@
             "description": "Media service unavailable."
           }
         }
+      }
+    },
+    "/api/v1/media/admin/download/plan": {
+      "post": {
+        "operationId": "selectedDownloadPlan_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v1/media/admin/download/bytes": {
+      "get": {
+        "operationId": "selectedDownloadBytes_get",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        }
+      },
+      "head": {
+        "operationId": "selectedDownloadBytes_head",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v1/media/admin/upload/selected/hidden-directory": {
+      "post": {
+        "operationId": "selectedHiddenDirectory_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v1/media/admin/upload/selected/prepare": {
+      "post": {
+        "operationId": "selectedPrepareUpload_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v1/media/admin/upload/selected/{upload_id}/resume": {
+      "post": {
+        "operationId": "selectedResumeUpload_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/media/admin/upload/selected/{upload_id}/bytes": {
+      "put": {
+        "operationId": "selectedRelayBytes_put",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/media/admin/upload/selected/{upload_id}/recover": {
+      "post": {
+        "operationId": "selectedRelayRecover_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/media/admin/upload/selected/{upload_id}/cleanup": {
+      "post": {
+        "operationId": "selectedRelayCleanup_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/media/admin/upload/selected/{upload_id}/status": {
+      "get": {
+        "operationId": "selectedUploadStatus_get",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/media/admin/upload/selected/{upload_id}/complete": {
+      "post": {
+        "operationId": "selectedCompleteUpload_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/media/admin/upload/selected/{upload_id}/cancel": {
+      "post": {
+        "operationId": "selectedCancelUpload_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/media/admin/upload/selected/{upload_id}/cancel/finish": {
+      "post": {
+        "operationId": "selectedFinishCancel_post",
+        "responses": {
+          "2XX": {
+            "description": "Success"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   }
