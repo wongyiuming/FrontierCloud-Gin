@@ -554,6 +554,9 @@ func TestSelectedCoordinatorRealLocksRollbackAndBoundedWait(t *testing.T) {
 	if done, e := r.finalizeSelectedSigned(prepareCtx, ts, key, nodeVault, selectedFacts.PendingSelectedUpload.UploadID, receipt, signature, func(context.Context) error { return nil }); e != nil || !done {
 		t.Fatal("finalize retry", done, e)
 	}
+	if err = db.QueryRow("SELECT COUNT(*) FROM admin_audit_log WHERE action='upload_completed' AND source_summary=? AND detail=?", owner, first.OperationID).Scan(&n); err != nil || n != 1 {
+		t.Fatal("expected one completion audit after receipt replay", n, err)
+	}
 	status, err = r.selectedStatus(prepareCtx, ts, key, nodeVault, selectedFacts.PendingSelectedUpload.UploadID, func(context.Context) error { return nil })
 	if err != nil || status.State != "completed" || status.OperationID != first.OperationID {
 		t.Fatal("committed status recovery", status, err)

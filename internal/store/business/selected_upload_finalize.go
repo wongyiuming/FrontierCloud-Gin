@@ -156,7 +156,11 @@ func (r *Repository) finalizeSelectedSigned(ctx context.Context, tree *sealedtre
 		if n, e := res.RowsAffected(); e != nil || n != 1 {
 			return store.ErrNodeState
 		}
-		return c.Err()
+		// Keep completion and its audit atomic. Replayed receipts return above.
+		return appendAudit(c, q, store.AdminAudit{
+			Action: "upload_completed", TargetCount: 1, Result: "ok",
+			SourceSummary: capacity.MemberID, Detail: capacity.OperationID,
+		})
 	})
 	return already, err
 }

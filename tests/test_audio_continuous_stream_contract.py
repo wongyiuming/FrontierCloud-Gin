@@ -16,7 +16,7 @@ class AudioContinuousStreamContractTests(unittest.TestCase):
         self.network = (ROOT / "static/js/network-observation.js").read_text(encoding="utf-8")
         self.player_integrity = (ROOT / "internal/httpapi/public.go").read_text(encoding="utf-8")
         self.routing = (ROOT / "internal/store/business/global_media.go").read_text(encoding="utf-8")
-        self.upload = (ROOT / "internal/httpapi/upload_session.go").read_text(encoding="utf-8")
+        self.upload = (ROOT / "internal/httpapi/selected_upload_admin.go").read_text(encoding="utf-8")
 
     def test_old_pre_end_handoff_is_not_loaded_or_reintroduced(self):
         forbidden = (
@@ -142,11 +142,13 @@ class AudioContinuousStreamContractTests(unittest.TestCase):
         self.assertIn('selectedMember != "" && v.ID != selectedMember', self.routing)
         self.assertIn("no online writable member has enough capacity for this media folder", self.routing)
         self.assertIn("historical media folder is spread across multiple storage members", self.routing)
-        self.assertIn(
-            "ReserveSelectedMasterUpload(c.Request.Context(), body.Filename, body.Target, body.Relative, memberID,",
-            self.upload,
-        )
-        self.assertIn("mutationAudit", self.upload)
+        self.assertIn("a.selectedUpload.PrepareAndIssue(ctx, session(c).Hash, body)", self.upload)
+        runtime = (ROOT / "internal/store/business/selected_upload_runtime.go").read_text(encoding="utf-8")
+        self.assertIn("s.observeNative(ctx, req.MemberID)", runtime)
+        self.assertIn("OwnerID: req.MemberID", runtime)
+        finalize = (ROOT / "internal/store/business/selected_upload_finalize.go").read_text(encoding="utf-8")
+        self.assertIn("appendAudit(c, q, store.AdminAudit{", finalize)
+        self.assertIn('"upload_completed"', finalize)
 
         coordinator = (ROOT / "internal/store/business/selected_upload_coordinator.go").read_text(encoding="utf-8")
         layout = (ROOT / "internal/sealedtree/coordinated_layout.go").read_text(encoding="utf-8")
