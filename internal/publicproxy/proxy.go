@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -688,6 +689,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Sign the filtered browser context and body before contacting Master.
 	if err := h.seal(ctx, out, body, r); err != nil {
+		slog.Warn("public ingress signing failed")
 		fail(w, http.StatusServiceUnavailable)
 		return
 	}
@@ -698,8 +700,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if longRecordingControl {
 		transport = h.ticketTransport
 	}
+	started := time.Now()
 	resp, err := transport.RoundTrip(out)
 	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			var op *net.OpError
+			stage := "round_trip"
+			if errors.As(err, &op) && op.Op == "dial" {
+				stage = "dial"
+			}
+			var ne net.Error
+			slog.Warn("public ingress upstream failed", "stage", stage, "timeout", errors.As(err, &ne) && ne.Timeout(), "elapsed_ms", time.Since(started).Milliseconds(), "catalog", catalogReadPath(item.path))
+		}
 		fail(w, http.StatusBadGateway)
 		return
 	}

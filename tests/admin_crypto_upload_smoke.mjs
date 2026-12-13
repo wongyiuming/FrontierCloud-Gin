@@ -41,6 +41,7 @@ let interrupted = false;
 let selectedProtocol = false;
 let selectedTransport = 'Direct';
 let loseOwnerResponse = false;
+let failedWrites = 0, writeStatus = 503, cancellationConfirmed = true;
 let loseCompleteResponse = false;
 let savedOwnerReceipt;
 let unexpectedTicket = false;
@@ -89,6 +90,9 @@ const context = {
             }
             const prefix = selectedTransport === 'Direct' ? 'https://direct.example/api/v1/node/selected-upload'
                 : `/api/v1/media/admin/upload/selected/${id}`;
+            if (url.endsWith('/cancel/finish')) return {state: cancellationConfirmed ? 'cancelled' : 'pending'};
+            if (url.endsWith('/cancel')) return {upload_id:id, member_id:memberID, transport:'Direct',
+                upload_url:prefix+'/cleanup', capability:'fixture-owner-capability'};
             if (url.endsWith('/complete')) {
                 if (savedOwnerReceipt && options.body === JSON.stringify(savedOwnerReceipt)) return {state: 'completed'};
                 if (loseCompleteResponse) throw new Error('completion response lost');
@@ -114,6 +118,11 @@ const context = {
     async uploadRaw(url, file, progress) { transfers.push({url, file}); progress(1); },
     async fetch(url, options) {
         selectedTransfers.push({url: url.href, options});
+        if (failedWrites && options.method === 'PUT') {
+            failedWrites--;
+            return {ok:false,status:writeStatus};
+        }
+        if (url.pathname.endsWith('/recover') && !loseOwnerResponse) return {ok:false,status:409};
         if (loseOwnerResponse && options.method === 'PUT') throw new Error('Owner response lost');
         return {ok: true, async json() { return {receipt: {blob_id: 'opaque'}, signature: 'fixture-signature'}; }};
     },
@@ -225,6 +234,25 @@ assert.equal(context.activeUploadRequests.size, 0);
 
 loseOwnerResponse = false;
 loseCompleteResponse = false;
+for (const [failures, status, confirmed, puts, expected] of [
+    [1, 503, true, 2, 'ok'], [2, 502, true, 2, 'error'],
+    [1, 503, false, 1, 'error'], [1, 403, true, 1, 'error'],
+]) {
+    failedWrites = failures;
+    writeStatus = status;
+    cancellationConfirmed = confirmed;
+    const first = requests.length, sent = selectedTransfers.length, cleanup = cleanupCalls;
+    await context.runUploadTask([file]);
+    const batch = requests.slice(first);
+    const tickets = batch.filter(r => r.url.endsWith('/prepare') && r.body.upload_id);
+    assert.equal(results.at(-1)[1], expected);
+    assert.equal(selectedTransfers.slice(sent).filter(r => r.options.method === 'PUT').length, puts);
+    assert.equal(new Set(tickets.map(r => r.body.upload_id)).size, puts);
+    assert(tickets.every(r => r.body.storage_member_id === memberID));
+    if (puts === 2) assert(batch.findIndex(r => r.url.endsWith('/cancel/finish')) < batch.indexOf(tickets[1]));
+    assert.equal(cleanupCalls-cleanup, puts);
+}
+cancellationConfirmed = true;
 existingNames = ['a.mp3', 'b.mp3'];
 const beforeDuplicateBatch = {requests: requests.length, encryption: encryptedCalls, transfers: selectedTransfers.length};
 await context.runUploadTask([file, {...file, name: 'b.mp3'}, {...file, name: 'new.mp3'}]);

@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -254,6 +255,7 @@ func (s *Service) verifyFollowerOpaqueReadinessEvidence(ctx context.Context, rel
 	initial, err := s.verifyFollowerIdentityAt(ctx, relation, origin)
 	features, featureErr := protocol.ReadCapabilities(initial)
 	if err != nil || featureErr != nil || !slices.Contains(features, protocol.NativeOpaqueProofCapability) {
+		slog.Warn("media readiness probe failed", "stage", "identity", "status", relation.Status, "context_expired", ctx.Err() != nil)
 		return "", Envelope{}, store.ErrNodeState
 	}
 	credential, err := s.identity.vault.Unseal(relation.Credential)
@@ -274,6 +276,7 @@ func (s *Service) verifyFollowerOpaqueReadinessEvidence(ctx context.Context, rel
 	}
 	response, err := prober.ProbeNativeOpaqueMedia(ctx, origin, relation.ID, credential, challenge, token)
 	if err != nil {
+		slog.Warn("media readiness probe failed", "stage", "opaque_owner", "status", relation.Status, "context_expired", ctx.Err() != nil)
 		return "", Envelope{}, store.ErrNodeState
 	}
 	signed, err := envelope(response)

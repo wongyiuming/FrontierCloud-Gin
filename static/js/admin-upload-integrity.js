@@ -206,7 +206,7 @@ async function sendSelectedBytes(ticket, id, member, action, file) {
         const response = await fetch(url, {method: file ? 'PUT' : 'POST', headers, body: file,
             signal: controller.signal, redirect: 'error', credentials: direct ? 'omit' : 'same-origin',
             cache: 'no-store', referrerPolicy: 'no-referrer'});
-        if (!response.ok) throw new Error('所选存储节点暂不可用');
+        if (!response.ok) throw Object.assign(new Error('所选存储节点暂不可用'), {status: response.status});
         const result = await response.json();
         if (!result?.receipt || typeof result.signature !== 'string' || !result.signature)
             throw new Error('无法确认上传状态');
@@ -231,13 +231,14 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
     });
     selectedTicketURL(ticket, id, member, 'bytes');
     onStage('正在上传，等待存储节点确认');
-    let signed;
+    let signed, transientWrite = false;
     try {
         check();
         try {
             signed = await sendSelectedBytes(ticket, id, member, 'bytes', encrypted.file);
         } catch (error) {
             check();
+            transientWrite = error.name === 'TypeError' || [408, 502, 503, 504].includes(error.status);
             const retry = await selectedUploadPost(`${route}/resume`);
             signed = await sendSelectedBytes(retry, id, member, 'recover');
         }
@@ -246,8 +247,11 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
         try {
             const cleanup = await selectedUploadPost(`${route}/cancel`);
             const receipt = await sendSelectedBytes(cleanup, id, member, 'cleanup');
-            await selectedUploadPost(`${route}/cancel/finish`, receipt);
+            const finished = await selectedUploadPost(`${route}/cancel/finish`, receipt);
+            if (finished?.state !== 'cancelled') throw new Error('取消状态未确认');
         } catch (_) { throw new Error('上传状态未确认，请刷新目录后检查'); }
+        if (transientWrite && !uploadInterrupted && window.navigator?.onLine !== false)
+            throw Object.assign(new Error(error.message), {retryCleanUpload: true});
         throw error;
     }
     try {
@@ -369,13 +373,28 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
                     );
                 };
                 if (!window.FrontierMediaCrypto) throw new Error('上传组件未加载，请刷新页面后重试');
-                $('currentFileLabel').textContent = `当前：${displayName} · 正在加密`;
-                encrypted = await window.FrontierMediaCrypto.encryptUploadFile(file, fraction => progress(fraction * 0.25));
-                if (uploadInterrupted) throw new Error('上传已中断，请重新选择文件重试');
-                selectedUploadID = crypto.randomUUID().replaceAll('-', '');
-                const result = await publishSelectedUpload(encrypted, file, {
-                    folder, destination: selectedDestination, id: selectedUploadID,
-                }, progress, stage => { $('currentFileLabel').textContent = `当前：${displayName} · ${stage}`; });
+                let result;
+                // Recover a prior write first. Only a confirmed cancellation frees the name and quota.
+                for (let attempt = 0; ; attempt++) {
+                    if (uploadInterrupted) throw new Error('上传已中断');
+                    try {
+                        $('currentFileLabel').textContent = `当前：${displayName} · 正在加密`;
+                        encrypted = await window.FrontierMediaCrypto.encryptUploadFile(file, fraction => progress(fraction * 0.25));
+                        if (uploadInterrupted) throw new Error('上传已中断，请重新选择文件重试');
+                        selectedUploadID = crypto.randomUUID().replaceAll('-', '');
+                        result = await publishSelectedUpload(encrypted, file, {
+                            folder, destination: selectedDestination, id: selectedUploadID,
+                        }, progress, stage => { $('currentFileLabel').textContent = `当前：${displayName} · ${stage}`; });
+                        break;
+                    } catch (error) {
+                        if (attempt || !error.retryCleanUpload) throw error;
+                        await encrypted.cleanup();
+                        encrypted = null;
+                        selectedUploadID = null;
+                        $('currentFileLabel').textContent = `当前：${displayName} · 传输中断，正在重试一次`;
+                        await new Promise(resolve => setTimeout(resolve, 1000));
+                    }
+                }
                 successCount += 1;
                 knownNames.get(folder).add(file.name);
                 const siteType = lyricUpload ? null : (result?.site_type || selectedSiteType);

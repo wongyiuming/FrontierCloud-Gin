@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path"
@@ -19,6 +20,7 @@ func (p *Public) opaqueEncryptedMediaKey(c *gin.Context, binding string, body cr
 	ctx := c.Request.Context()
 	object, placement, err := p.media.OpaquePublicMedia(ctx, p.opaqueTree, body.FilePath, body.ResourceID, body.ObjectID)
 	if err != nil {
+		slog.Warn("public media authorization failed", "stage", "listing", "request_id", c.GetString("request_id"), "context_expired", ctx.Err() != nil)
 		detail(c, http.StatusServiceUnavailable, "资源路径不可用")
 		return
 	}
@@ -38,6 +40,7 @@ func (p *Public) opaqueEncryptedMediaKey(c *gin.Context, binding string, body cr
 	remaining := expiry - time.Now().Unix()
 	if err != nil || remaining < 1 || plan.Source == "" || plan.OwnerID != placement.OwnerID || plan.SourceObjectID != placement.ReadAlias || plan.Size != placement.Bytes ||
 		!node.ValidIdentifier(plan.OwnerID) || !masterDirectObject.MatchString(plan.SourceObjectID) || !masterDirectObject.MatchString(plan.Revision) || !network.HasActivePublicAdmission(sessionCtx) {
+		slog.Warn("public media authorization failed", "stage", "source", "request_id", c.GetString("request_id"), "context_expired", ctx.Err() != nil)
 		detail(c, http.StatusServiceUnavailable, "资源路径不可用")
 		return
 	}
