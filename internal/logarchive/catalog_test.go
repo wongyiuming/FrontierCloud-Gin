@@ -20,6 +20,7 @@ import (
 type testRemote struct {
 	nodes  map[string]*Replica
 	stores int
+	busy   bool
 	fail   bool
 }
 
@@ -104,6 +105,9 @@ func TestLogSharedCatalogSnapshotAndBrowserVector(t *testing.T) {
 }
 
 func (r *testRemote) Store(c context.Context, t Target, ref Reference, p []byte, exp int64) error {
+	if r.busy {
+		return ErrReplicaBusy
+	}
 	r.stores++
 	if r.fail {
 		return ErrBlock
@@ -170,6 +174,13 @@ func TestLogCatalogRestartAndFixedDestination(t *testing.T) {
 	defer two.Close()
 	remote := &testRemote{nodes: map[string]*Replica{a.MemberID: one, b.MemberID: two}}
 	r := NewRuntime(c, remote, func() bool { return true })
+	remote.busy = true
+	r.step(ctx, now)
+	var pending int
+	if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM log_entries WHERE retry_at=0 AND error_code='' AND remote='' AND cipher IS NOT NULL").Scan(&pending); err != nil || pending != 1 {
+		t.Fatal("busy destination must preserve pending ciphertext without failure", pending, err)
+	}
+	remote.busy = false
 	r.step(ctx, now)
 	var id string
 	if e := c.db.QueryRowContext(ctx, "SELECT id FROM log_entries").Scan(&id); e != nil {

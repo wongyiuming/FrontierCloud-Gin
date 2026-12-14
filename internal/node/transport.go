@@ -21,6 +21,7 @@ import (
  "sync"
 	"time"
 
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 	"golang.org/x/net/idna"
@@ -397,6 +398,9 @@ func (t *Transport) Request(ctx context.Context, origin, route, method string, v
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		if u.Path == "/internal/v1/log-archive" && response.StatusCode == http.StatusTooManyRequests {
+			return nil, logarchive.ErrReplicaBusy
+		}
 		if response.StatusCode == http.StatusNotFound {
 			return nil, ErrRemoteNotFound
 		}

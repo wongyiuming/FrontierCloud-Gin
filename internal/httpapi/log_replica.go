@@ -243,7 +243,7 @@ func RegisterLogReplica(router *gin.Engine, settings config.Config, resolver *ne
 		// Data work follows the node's existing traffic gate. Expiry/release is
 		// also queued rather than forced through busy foreground traffic.
 		if !service.BusinessTraffic().CanRun {
-			detail(c, 409, "Log archive waits for idle traffic")
+			detail(c, http.StatusTooManyRequests, "Log archive waits for idle traffic")
 			return
 		}
 		switch value.Action {

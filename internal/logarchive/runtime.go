@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+var ErrReplicaBusy = errors.New("archive replica waiting for idle traffic")
+
 type Remote interface {
 	Store(context.Context, Target, Reference, []byte, int64) error
 	Verify(context.Context, Target, Reference) error
@@ -279,6 +281,14 @@ func (r *Runtime) step(ctx context.Context, now time.Time) {
 			if e = r.remote.Verify(ctx, v.Remote, ref); e == nil {
 				e = r.Catalog.ReleaseLocal(ctx, ref.ID, now)
 			}
+		}
+		if errors.Is(e, ErrReplicaBusy) {
+			// The entire destination is busy. Leave ciphertext pending and
+			// yield this batch instead of failing every block in the queue.
+			if publishErr == nil {
+				r.last.Store("waiting_for_replica_idle")
+			}
+			return
 		}
 		if e != nil {
 			_ = r.Catalog.Retry(ctx, ref.ID, now)
