@@ -46,6 +46,7 @@ let loseCompleteResponse = false;
 let savedOwnerReceipt;
 let unexpectedTicket = false;
 let existingNames = [];
+let heartbeatFailures = 0;
 let occupiedDuringPrepare = false;
 const selectedTransfers = [];
 const downloadPlans = [];
@@ -85,6 +86,10 @@ const context = {
         if (url.includes('/upload/selected/')) {
             const last = requests.findLast(request => request.url.endsWith('/selected/prepare'));
             const id = last.body.upload_id;
+            if (url.endsWith('/prepare') && heartbeatFailures > 0) {
+                heartbeatFailures--;
+                throw Object.assign(new Error('offline'), {status: 503, responseData: {code: 'upload_heartbeat_unavailable'}});
+            }
             if (url.endsWith('/prepare') && occupiedDuringPrepare) {
                 throw Object.assign(new Error('同名资源已存在'), {status: 409, responseData: {code: 'upload_name_occupied'}});
             }
@@ -268,6 +273,14 @@ await context.runUploadTask([file]);
 assert.equal(results.at(-1)[1], 'skip');
 assert.equal(selectedTransfers.length, transferBeforeRace, 'a new conflicting name never receives bytes');
 occupiedDuringPrepare = false;
+heartbeatFailures = 1;
+const beforeHeartbeat = requests.length;
+await context.runUploadTask([file]);
+const admission = requests.slice(beforeHeartbeat).filter(r => r.url.endsWith('/selected/prepare'));
+assert.equal(admission.length, 2);
+assert.deepEqual(admission[0].body, admission[1].body);
+assert.equal(selectedTransfers.length, transferBeforeRace + 1);
+assert.equal(results.at(-1)[1], 'ok');
 
 selectedTransport = 'Relay';
 loseCompleteResponse = true;

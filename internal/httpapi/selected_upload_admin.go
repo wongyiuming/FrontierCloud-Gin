@@ -95,6 +95,10 @@ func (a *Admin) selectedPrepareUpload(c *gin.Context) {
 			return
 		}
 		logSelectedPrepareFailure(err)
+		if errors.Is(err, business.ErrSelectedHeartbeat) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"code": "upload_heartbeat_unavailable", "detail": "目标节点心跳异常，请检查节点在线状态后重试"})
+			return
+		}
 		selectedRuntimeError(c, err)
 		return
 	}

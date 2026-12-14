@@ -51,6 +51,8 @@ func SelectedPrepareFailureClass(err error) (string, string) {
 		cause = selectedSQLiteFailureClass(sqliteErr.Code())
 	case errors.Is(err, store.ErrStorageCapacity):
 		cause = "capacity"
+	case errors.Is(err, ErrSelectedHeartbeat):
+		cause = "heartbeat"
 	case errors.Is(err, store.ErrNodeState):
 		cause = "state"
 	}

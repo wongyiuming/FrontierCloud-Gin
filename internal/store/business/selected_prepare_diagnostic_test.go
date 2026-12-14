@@ -74,3 +74,30 @@ func TestSelectedPrepareFailureClassSQLiteBusy(t *testing.T) {
 		t.Fatalf("unexpected SQLite classification %s/%s", stage, cause)
 	}
 }
+
+func TestSelectedPrepareFreshFence(t *testing.T) {
+	for _, tc := range []struct {
+		stage string
+		err   error
+		fail  int
+		want  int
+	}{
+		{"reservation", sealedtree.ErrFenceChanged, 1, 2},
+		{"reservation", sealedtree.ErrFenceChanged, 4, 3},
+		{"reservation", sealedtree.ErrConflict, 1, 1},
+		{"policy", store.ErrNodeState, 1, 1},
+		{"capability", sealedtree.ErrFenceChanged, 1, 1},
+	} {
+		calls := 0
+		ticket, err := prepareWithFreshFence(context.Background(), func() (SelectedDirectTicket, error) {
+			calls++
+			if calls <= tc.fail {
+				return SelectedDirectTicket{}, &selectedPrepareFailure{stage: tc.stage, err: fmt.Errorf("wrapped: %w", tc.err)}
+			}
+			return SelectedDirectTicket{UploadID: "same"}, nil
+		})
+		if calls != tc.want || (calls <= tc.fail && !errors.Is(err, tc.err)) || (calls > tc.fail && (err != nil || ticket.UploadID != "same")) {
+			t.Fatal(tc, calls, err)
+		}
+	}
+}

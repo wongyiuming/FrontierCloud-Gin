@@ -3,6 +3,7 @@ package business
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -252,6 +253,8 @@ func (s *SelectedUploadRuntime) ObserveUploadDestination(ctx context.Context, me
 // observeNative is advisory. Reservation and capability issuance recheck every
 // selected Owner, relation, receipt, revision and capacity in their own fenced
 // transactions; a change after this read causes rejection, never reassignment.
+var ErrSelectedHeartbeat = fmt.Errorf("selected heartbeat unavailable: %w", store.ErrNodeState)
+
 func (s *SelectedUploadRuntime) observeNative(ctx context.Context, memberID string) (int64, string, string, int64, error) {
 	if !nodeIDPattern.MatchString(memberID) {
 		return 0, "", "", 0, store.ErrNodeState
@@ -276,8 +279,11 @@ func (s *SelectedUploadRuntime) observeNative(ctx context.Context, memberID stri
 	}
 	relation, err := s.repo.Relationship(ctx, *m.RelationshipID)
 	now := time.Now().Unix()
-	if err != nil || relation.PeerID != memberID || relation.Direction != "downstream" || relation.State != "active" || relation.Status != "online" || relation.Protocol != protocol.Version || relation.LastHeartbeat <= 0 || now < relation.LastHeartbeat || now-relation.LastHeartbeat >= 120 {
+	if err != nil || relation.PeerID != memberID || relation.Direction != "downstream" || relation.State != "active" || relation.Protocol != protocol.Version {
 		return 0, "", "", 0, store.ErrNodeState
+	}
+	if relation.Status != "online" || relation.LastHeartbeat <= 0 || now < relation.LastHeartbeat || now-relation.LastHeartbeat >= 120 {
+		return 0, "", "", 0, ErrSelectedHeartbeat
 	}
 	var configured string
 	var revision int64
@@ -355,7 +361,25 @@ func selectedUploadKind(parent, filename string, plainBytes, cipherBytes int64) 
 // PrepareAndIssue accepts only a previously authenticated Admin session hash.
 // upload_id is a client-stable random ID for resolving uncertain commits; all
 // object, operation, blob and alias IDs are generated independently by Master.
-func (s *SelectedUploadRuntime) PrepareAndIssue(ctx context.Context, sessionHash string, req SelectedPrepareRequest) (result SelectedDirectTicket, failure error) {
+func (s *SelectedUploadRuntime) PrepareAndIssue(ctx context.Context, sessionHash string, req SelectedPrepareRequest) (SelectedDirectTicket, error) {
+	return prepareWithFreshFence(ctx, func() (SelectedDirectTicket, error) {
+		return s.prepareAndIssueOnce(ctx, sessionHash, req)
+	})
+}
+
+// A concurrent writer can invalidate the one-shot tree proof. Reacquire
+// admission with the same upload ID only after a reservation rollback.
+func prepareWithFreshFence(ctx context.Context, attempt func() (SelectedDirectTicket, error)) (SelectedDirectTicket, error) {
+	for i := 0; ; i++ {
+		ticket, err := attempt()
+		var failure *selectedPrepareFailure
+		if err == nil || i >= 2 || ctx.Err() != nil || !errors.As(err, &failure) || failure.stage != "reservation" || !errors.Is(err, sealedtree.ErrFenceChanged) {
+			return ticket, err
+		}
+	}
+}
+
+func (s *SelectedUploadRuntime) prepareAndIssueOnce(ctx context.Context, sessionHash string, req SelectedPrepareRequest) (result SelectedDirectTicket, failure error) {
 	var zero SelectedDirectTicket
 	stage := "readiness"
 	defer func() {

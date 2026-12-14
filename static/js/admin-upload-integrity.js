@@ -225,10 +225,25 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
     check();
     const route = `${selectedUploadBase}/${id}`;
     onStage('正在申请上传，等待主站');
-    const ticket = await selectedUploadPost(`${selectedUploadBase}/prepare`, {
+    const preparation = {
         upload_id: id, storage_member_id: member, parent_path: folder, filename,
         cipher_sha256: digest, encryption: encrypted.encryption, preparation_token: encrypted.preparation_token,
-    });
+    };
+    let ticket;
+    for (let retry = 0; ; retry++) {
+        check();
+        try {
+            ticket = await selectedUploadPost(`${selectedUploadBase}/prepare`, preparation);
+            break;
+        } catch (error) {
+            if (retry >= 3 || error.status !== 503 || error.responseData?.code !== 'upload_heartbeat_unavailable') throw error;
+            onStage('目标节点心跳异常，等待恢复（' + (retry + 1) + '/3）');
+            for (let second = 0; second < (2 << retry); second++) {
+                check();
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+        }
+    }
     selectedTicketURL(ticket, id, member, 'bytes');
     onStage('正在上传，等待存储节点确认');
     let signed, transientWrite = false;
