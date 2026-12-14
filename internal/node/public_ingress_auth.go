@@ -97,7 +97,7 @@ func (s *PublicIngressSigner) DialPublicIngress(ctx context.Context, network, ad
 	}
 	connection, err := safeDial(ctx, network, address)
 	if err != nil {
-		return nil, fail
+		return nil, publicproxy.DialFailure(err)
 	}
 	return connection, nil
 }

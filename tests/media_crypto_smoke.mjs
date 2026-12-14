@@ -1096,6 +1096,23 @@ const descriptorEntry = {media_path: changedDescriptorPath, native_source: true,
     resource_id: plainResource, object_id: plainObject, size_bytes: changedDescriptorRecord.meta.ciphertext_size,
     encryption: changedDescriptorRecord.meta};
 await page.FrontierMediaCrypto.prepareCatalog([descriptorEntry]);
+// Gateways can reject a grant with plain text or an empty body. The player
+// must receive the actual status to distinguish denial from temporary failure.
+{
+    const original = page.fetch;
+    try {
+        for (const status of [401, 403, 404, 409, 422, 429, 502]) {
+            page.fetch = async (input, init) => String(input).endsWith('/key')
+                ? new Response(status === 502 ? null : 'Request rejected', {status})
+                : original(input, init);
+            const before = cipherRequests.length;
+            assert.equal((await workerFetch(descriptorEntry.url)).status, status);
+            assert.equal(cipherRequests.length, before);
+        }
+    } finally {
+        page.fetch = original;
+    }
+}
 let descriptorResponse = await workerFetch(descriptorEntry.url);
 assert.equal((await descriptorResponse.arrayBuffer()).byteLength, 32);
 const changedDescriptorEntry = {...descriptorEntry, encryption: {...changedDescriptorRecord.meta,

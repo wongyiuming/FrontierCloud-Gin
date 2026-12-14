@@ -58,10 +58,10 @@
     },
     {
       "file": "media-crypto.js",
-      "source_sha256": "b4d9c8b474750dbc63c7d2988c2babfa6a2c640ddf0194236c0484bbc340e4f3",
-      "compiled_sha256": "fcd8f49863572ec3cb6b8da0ea23840fb81d9b9921619874956dd4b958c34dc5",
-      "source_bytes": 60153,
-      "compiled_bytes": 63160
+      "source_sha256": "712dd9a7d771eefb9bfc9f21ee754e06acea4a76b40c1106e21e0a5291b936ad",
+      "compiled_sha256": "3c50e5c418b186ecbee09ff238d383f871d81ee31c2ba561543db6571b888759",
+      "source_bytes": 60237,
+      "compiled_bytes": 62806
     },
     {
       "file": "media-crypto-sw.js",

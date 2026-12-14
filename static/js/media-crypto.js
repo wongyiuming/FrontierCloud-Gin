@@ -28,13 +28,12 @@
     async function jsonRequest(path, body) {
         const response = await fetch(apiBase + path, {method: 'POST', credentials: 'same-origin',
             cache: 'no-store', headers: headers(), body: JSON.stringify(body)});
-        const data = await response.json();
-        if (!response.ok) {
-            const error = new Error(typeof data.detail === 'string' ? data.detail : '浏览器密钥授权失败');
-            error.status = response.status;
-            throw error;
-        }
-        return data;
+        if (response.ok) return response.json();
+        // A proxy may send plain text. Keep its status for the worker's retry policy.
+        const data = await response.json().catch(() => null);
+        const error = new Error(typeof data?.detail === 'string' ? data.detail : '浏览器密钥授权失败');
+        error.status = response.status;
+        throw error;
     }
     async function getSession() {
         requireCrypto();

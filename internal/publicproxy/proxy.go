@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
@@ -704,13 +705,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp, err := transport.RoundTrip(out)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			var op *net.OpError
-			stage := "round_trip"
-			if errors.As(err, &op) && op.Op == "dial" {
-				stage = "dial"
-			}
-			var ne net.Error
-			slog.Warn("public ingress upstream failed", "stage", stage, "timeout", errors.As(err, &ne) && ne.Timeout(), "elapsed_ms", time.Since(started).Milliseconds(), "catalog", catalogReadPath(item.path))
+			stage, cause, timeout := upstreamFailure(err)
+			slog.Warn("public ingress upstream failed", "stage", stage, "cause", cause, "timeout", timeout, "elapsed_ms", time.Since(started).Milliseconds(), "catalog", catalogReadPath(item.path), "media_grant", item.path == "/api/v1/media/crypto/key")
 		}
 		fail(w, http.StatusBadGateway)
 		return
@@ -908,4 +904,50 @@ func validConnection(h http.Header) bool {
 		}
 	}
 	return true
+}
+
+// DialFailure keeps diagnostic categories without retaining addresses or raw errors.
+func DialFailure(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	_, cause, timedOut := upstreamFailure(err)
+	return &dialFailure{cause, timedOut}
+}
+
+type dialFailure struct {
+	cause    string
+	timedOut bool
+}
+
+func (*dialFailure) Error() string { return "ingress connection unavailable" }
+
+func upstreamFailure(err error) (string, string, bool) {
+	var dial *dialFailure
+	if errors.As(err, &dial) {
+		return "dial", dial.cause, dial.timedOut
+	}
+	var ne net.Error
+	var op *net.OpError
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	timeout := errors.As(err, &ne) && ne.Timeout()
+	switch {
+	case errors.As(err, &dns):
+		return "dial", "dns", timeout
+	case errors.As(err, &cert):
+		return "tls", "certificate", timeout
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "dial", "refused", timeout
+	case errors.Is(err, syscall.ECONNRESET):
+		return "round_trip", "reset", timeout
+	case errors.Is(err, syscall.EPIPE):
+		return "round_trip", "broken_pipe", timeout
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "round_trip", "eof", timeout
+	case errors.As(err, &op) && op.Op == "dial":
+		return "dial", "other", timeout
+	default:
+		return "round_trip", "other", timeout
+	}
 }

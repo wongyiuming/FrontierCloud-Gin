@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -797,5 +798,33 @@ func TestCanonicalConfiguredOrigins(t *testing.T) {
 		if err != nil || got.String() != want {
 			t.Errorf("origin %q: %v %v", raw, got, err)
 		}
+	}
+}
+
+func TestIngressFailureRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		err          error
+		stage, cause string
+		timeout      bool
+	}{
+		{DialFailure(&net.DNSError{Name: "private.test", IsTimeout: true}), "dial", "dns", true},
+		{DialFailure(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), "dial", "refused", false},
+		{DialFailure(context.DeadlineExceeded), "dial", "other", true},
+		{DialFailure(errors.New("private.test")), "dial", "other", false},
+		{syscall.ECONNRESET, "round_trip", "reset", false},
+		{io.ErrUnexpectedEOF, "round_trip", "eof", false},
+		{syscall.EPIPE, "round_trip", "broken_pipe", false},
+		{&tls.CertificateVerificationError{}, "tls", "certificate", false},
+	} {
+		stage, cause, timeout := upstreamFailure(&url.Error{Op: "POST", URL: "https://private.test/", Err: tc.err})
+		if stage != tc.stage || cause != tc.cause || timeout != tc.timeout {
+			t.Fatalf("%s %s %t", stage, cause, timeout)
+		}
+		if stage == "dial" && (tc.err.Error() != "ingress connection unavailable" || errors.Unwrap(tc.err) != nil) {
+			t.Fatal("raw dial details retained")
+		}
+	}
+	if !errors.Is(DialFailure(context.Canceled), context.Canceled) {
+		t.Fatal("cancellation lost")
 	}
 }
