@@ -309,6 +309,7 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	streamContext := verified // The proxy commits ingress admission before forwarding a relay stream.
 	verified, admission := network.WithPublicAdmission(verified)
 	defer admission.Abort()
 	client, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -350,6 +351,7 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 		r.Header.Set("Origin", origin)
 		r.Header.Set("Range", byteRange)
 		if strings.Contains(target, "master-relay") {
+			r = r.WithContext(streamContext)
 			r.Header.Set("X-Media-Relay", token)
 		} else {
 			r.Header.Set("X-Media-Capability", token)

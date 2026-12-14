@@ -68,7 +68,9 @@ func (s *Service) OpenOpaqueMasterLyricRelay(ctx context.Context, tree *sealedtr
 	if err != nil {
 		return nil, empty, ErrUnavailable
 	}
-	if !sessions.CheckDirectSession(claim.SessionID) || !network.HasActivePublicAdmission(ctx) || time.Now().Unix() >= claim.ExpiresAt {
+	// The proxy commits admission before forwarding a stream. Recheck the
+	// live read lease here, not the rollback scope used to issue the grant.
+	if !sessions.CheckDirectSession(claim.SessionID) || lease.Check(ctx) != nil || time.Now().Unix() >= claim.ExpiresAt {
 		reader.Close()
 		return nil, empty, ErrUnavailable
 	}
