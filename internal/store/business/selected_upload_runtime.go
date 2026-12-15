@@ -373,8 +373,15 @@ func prepareWithFreshFence(ctx context.Context, attempt func() (SelectedDirectTi
 	for i := 0; ; i++ {
 		ticket, err := attempt()
 		var failure *selectedPrepareFailure
-		if err == nil || i >= 2 || ctx.Err() != nil || !errors.As(err, &failure) || failure.stage != "reservation" || !errors.Is(err, sealedtree.ErrFenceChanged) {
+		if err == nil || i >= 3 || ctx.Err() != nil || !errors.As(err, &failure) || failure.stage != "reservation" || !errors.Is(err, sealedtree.ErrFenceChanged) {
 			return ticket, err
+		}
+		// Let concurrent publication finish outside the lease before
+		// taking another snapshot. Never retry after cancellation.
+		select {
+		case <-ctx.Done():
+			return SelectedDirectTicket{}, ctx.Err()
+		case <-time.After((40 * time.Millisecond) << i):
 		}
 	}
 }

@@ -83,7 +83,8 @@ func TestSelectedPrepareFreshFence(t *testing.T) {
 		want  int
 	}{
 		{"reservation", sealedtree.ErrFenceChanged, 1, 2},
-		{"reservation", sealedtree.ErrFenceChanged, 4, 3},
+		{"reservation", sealedtree.ErrFenceChanged, 3, 4},
+		{"reservation", sealedtree.ErrFenceChanged, 4, 4},
 		{"reservation", sealedtree.ErrConflict, 1, 1},
 		{"policy", store.ErrNodeState, 1, 1},
 		{"capability", sealedtree.ErrFenceChanged, 1, 1},

@@ -493,9 +493,7 @@ func serve() error {
 	uploadRecoveryDone := make(chan struct{})
 	go func() {
 		defer close(uploadRecoveryDone)
-		if waitIngressRecovery(shutdown, sealed) {
-			mediaService.RunUploadRecovery(shutdown)
-		}
+		runPhysicalUploadRecovery(shutdown, sealed, mediaService.RunUploadRecovery)
 	}()
 	recordingDone := make(chan struct{})
 	go func() {
@@ -677,4 +675,12 @@ func openStore(settings config.Config) (storecontract.Store, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// The physical stage sweeper cannot reconcile encrypted upload intents.
+// Its write gate rejects every sweep on a sealed Master.
+func runPhysicalUploadRecovery(ctx context.Context, sealed *sealedMasterRuntime, run func(context.Context)) {
+	if sealed == nil && ctx.Err() == nil {
+		run(ctx)
+	}
 }
