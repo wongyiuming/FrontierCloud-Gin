@@ -372,7 +372,17 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	if err = os.WriteFile(filepath.Join(cfg.SecretsDirectory, "admin_key"), []byte(key), 0600); err != nil {
 		t.Fatal(err)
 	}
-	auth, err := admin.New(cfg, &selectedAdminTestCache{sessions: map[string]map[string]string{}}, masterDB.Admin())
+	var sessionCache admin.Cache = &selectedAdminTestCache{sessions: map[string]map[string]string{}}
+	if raw := os.Getenv("FRONTIERCLOUD_TEST_REDIS_URL"); raw != "" && (options.downloadFollower || local && !directRecording && realRecordingRedis == nil) {
+		opts, err := redis.ParseURL(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := redis.NewClient(opts)
+		t.Cleanup(func() { client.Close() })
+		sessionCache = admin.NewRedisCache(client)
+	}
+	auth, err := admin.New(cfg, sessionCache, masterDB.Admin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -784,6 +794,13 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 			if w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), ciphertext) || w.Header().Get("ETag") != `"`+item.Snapshot+`"` {
 				t.Fatalf("Relay Admin download did not return exact Owner ciphertext: %d %s", w.Code, w.Body)
 			}
+			// Relay contacts the Owner on the range read, not when issuing the key.
+			delete(transport.routers, "https://follower.test")
+			offline := httptest.NewRecorder()
+			masterRouter.ServeHTTP(offline, r.Clone(ctx))
+			if offline.Code != http.StatusServiceUnavailable || offline.Header().Get("Content-Range") != "" || !strings.HasPrefix(offline.Header().Get("Content-Type"), "application/json") {
+				t.Fatalf("offline Relay returned HTTP %d", offline.Code)
+			}
 		} else {
 			if grant.Transport != "Native" || len(grant.Headers) != 1 || !strings.HasPrefix(grant.Source, "https://follower.test/internal/v1/opaque-media/") {
 				t.Fatal("Direct download did not retain exact public Owner URL")
@@ -841,6 +858,12 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 			denied.Body.Close()
 			if denied.StatusCode != http.StatusForbidden {
 				t.Fatalf("Direct Admin bearer accepted from public origin: %d", denied.StatusCode)
+			}
+			// Direct verifies the Owner before releasing a new grant.
+			delete(transport.routers, "https://follower.test")
+			unavailable := requestAdmin("POST", base+"/crypto/key", cryptoKeyBody{SessionID: cryptoSession.SessionID, FilePath: item.Path, ResourceID: item.ResourceID, DownloadSnapshot: item.Snapshot})
+			if unavailable.Code != http.StatusServiceUnavailable || strings.Contains(unavailable.Body.String(), "key_envelope") {
+				t.Fatalf("offline Owner grant returned %d", unavailable.Code)
 			}
 		}
 		return
