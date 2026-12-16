@@ -256,10 +256,6 @@ func decodeNodeAdmin(c *gin.Context, target any) bool {
 	return true
 }
 func nodeAdminError(c *gin.Context, err error) {
-	if errors.Is(err, node.ErrLogArchiveNodePinned) {
-		c.JSON(409, gin.H{"code": "log_archive_node_in_use", "detail": "该节点已绑定日志归档，必须保持直连"})
-		return
-	}
 	if errors.Is(err, node.ErrMasterResourceRouteUnprepared) {
 		c.JSON(409, gin.H{"code": "master_resource_route_unprepared", "detail": "请先为主站设置并验证非入口时的资源访问策略，当前入口未改变"})
 		return

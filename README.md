@@ -21,7 +21,7 @@ This independent repository is `FrontierCloud-Gin`, with Go-only `dev` and
   storage modes, session-scoped key envelopes and authenticated streaming decryption.
 - [Abandoned-upload recovery](docs/upload-lifecycle.md): expiry triggers physical
   reconciliation, never blind deletion; live streams and complete files are protected.
-- Node health, certificate and retirement controls, plus encrypted log archives.
+- Node health, certificate and retirement controls.
 
 ## Quick start
 

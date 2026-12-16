@@ -80,13 +80,6 @@ func (s *SQLStore) RenameNativeDirectory(ctx context.Context, old, newName strin
 			return err
 		}
 		now := time.Now().UTC().Format("2006-01-02 15:04:05.000000")
-		if handled, e := s.archiveAudit(ctx, tx, map[string]any{"action": "directory_rename", "target_count": 1, "audit": audit, "at": now}); handled {
-			if e != nil {
-				return e
-			}
-			result.Status = "renamed"
-			return nil
-		}
 		// Logical names and source summaries must never enter the plaintext
 		// audit table. Keep the action and request attribution atomically.
 		_, err = tx.ExecContext(ctx, `INSERT INTO admin_audit_log (session_id_hash,action,target_count,source_summary,result,detail,client_ip,user_agent,request_id,trace_id,created_at) VALUES (?, 'directory_rename', 1, NULL, 'success', NULL, ?, ?, ?, ?, ?)`,

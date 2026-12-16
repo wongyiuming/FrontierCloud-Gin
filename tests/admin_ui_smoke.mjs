@@ -247,7 +247,7 @@ assert(adminHtml.includes('id="temporaryKeyForm"'));
 assert(adminHtml.includes('id="permanentBanForm"'));
 const moduleIDs = [...adminHtml.matchAll(/data-admin-module="([^"]+)"/g)].map(match => match[1]);
 assert.deepEqual(moduleIDs, ['key', 'priority', 'security', 'lyrics', 'network', 'nodes',
-    'nodeRouting', 'logs', 'users', 'media']);
+    'nodeRouting', 'users', 'media']);
 assert.equal(adminHtml.match(/class="module-heading"/g).length, moduleIDs.length);
 assert(!adminHtml.includes('MIGRATIONS_JS_URL'));
 assert(!adminHtml.includes('nodeBackupsPanel'));

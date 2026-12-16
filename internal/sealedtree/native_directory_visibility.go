@@ -46,9 +46,6 @@ func (s *SQLStore) SetNativeDirectoryVisibility(ctx context.Context, paths []str
 		if hidden {
 			action = "hide"
 		}
-		if handled, e := s.archiveAudit(ctx, tx, map[string]any{"action": action, "target_count": changed, "audit": audit, "at": now}); handled {
-			return e
-		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO admin_audit_log (session_id_hash,action,target_count,source_summary,result,detail,client_ip,user_agent,request_id,trace_id,created_at) VALUES (?,?,?,NULL,'success',NULL,?,?,?,?,?)`,
 			truncateAudit(audit.SessionHash, 64), action, changed, truncateAudit(audit.ClientIP, 45),
 			truncateAudit(audit.UserAgent, 512), truncateAudit(audit.RequestID, 128), truncateAudit(audit.TraceID, 32), now)

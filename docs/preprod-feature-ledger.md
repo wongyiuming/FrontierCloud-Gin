@@ -61,7 +61,6 @@ logos, lyrics, directory ZIP CRC, disclosure/polling, and five karaoke viewport 
 - S3 support was removed from the project.
 - Real microphone recording/upload and full disaster-restore drills are not
   certified by a working Start button or a healthy backup badge.
-- Log-node management is newly resumed development, not a staging capability.
 - Long-stall timeout recovery was canceled.
 - IPv6 `.env` bind settings already exist in baseline main and are not counted
   as a new capability merely because they were discussed in this chat.

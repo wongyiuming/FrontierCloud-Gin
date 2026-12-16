@@ -6,7 +6,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/admin"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/diagnostics"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/httpapi"
@@ -24,7 +23,6 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sitecontrol"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/stun"
-	"log/slog"
 	"net"
 	"strconv"
 )
@@ -46,7 +44,6 @@ type runtimeHTTP struct {
 	Redis        *redis.Client
 	Resolver     *network.Resolver
 
-	LogFallback slog.Handler
 }
 
 type sealedMasterRuntime struct {
@@ -86,8 +83,6 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 			_ = closeHTTP()
 		}
 	}()
-	traffic := businesstraffic.New(nil)
-	controlService.ConfigureBusinessTraffic(traffic)
 	handler := httpapi.NewWithResolver(func(ctx context.Context) error {
 		if err := database.Ping(ctx); err != nil {
 			return err
@@ -101,7 +96,7 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 		return securityService.Ready(ctx)
 	}, func(ctx context.Context) error {
 		return redisClient.Ping(ctx).Err()
-	}, resolver, httpapi.BusinessTrafficMiddleware(traffic), httpapi.SecurityMiddleware(securityService, resolver))
+	}, resolver, httpapi.SecurityMiddleware(securityService, resolver))
 	closeRetirementGate, err := httpapi.RegisterNodeRetirementBarrier(handler, settings, controlService)
 	if err != nil {
 		return nil, nil, err
@@ -139,7 +134,6 @@ func newRuntimeHTTP(settings config.Config, services runtimeHTTP) (*gin.Engine, 
 		}
 	}
 	httpapi.RegisterAdminNodes(handler, adminHTTP, controlService)
-	closers = append(closers, configureProjectLogs(settings, services, handler, adminHTTP))
 	httpapi.RegisterAdminRetirement(handler, adminHTTP, &noderetirement.Service{Repository: database.Pool().(store.RetirementRepository), Nodes: database.Nodes(), Client: controlService})
 	httpapi.RegisterOperational(handler, adminHTTP)
 	httpapi.RegisterPlaybackDiagnostics(handler, settings, resolver, controlService, adminHTTP, diagnostics.New())

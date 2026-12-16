@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
@@ -30,13 +29,6 @@ func (r *Repository) lockIP(ctx context.Context, q queryer, ip string) error {
 	return nil
 }
 func (r *Repository) ipAudit(ctx context.Context, q queryer, ip, action string, detail any, a store.AdminAudit) error {
-	if handled, e := archiveEvent(ctx, q, logarchive.Security, map[string]any{"ip": ip, "action": action, "detail": detail, "session_hash": a.SessionHash, "request_id": a.RequestID, "trace_id": a.TraceID}); handled {
-		if e != nil {
-			return e
-		}
-		_, e = q.ExecContext(ctx, "INSERT INTO log_security_windows(ip_tag,action,created_at) VALUES(?,?,?)", archiveCatalog(q).SecurityWindowTag(ip), action, timestamp(time.Now()))
-		return e
-	}
 	encoded, err := json.Marshal(detail)
 	if err != nil {
 		return err
@@ -115,7 +107,7 @@ func (r *Repository) recordInvalidSecurityEvent(ctx context.Context, ip, action,
 		}
 		now := time.Now().UTC()
 		cutoff := timestamp(now.Add(-time.Duration(window) * time.Second))
-		windowQuery, windowArgs := securityWindowQuery(q, ip, action, cutoff, threshold+1)
+		windowQuery, windowArgs := securityWindowQuery(ip, action, cutoff, threshold+1)
 		if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+windowQuery+") recent", windowArgs...).Scan(&count); err != nil {
 			return err
 		}
@@ -154,7 +146,7 @@ func (r *Repository) recordInvalidSecurityEvent(ctx context.Context, ip, action,
 			expiry = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 		}
 		var earliest sqlDate
-		windowQuery, windowArgs = securityWindowQuery(q, ip, action, cutoff, threshold+1)
+		windowQuery, windowArgs = securityWindowQuery(ip, action, cutoff, threshold+1)
 		if err := q.QueryRowContext(ctx, "SELECT MIN(created_at) FROM ("+windowQuery+") recent", windowArgs...).Scan(&earliest); err != nil {
 			return err
 		}
@@ -331,4 +323,8 @@ func (r *Repository) EdgeProjection(ctx context.Context) (int64, int64, error) {
 	var generation, published int64
 	err := r.db.QueryRowContext(ctx, "SELECT generation,published_generation FROM ip_security_projection WHERE singleton=1").Scan(&generation, &published)
 	return generation, published, err
+}
+
+func securityWindowQuery(ip, action, cutoff string, limit int) (string, []any) {
+	return "SELECT id,created_at FROM ip_security_audit_log WHERE ip_address=? AND action=? AND created_at>? ORDER BY created_at DESC,id DESC LIMIT ?", []any{ip, action, cutoff, limit}
 }

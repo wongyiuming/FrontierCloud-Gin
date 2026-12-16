@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
@@ -28,9 +27,6 @@ func (r *Repository) ReadIdentity(ctx context.Context) (store.NodeIdentity, erro
 	return readNode(ctx, r.db, "")
 }
 func (r *Repository) nodeAudit(ctx context.Context, q queryer, action, id string, detail map[string]any, a store.NodeAudit) error {
-	if handled, e := archiveEvent(ctx, q, logarchive.Node, map[string]any{"action": action, "relationship_id": id, "detail": detail, "actor": a.Actor, "request_id": a.RequestID, "trace_id": a.TraceID}); handled {
-		return e
-	}
 	if detail == nil {
 		detail = map[string]any{}
 	}

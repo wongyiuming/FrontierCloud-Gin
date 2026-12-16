@@ -36,10 +36,6 @@ function harness(embedded, sharedLocks, stallReport = false, hidden = false, con
         location: {pathname: '/'},
         HTMLMediaElement: class {},
         fetch(url, options) {
-            if (url.endsWith('/project-diagnostics')) {
-                assert.equal(options.method, undefined, 'inactive diagnostics must only check status');
-                return Promise.resolve({ok: true, json: async () => ({enabled: false})});
-            }
             reports.push(JSON.parse(options.body));
             return stallReport ? new Promise(() => {}) : Promise.resolve({});
         },

@@ -34,8 +34,7 @@ security publisher or business-backup builder.
 On fresh volumes, Compose prepares encrypted storage before starting Web.
 A Direct appliance defaults its resource origin to its verified HTTPS storage
 endpoint. The Master requests the paired profile automatically and applies it
-after the signed readiness exchange. An online Direct node becomes eligible
-for log archiving after that exchange. Enable log archiving explicitly in Admin.
+after the signed readiness exchange.
 
 Direct Storage HTTPS is fixed at 443. Relay Storage uses a high communication
 port, default 8443 (1024–65535), matching STORAGE_ENDPOINT. STORAGE_TRANSPORT

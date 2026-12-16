@@ -217,9 +217,6 @@ func (s *SQLStore) replaceListingFactsTx(ctx context.Context, tx treeQuery, entr
 }
 
 func (s *SQLStore) appendPriorityAudit(ctx context.Context, tx treeQuery, action string, count int, now string) error {
-	if handled, e := s.archiveAudit(ctx, tx, map[string]any{"action": action, "target_count": count, "at": now}); handled {
-		return e
-	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO admin_audit_log (action,target_count,result,created_at) VALUES (?,?,'success',?)`, action, count, now)
 	return err
 }

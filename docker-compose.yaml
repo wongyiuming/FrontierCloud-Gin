@@ -103,7 +103,6 @@ services:
     command: [certificate-agent]
     environment:
       <<: *app-environment
-      PROJECT_LOG_FORWARD: "1"
       GOMAXPROCS: "1"
       GOMEMLIMIT: 64MiB
       GOGC: "50"
@@ -124,7 +123,6 @@ services:
       - certificate_state:/var/lib/frontiercloud-certificate
       - certificate_runtime:/run/frontiercloud-certificate
       - certificate_published:/run/frontiercloud-tls
-      - project_log_runtime:/run/frontiercloud-project-logs
     tmpfs: ["/tmp:size=16m,mode=1777"]
     stop_grace_period: 10s
     healthcheck:
@@ -167,7 +165,6 @@ services:
       - web_tmp:/tmp
       - runtime_secrets:/run/frontiercloud-secrets
       - certificate_runtime:/run/frontiercloud-certificate:ro
-      - project_log_runtime:/run/frontiercloud-project-logs
     healthcheck:
       test: [CMD, /app/frontiercloud, healthcheck]
       interval: 30s
@@ -227,7 +224,6 @@ services:
     volumes:
       - ${DATA_DIRECTORY:-./data}:/app/data:ro,z
       - certificate_published:/run/frontiercloud-tls:ro
-      - project_log_runtime:/run/frontiercloud-project-logs
     depends_on:
       # A selected peer must reach the authenticated Master bootstrap probe
       # through HTTPS before web can become ready. Business routes remain 503
@@ -279,6 +275,3 @@ volumes:
   certificate_state:
   certificate_runtime:
   certificate_published:
-  project_log_runtime:
-    driver: local
-    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=10001,gid=10001,mode=0770"}

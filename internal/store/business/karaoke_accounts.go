@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
@@ -74,9 +73,6 @@ func (r *Repository) karaokeAudit(ctx context.Context, q queryer, a store.Karaok
 			return store.ErrUserMissing
 		}
 		user = a.UserID
-	}
-	if handled, e := archiveEvent(ctx, q, logarchive.Audit, map[string]any{"source": "karaoke", "event": a}); handled {
-		return e
 	}
 	_, err = q.ExecContext(ctx, "INSERT INTO karaoke_audit_log(user_id,action,result,client_ip,webrtc_addresses,detail,request_id,trace_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)", user, a.Action, a.Result, a.IP, string(addresses), string(detail), a.RequestID, a.TraceID, time.Now().Unix())
 	return err

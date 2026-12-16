@@ -108,8 +108,8 @@ var routes = [...]route{
 	{http.MethodDelete, "/api/v1/karaoke/account", false},
 	{http.MethodPost, "/api/v1/media/playback", false},
 	{http.MethodPost, "/api/v1/media/network-observation", false},
-	{http.MethodGet, "/api/v1/media/project-diagnostics", false},
-	{http.MethodPost, "/api/v1/media/project-diagnostics", false},
+
+
 	{http.MethodPost, "/api/v1/media/crypto/session", true},
 	{http.MethodPost, "/api/v1/media/crypto/key", true},
 	{http.MethodPost, "/api/v1/media/crypto/native/source", true},
@@ -127,7 +127,7 @@ func requestBodyLimit(path string) int64 {
 		// The legacy account ticket still accepts a lyric snapshot.
 		return int64(store.MaxRecordingMetadata + 8192)
 	}
-	if path == "/api/v1/media/network-observation" || path == "/api/v1/media/project-diagnostics" {
+	if path == "/api/v1/media/network-observation" {
 		return 16 << 10
 	}
 	if method, _ := recordingControl(path); method == http.MethodDelete {

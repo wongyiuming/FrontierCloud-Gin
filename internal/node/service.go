@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certificate"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/filelease"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
@@ -24,12 +23,6 @@ import (
 )
 
 type Service struct {
-	logPolicyMu  sync.Mutex
-	traffic      *businesstraffic.Monitor
-	logHeartbeat interface {
-		Outgoing(context.Context, store.Relationship, map[string]any)
-		Incoming(context.Context, store.Relationship, map[string]any)
-	}
 	opaqueIngressTree       atomic.Pointer[sealedtree.SQLStore]
 	opaqueIngressMu         sync.RWMutex
 	repo                    store.NodeRepository
@@ -65,15 +58,6 @@ type Service struct {
 	peerIngressSelection    bool
 	opaqueOwnerRequestReady func(context.Context) (IngressPrerequisiteLease, error)
 	masterPublicOrigin      string
-	logArchiveProtect       func(context.Context, string) bool
-}
-
-// Startup-only: the HTTP process owns one monitor shared by control and data.
-func (s *Service) ConfigureLogHeartbeat(bridge interface {
-	Outgoing(context.Context, store.Relationship, map[string]any)
-	Incoming(context.Context, store.Relationship, map[string]any)
-}) {
-	s.logHeartbeat = bridge
 }
 
 var ErrAuthentication = errors.New("invalid relationship authentication")
@@ -287,9 +271,6 @@ func resourceValue(raw any) (store.ResourceConfiguration, error) {
 // ReceiveHeartbeat never changes reachability. Only an outbound, authenticated
 // probe can mark the peer online; inbound probes apply desired configuration.
 func (s *Service) ReceiveHeartbeat(ctx context.Context, relation store.Relationship, value map[string]any) (map[string]any, error) {
-	if s.logHeartbeat != nil {
-		s.logHeartbeat.Incoming(ctx, relation, value)
-	}
 	capabilities, err := protocol.ReadCapabilities(value)
 	if err != nil {
 		return nil, err
@@ -363,9 +344,6 @@ func (s *Service) ReceiveHeartbeat(ctx context.Context, relation store.Relations
 	}
 	if raw, present := value["native_transport_request"]; present && relation.Direction == "upstream" && slices.Contains(capabilities, "native-transport-apply-v1") {
 		summary["native_transport_result"] = s.acceptNativeTransportRequest(ctx, relation, raw)
-	}
-	if s.logHeartbeat != nil {
-		s.logHeartbeat.Outgoing(ctx, relation, summary)
 	}
 	return summary, nil
 }
@@ -666,7 +644,3 @@ func (s *Service) Status(ctx context.Context) (map[string]any, error) {
 	}
 	return result, nil
 }
-
-func (s *Service) ConfigureBusinessTraffic(m *businesstraffic.Monitor) { s.traffic = m }
-
-func (s *Service) BusinessTraffic() businesstraffic.View { return s.traffic.Snapshot() }

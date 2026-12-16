@@ -49,9 +49,6 @@ func (s *Service) Revoke(ctx context.Context, id string, a store.NodeAudit) erro
 	if err != nil {
 		return err
 	}
-	if s.logArchiveProtect != nil && s.logArchiveProtect(ctx, relation.PeerID) {
-		return ErrLogArchiveNodePinned
-	}
 	row, err := s.repo.ReadIdentity(ctx)
 	if err != nil {
 		return err
@@ -155,9 +152,6 @@ func (s *Service) Tick(ctx context.Context, relation store.Relationship) error {
 				}
 			}
 		}
-		if s.logHeartbeat != nil {
-			s.logHeartbeat.Outgoing(ctx, relation, value)
-		}
 		summary, err := s.Call(ctx, relation, "/internal/v1/heartbeat", value)
 		if err != nil {
 			return nil, err
@@ -171,9 +165,6 @@ func (s *Service) Tick(ctx context.Context, relation store.Relationship) error {
 			return nil, err
 		}
 		summary["capabilities"] = capabilities
-		if s.logHeartbeat != nil {
-			s.logHeartbeat.Incoming(ctx, relation, summary)
-		}
 		return summary, nil
 	}
 	summary, err := probe()

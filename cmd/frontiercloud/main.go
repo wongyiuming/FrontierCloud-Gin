@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/logsafe"
 	"log/slog"
 	"net"
@@ -48,8 +47,6 @@ func command(arguments []string) error {
 	switch name {
 	case "serve":
 		return serve()
-	case "log-query":
-		return logQueryCommand(arguments[1:], os.Stdout)
 	case "init-secrets":
 		settings, err := config.Load()
 		if err != nil {
@@ -65,9 +62,6 @@ func command(arguments []string) error {
 	case "healthcheck":
 		return healthcheck()
 	case "certificate-agent":
-		if os.Getenv("PROJECT_LOG_FORWARD") == "1" {
-			slog.SetDefault(slog.New(slog.NewJSONHandler(&logarchive.ForwardWriter{}, nil)))
-		}
 		return certificateAgentCommand(arguments[1:])
 	case "init-certificate":
 		return initializeCertificateVolumes(arguments[1:])
@@ -418,7 +412,7 @@ func serve() error {
 			runtime.WaitHTTP()
 		}()
 	}
-	handler, closeHTTP, err := newRuntimeHTTP(settings, runtimeHTTP{Observations: observations, Probes: probes, Database: database, Identity: identity, Media: mediaService, Control: controlService, Owner: owner, Sealed: sealed, Recordings: recordingStorage, Manager: recordingManager, Security: securityService, Redis: redisClient, Resolver: resolver, LogFallback: logging})
+	handler, closeHTTP, err := newRuntimeHTTP(settings, runtimeHTTP{Observations: observations, Probes: probes, Database: database, Identity: identity, Media: mediaService, Control: controlService, Owner: owner, Sealed: sealed, Recordings: recordingStorage, Manager: recordingManager, Security: securityService, Redis: redisClient, Resolver: resolver})
 	if err != nil {
 		return fmt.Errorf("register native HTTP runtime: %w", err)
 	}

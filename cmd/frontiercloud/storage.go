@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certmanager"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/httpapi"
@@ -25,17 +24,6 @@ func newStorageHTTP(settings config.Config, s runtimeHTTP) (*gin.Engine, func() 
 	if s.Database == nil || s.Identity == nil || s.Media == nil || s.Control == nil || s.Recordings == nil || s.Resolver == nil {
 		return nil, nil, errors.New("incomplete storage HTTP services")
 	}
-	traffic := businesstraffic.New(nil)
-	s.Control.ConfigureBusinessTraffic(traffic)
-	closeProjectLogs := configureStorageProjectLogs(settings, s)
-	closeLogReplica := func() error { return nil }
-	logsReady := false
-	defer func() {
-		if !logsReady {
-			closeLogReplica()
-			closeProjectLogs()
-		}
-	}()
 	router := httpapi.NewWithResolver(func(ctx context.Context) error {
 		if err := s.Database.Ping(ctx); err != nil {
 			return err
@@ -44,14 +32,13 @@ func newStorageHTTP(settings config.Config, s runtimeHTTP) (*gin.Engine, func() 
 			return err
 		}
 		return s.Recordings.Ready(ctx)
-	}, nil, s.Resolver, httpapi.BusinessTrafficMiddleware(traffic))
+	}, nil, s.Resolver)
 	closeRetirementGate, err := httpapi.RegisterNodeRetirementBarrier(router, settings, s.Control)
 	if err != nil {
 		return nil, nil, err
 	}
 	httpapi.RegisterNodeIdentity(router, settings, s.Resolver, s.Control)
 	httpapi.RegisterNodeControl(router, settings, s.Resolver, s.Control, nil, s.Probes, nil)
-	closeLogReplica = httpapi.RegisterLogReplica(router, settings, s.Resolver, s.Control)
 	httpapi.RegisterNodeIngressCandidateProbe(router, settings, s.Resolver, s.Control)
 	httpapi.RegisterNodeCertificate(router, settings, s.Resolver, s.Control)
 	httpapi.RegisterNodeMedia(router, settings, s.Resolver, s.Control, s.Media)
@@ -68,9 +55,8 @@ func newStorageHTTP(settings config.Config, s runtimeHTTP) (*gin.Engine, func() 
 	if err := installStorageSelectedOwner(settings, s, router); err != nil {
 		return nil, nil, errors.Join(err, closeRetirement(), closeInventory(), closeRetirementGate())
 	}
-	logsReady = true
 	return router, func() error {
-		return errors.Join(closeProjectLogs(), closeLogReplica(), closeRetirement(), closeInventory(), closeRetirementGate())
+		return errors.Join(closeRetirement(), closeInventory(), closeRetirementGate())
 	}, nil
 }
 

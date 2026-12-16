@@ -237,24 +237,6 @@
             <div class="module-content nodes-content"><div id="nodeRoutingContent"></div><div id="nodeRoutingStatus" role="status"></div></div>
         </section>
 
-        <section id="logsPanel" class="admin-module nodes-panel" data-admin-module="logs">
-            <button class="module-heading" type="button" aria-expanded="false"><span><strong>日志管理</strong><small>直连节点加密归档 · 浏览器解密查询</small></span><b>＋</b></button>
-            <div class="module-content nodes-content">
-                <p>主站保留最近12小时，总留存35天。启用后日志节点固定，仅在闲时归档。过期自动清理，不提供手动删除。</p>
-                <div class="nodes-toolbar"><select id="logDestination" aria-label="日志节点"><option value="">请选择直连日志节点</option></select><button id="logConfigure" type="button">启用日志节点</button><button id="logRefresh" type="button">刷新状态</button></div>
-                <div id="logHealth" role="status">尚未加载</div>
-                <form id="logQueryForm" class="log-query-form">
-                    <label>日期窗口<select id="logWindow"><option value="6">最近6小时</option><option value="24">最近1天</option><option value="72">最近3天</option><option value="168">最近7天</option><option value="custom">自定义日期</option></select></label>
-                    <label id="logStartLabel" hidden>开始日期<input id="logStart" type="date"></label><label id="logEndLabel" hidden>结束日期（含当天）<input id="logEnd" type="date"></label>
-                    <label>日志类型<select id="logType" required><option value="">请选择日志类型</option></select></label>
-                    <label>关键字<input id="logKeyword" type="search" maxlength="160" placeholder="仅在浏览器内搜索；窗口须小于12小时" disabled></label>
-                    <div class="nodes-toolbar"><button id="logQuery" type="submit" disabled>查询</button><button id="logCancel" type="button" disabled>取消并清空</button></div>
-                </form>
-                <p class="node-note">点击查询前不读取日志。时间按浏览器所在时区显示。近期日志每秒加密保存，最多5分钟合并封块；点击查询会封存当前类型的缓冲。查询分批读取，达到本次上限会明确提示。</p>
-                <div id="logQueryStatus" role="status">请选择日期与类型后查询</div><pre id="logResults" class="log-results" tabindex="0" aria-label="日志查询结果"></pre>
-            </div>
-        </section>
-
         <section id="usersPanel" class="admin-module users-panel" data-admin-module="users">
             <button class="module-heading" type="button" aria-expanded="false"><span><strong>卡拉OK用户管理</strong><small>管理封禁状态、账号注销和录音空间配额</small></span><b>＋</b></button>
             <div class="module-content">

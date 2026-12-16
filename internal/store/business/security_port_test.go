@@ -1,19 +1,15 @@
 package business_test
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/vault"
 )
 
 func TestInvalidPortReusesIPPolicyAndSeparateWindow(t *testing.T) {
@@ -119,47 +115,6 @@ func TestUnverifiedUDPDoesNotTriggerOrAdvanceBan(t *testing.T) {
 	}
 	if err := udp.RecordUnverifiedUDPPort(ctx, ip, 53, "forged-node", store.AdminAudit{}); !errors.Is(err, store.ErrPolicy) {
 		t.Fatalf("invalid node identity accepted: %v", err)
-	}
-}
-
-func TestInvalidPortWindowSurvivesLogArchiveActivation(t *testing.T) {
-	db := database(t)
-	ctx := context.Background()
-	sqlDB := db.(interface{ Database() *sql.DB }).Database()
-	key, err := vault.New(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog, err := logarchive.SharedCatalog(sqlDB, key, strings.Repeat("a", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.Pool().(interface{ ConfigureLogArchive(*logarchive.Catalog) }).ConfigureLogArchive(catalog)
-	ports := db.Security().(store.InvalidPortRepository)
-	ip := "198.51.100.72"
-	if count, err := ports.RecordInvalidPort(ctx, ip, 22, 3600, store.AdminAudit{}); err != nil || count != 1 {
-		t.Fatalf("first attempt: %d %v", count, err)
-	}
-	if _, err := catalog.Configure(ctx, logarchive.Target{MemberID: strings.Repeat("b", 32), RelationshipID: strings.Repeat("c", 32), Origin: "https://log.test"}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if count, err := ports.RecordInvalidPort(ctx, ip, 23, 3600, store.AdminAudit{}); err != nil || count != 2 {
-		t.Fatalf("second attempt after archive activation: %d %v", count, err)
-	}
-	if ban, err := db.Security().IPBlock(ctx, ip); err != nil || ban == nil {
-		t.Fatalf("ban lost across archive activation: %+v %v", ban, err)
-	}
-	var plain int
-	if err := sqlDB.QueryRow("SELECT COUNT(*) FROM ip_security_audit_log WHERE ip_address=? AND action='invalid_port'", ip).Scan(&plain); err != nil || plain != 1 {
-		t.Fatalf("unexpected plaintext events: %d %v", plain, err)
-	}
-	if err := catalog.PublishCapture(ctx, time.Now(), logarchive.Security, true); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().Add(time.Millisecond)
-	entries, _, err := catalog.Query(ctx, now.Add(-time.Hour), now, now, logarchive.Security, false, "")
-	if err != nil || len(entries) == 0 {
-		t.Fatalf("archived security event missing: %v", err)
 	}
 }
 

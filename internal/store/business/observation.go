@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
@@ -24,14 +23,8 @@ func (r *Repository) RecordObservations(ctx context.Context, client string, addr
 		for _, address := range addresses {
 			// Equality is a useful claim statistic, not STUN verification.
 			matching := address != "" && address == client
-			handled, e := archiveEvent(ctx, q, logarchive.WebRTC, map[string]any{"client_ip": client, "webrtc_ip": address, "outcome": outcome, "matches_verified": false})
-			if e != nil {
-				return e
-			}
-			if !handled {
-				if _, err := q.ExecContext(ctx, "INSERT INTO webrtc_observation_events(client_ip,webrtc_ip,outcome,matches_verified,observed_at) VALUES (?,?,?,?,?)", client, optional(address), outcome, false, now); err != nil {
-					return err
-				}
+			if _, err := q.ExecContext(ctx, "INSERT INTO webrtc_observation_events(client_ip,webrtc_ip,outcome,matches_verified,observed_at) VALUES (?,?,?,?,?)", client, optional(address), outcome, false, now); err != nil {
+				return err
 			}
 			if _, err := q.ExecContext(ctx, query, client, address, optional(address), matching, now, now, outcome); err != nil {
 				return err

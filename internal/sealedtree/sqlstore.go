@@ -10,10 +10,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/migrations"
 )
 
@@ -29,7 +27,6 @@ var ErrNameOccupied = fmt.Errorf("%w: name already occupied", ErrConflict)
 // until legacy tables, journals, backups and node protocols are migrated too.
 // Only opaque tags and ciphertext are provided as SQL arguments.
 type SQLStore struct {
-	logArchive atomic.Pointer[logarchive.Catalog]
 	db         *sql.DB
 	tree       *Tree
 	rootID     string

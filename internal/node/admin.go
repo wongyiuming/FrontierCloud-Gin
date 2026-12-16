@@ -215,11 +215,6 @@ func (s *Service) PublicRouting(ctx context.Context) (store.PublicIngress, []sto
 }
 
 func (s *Service) ConfirmNativeTransport(ctx context.Context, member, desired string, revision int64, audit store.NodeAudit) (store.NativeTransportPolicy, error) {
-	unlock := s.LockLogDestination()
-	defer unlock()
-	if desired == "Relay" && s.logArchiveProtect != nil && s.logArchiveProtect(ctx, member) {
-		return store.NativeTransportPolicy{}, ErrLogArchiveNodePinned
-	}
 	repository, ok := s.repo.(store.PublicRoutingRepository)
 	if !ok {
 		return store.NativeTransportPolicy{}, store.ErrNodeState
@@ -257,9 +252,6 @@ func (s *Service) Configure(ctx context.Context, id string, settings store.Resou
 }
 
 func (s *Service) Reinitialize(ctx context.Context, confirmation string, a store.NodeAudit) (store.NodeIdentity, error) {
-	if s.logArchiveProtect != nil && s.logArchiveProtect(ctx, "") {
-		return store.NodeIdentity{}, ErrLogArchiveNodePinned
-	}
 	if s.volume == nil {
 		return store.NodeIdentity{}, store.ErrNodeState
 	}

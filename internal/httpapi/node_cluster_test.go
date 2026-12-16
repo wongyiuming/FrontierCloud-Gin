@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/deployment"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/media"
@@ -226,17 +225,6 @@ func clusterFixtureRoots(t *testing.T, origin string, transport *clusterHTTP, em
 	if err := service.ConfigurePublicOrigin(origin); err != nil {
 		t.Fatal(err)
 	}
-	// Protocol/fault fixtures use a settled idle observation; load gating has
-	// separate tests with a controlled clock and actual counted HTTP bodies.
-	settled := false
-	traffic := businesstraffic.New(func() time.Time {
-		if !settled {
-			return time.Now().Add(-businesstraffic.LowInterval)
-		}
-		return time.Now()
-	})
-	settled = true
-	service.ConfigureBusinessTraffic(traffic)
 	if nativeDirectories["retirement-provenance"] == "true" {
 		public.settings.DatabaseType = config.DatabaseSQLite
 		public.settings.SQLitePath, err = db.Pool().(store.RetirementNativeRepository).RetirementDatabasePath(context.Background())

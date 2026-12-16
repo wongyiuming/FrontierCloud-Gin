@@ -52,8 +52,8 @@ class NginxAccessLogContract(unittest.TestCase):
             "http_x_forwarded_for", "relay_token",
         }))
         self.assertNotIn("$arg_", self.format)
-        self.assertIn("access_log syslog:server=unix:/run/frontiercloud-project-logs/collector.sock,tag=nginx,nohostname structured if=$access_loggable;", self.source)
-        self.assertNotIn("access_log /dev/stdout", self.source)
+        self.assertIn("access_log /dev/stdout structured if=$access_loggable;", self.source)
+        self.assertIn("error_log /dev/stderr warn;", self.source)
 
     def test_legacy_capability_routes_do_not_log_error_request_lines(self):
         for marker in ('location ~ "^/_relay_media/', 'location ~ "^/_relay_recording/',

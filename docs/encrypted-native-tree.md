@@ -163,7 +163,7 @@ source reconciliation and bytes, and cannot establish migration readiness.
 Audit URL paths as well as query strings in every application and proxy log:
 removing the query and masking known relay routes does not prove arbitrary
 path segments are free of names. Route-template logging and error handling need
-their own coverage, including older log archives and resource-node output.
+their own coverage, including Docker logs and resource-node output.
 
 The public ingress prerequisite lease is not installed. An isolated Linux
 `TreeFence` uses a private Master directory, stable-inode flock and a keyed SQL

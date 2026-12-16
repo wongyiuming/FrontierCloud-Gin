@@ -35,9 +35,6 @@ type lyricAuditPayload struct {
 // Each row is one encrypted fragment of a single logical operation. Existing
 // TEXT columns and the transaction are reused; no plaintext names reach SQL.
 func (s *SQLStore) appendEncryptedLyricAudit(ctx context.Context, tx treeQuery, operation string, payload lyricAuditPayload) error {
-	if handled, e := s.archiveLyricAudit(ctx, tx, operation, payload); handled {
-		return e
-	}
 	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) == 0 {
 		return ErrInvalid

@@ -12,15 +12,6 @@ func (r *Repository) ResetIdentity(ctx context.Context, confirmation, expectedRo
 		return result, nodeConflict("invalid reinitialization identity")
 	}
 	err = r.ingressWrite(ctx, func(q queryer) error {
-		if r.logProducer.Load() != nil {
-			var pending int
-			if e := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM log_producer_outbox").Scan(&pending); e != nil {
-				return e
-			}
-			if pending != 0 {
-				return nodeConflict("节点仍有等待主站确认的加密日志，禁止重新初始化")
-			}
-		}
 		if err := legacyTreeAbsent(ctx, q); err != nil {
 			return nodeConflict("加密文件树已启用，无法重新初始化节点")
 		}

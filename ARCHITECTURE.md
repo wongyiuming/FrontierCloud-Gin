@@ -143,7 +143,7 @@ standard cryptography or prevent authorized users retaining keys or plaintext.
 Premaster recovery is independent of the Compose deployment lifecycle. See the
 [browser encryption contract](docs/browser-media-encryption.md).
 
-Heartbeats report node health and applied storage configuration independently of background log archival.
+Heartbeats report node health and applied storage configuration.
 
 ## 5. Managed media mutation
 
@@ -273,10 +273,9 @@ The Admin console order is an intentional product contract and is tested in both
 6. WebRTC network relations
 7. Nodes
 8. Public ingress and transport
-9. Log management
-10. Site access state
-11. Admin Key
-12. Brand Logo
+9. Site access state
+10. Admin Key
+11. Brand Logo
 
 Dynamic modules must join this same final DOM/visual order. Reordering code must be idempotent; DOM mutation observers must not create self-triggering reorder loops.
 
@@ -288,13 +287,9 @@ separate badge and does not determine the transport color.
 Follower details may show system-wide CPU and memory from recent signed
 heartbeats. Missing samples are omitted and cannot affect reachability.
 
-### Fixed log archive destination
+### Runtime logging
 
-An administrator can enable one verified Direct archive destination once.
-It remains Direct and cannot be replaced. There is no node-to-node archive
-copy or early remote deletion. Master retains local ciphertext for its
-configured window and releases it only after verification. Lifecycle expiry
-continues independently.
+Services write runtime logs to stdout and stderr. Docker manages collection and rotation. Business audit records remain with their owning services.
 
 ## Deployment version and data ownership
 

@@ -16,13 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
 type Repository struct {
-	logArchive          atomic.Pointer[logarchive.Catalog]
-	logProducer         atomic.Pointer[logarchive.Producer]
 	db                  *sql.DB
 	backend             string
 	generation          atomic.Uint64
@@ -41,8 +38,6 @@ func New(db *sql.DB, backend string) *Repository { return &Repository{db: db, ba
 func (r *Repository) CatalogGeneration() uint64 { return r.generation.Load() }
 
 type catalogWrite struct {
-	logs     *logarchive.Catalog
-	producer *logarchive.Producer
 	queryer
 	changed bool
 }
@@ -84,7 +79,7 @@ func (r *Repository) write(ctx context.Context, fn func(queryer) error) error {
 		defer cancel()
 		_, _ = conn.ExecContext(rollback, "ROLLBACK")
 	}()
-	writes := &catalogWrite{queryer: conn, logs: r.logArchive.Load(), producer: r.logProducer.Load()}
+	writes := &catalogWrite{queryer: conn}
 	if err = fn(writes); err != nil {
 		return err
 	}

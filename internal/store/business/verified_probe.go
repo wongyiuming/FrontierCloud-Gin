@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/logarchive"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
@@ -35,23 +34,6 @@ func (r *Repository) RecordVerifiedProbe(ctx context.Context, id, node string, c
 			return err
 		}
 		if inserted == 1 {
-			archived, err := archiveEvent(ctx, q, logarchive.WebRTC, map[string]any{
-				"client_ip": clientIP, "webrtc_ip": udpIP, "udp_port": source.Port(),
-				"observation_node_id": node, "observed_at": when, "outcome": "server_verified",
-			})
-			if err != nil {
-				return err
-			}
-			if archived {
-				if _, err := q.ExecContext(ctx, "UPDATE webrtc_verified_observations SET archived=1 WHERE probe_digest=?", key[:]); err != nil {
-					return err
-				}
-			}
-			// Archived receipts only need to outlive the short probe retry window.
-			// Keep the only copy of an event when encrypted logging was inactive.
-			if _, err := q.ExecContext(ctx, "DELETE FROM webrtc_verified_observations WHERE rowid IN (SELECT rowid FROM webrtc_verified_observations WHERE archived=1 AND observed_at<? ORDER BY observed_at LIMIT 16)", timestamp(time.Now().Add(-time.Hour))); err != nil {
-				return err
-			}
 			_, err = q.ExecContext(ctx, "INSERT INTO webrtc_verified_summary(client_ip,webrtc_ip,node_id,observation_count,first_seen,last_seen) VALUES(?,?,?,1,?,?) ON CONFLICT(client_ip,webrtc_ip,node_id) DO UPDATE SET observation_count=observation_count+1, first_seen=MIN(first_seen,excluded.first_seen), last_seen=MAX(last_seen,excluded.last_seen)", clientIP, udpIP, node, when, when)
 			return err
 		}

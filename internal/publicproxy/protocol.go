@@ -410,7 +410,7 @@ func (v *Verifier) Wrap(next http.Handler) http.Handler {
 				fail(w, http.StatusServiceUnavailable)
 				return
 			}
-		} else if item.path != "/api/v1/media/playback" && item.path != "/api/v1/media/network-observation" && item.path != "/api/v1/media/project-diagnostics" && item.path != "/api/v1/media/crypto/revoke" && !relayRoute(item.path) && !karaokeCredentialsRoute(item.path) {
+		} else if item.path != "/api/v1/media/playback" && item.path != "/api/v1/media/network-observation" && item.path != "/api/v1/media/crypto/revoke" && !relayRoute(item.path) && !karaokeCredentialsRoute(item.path) {
 			fail(w, http.StatusServiceUnavailable)
 			return
 		}
@@ -490,7 +490,7 @@ func (v *Verifier) Wrap(next http.Handler) http.Handler {
 				return
 			}
 			buffer.send(w)
-		case item.path == "/api/v1/media/playback" || item.path == "/api/v1/media/network-observation" || item.method == http.MethodPost && item.path == "/api/v1/media/project-diagnostics" || item.path == "/api/v1/media/crypto/revoke" || karaokeCredentialsRoute(item.path):
+		case item.path == "/api/v1/media/playback" || item.path == "/api/v1/media/network-observation" || item.path == "/api/v1/media/crypto/revoke" || karaokeCredentialsRoute(item.path):
 			// These operations have independent committed effects (including
 			// account sessions and captcha state). Their authorization point is
 			// the ingress commit before the handler; admitted work can finish
@@ -500,7 +500,7 @@ func (v *Verifier) Wrap(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, clean)
-		case item.path == "/" || item.path == "/api/v1/media/project-diagnostics" || item.path == "/api/v1/media/refresh" || item.path == "/api/v1/media/crypto/session" || item.path == "/api/v1/media/crypto/key" || item.path == "/api/v1/media/crypto/native/source" || item.path == "/api/v1/media/admin-handoff/authorize" ||
+		case item.path == "/" || item.path == "/api/v1/media/refresh" || item.path == "/api/v1/media/crypto/session" || item.path == "/api/v1/media/crypto/key" || item.path == "/api/v1/media/crypto/native/source" || item.path == "/api/v1/media/admin-handoff/authorize" ||
 			item.path == "/api/v1/media/catalog/categories" || item.path == "/api/v1/media/catalog/media" || item.path == "/api/v1/media/catalog/artwork" || item.path == "/api/v1/media/metadata" || item.path == "/api/v1/media/lyrics/content" || item.path == "/api/v1/karaoke/context" || item.path == "/api/v1/karaoke/lyrics" || pageRoute(item.path) || assetRoute(item.path):
 			bound, err := store.BindIngressPrerequisite(clean.Context(), release)
 			if err != nil {
