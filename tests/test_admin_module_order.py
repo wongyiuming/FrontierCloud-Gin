@@ -16,7 +16,6 @@ EXPECTED_ORDER = [
     ("network", 60),
     ("nodes", 70),
     ("nodeRouting", 71),
-    ("logs", 76),
     ("site", 80),
     ("key", 100),
     ("brand", 110),
@@ -37,7 +36,7 @@ class AdminModuleOrderTests(unittest.TestCase):
         names = [name for name, _order in EXPECTED_ORDER]
         self.assertEqual(names[0:3], ["media", "priority", "lyrics"])
         self.assertEqual(names[4:6], ["security", "network"])
-        self.assertEqual(names[6:10], ["nodes", "nodeRouting", "logs", "site"])
+        self.assertEqual(names[6:9], ["nodes", "nodeRouting", "site"])
         self.assertEqual(names[-1], "brand")
 
     def test_static_and_runtime_modules_use_the_order_contract_names(self):
