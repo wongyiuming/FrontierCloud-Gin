@@ -46,7 +46,7 @@ let loseCompleteResponse = false;
 let savedOwnerReceipt;
 let unexpectedTicket = false;
 let existingNames = [];
-let heartbeatFailures = 0;
+let heartbeatFailures = 0, lostPrepare = false, disconnected = false;
 let occupiedDuringPrepare = false;
 const selectedTransfers = [];
 const downloadPlans = [];
@@ -86,6 +86,14 @@ const context = {
         if (url.includes('/upload/selected/')) {
             const last = requests.findLast(request => request.url.endsWith('/selected/prepare'));
             const id = last.body.upload_id;
+            if (disconnected) {
+                context.uploadInterrupted = true;
+                throw new TypeError('offline');
+            }
+            if (url.endsWith('/prepare') && lostPrepare) {
+                lostPrepare = false;
+                throw new TypeError('lost preparation response');
+            }
             if (url.endsWith('/prepare') && heartbeatFailures > 0) {
                 heartbeatFailures--;
                 throw Object.assign(new Error('offline'), {status: 503, responseData: {code: 'upload_heartbeat_unavailable'}});
@@ -280,6 +288,33 @@ const admission = requests.slice(beforeHeartbeat).filter(r => r.url.endsWith('/s
 assert.equal(admission.length, 2);
 assert.deepEqual(admission[0].body, admission[1].body);
 assert.equal(selectedTransfers.length, transferBeforeRace + 1);
+assert.equal(results.at(-1)[1], 'ok');
+
+lostPrepare = true;
+const beforeLostPrepare = requests.length, previousEncryptionCount = encryptedCalls;
+await context.runUploadTask([file]);
+const recoveredRequests = requests.slice(beforeLostPrepare);
+const lostID = recoveredRequests.find(r => r.url.endsWith('/selected/prepare')).body.upload_id;
+assert(recoveredRequests.some(r => r.url.endsWith('/' + lostID + '/resume')));
+assert.equal(encryptedCalls, previousEncryptionCount + 1);
+assert.equal(results.at(-1)[1], 'ok');
+
+disconnected = true;
+const beforeDisconnect = requests.length, beforeCleanup = cleanupCalls;
+const pendingUpload = context.runUploadTask([file]);
+for (let i = 0; i < 100 && !node('uploadProgress').children.length; i++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+const resumeButton = node('uploadProgress').children.at(-1);
+assert.equal(resumeButton?.textContent, '继续核对原任务');
+assert.equal(cleanupCalls, beforeCleanup);
+assert.equal(context.uploadRunning, true);
+disconnected = false;
+resumeButton.onclick();
+await pendingUpload;
+const replayed = requests.slice(beforeDisconnect).filter(r => r.url.endsWith('/selected/prepare'));
+assert.equal(replayed.length, 2);
+assert.deepEqual(replayed[0].body, replayed[1].body);
+assert.equal(cleanupCalls, beforeCleanup + 1);
 assert.equal(results.at(-1)[1], 'ok');
 
 selectedTransport = 'Relay';

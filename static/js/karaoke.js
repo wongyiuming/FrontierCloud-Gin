@@ -842,9 +842,9 @@ async function sendSealedRecording(task) {
       ? await sendControl('audio-recover')
       : await accountApi('/recordings/ticket', {...common, method: 'POST', headers: karaokeHeaders(), body: JSON.stringify(task.request)});
   } catch (error) {
-    // The initial ticket's 413 is a size/quota refusal before reservation.
+    // Initial size/quota and capacity refusals create no recording intent.
     // An uncertain response must still retain the exact encrypted task.
-    if (!recovering && error.status === 413 && state.recordingUpload === task) {
+    if (!recovering && (error.status === 413 || error.status === 507) && state.recordingUpload === task) {
       state.recordingUpload = null;
       await task.encrypted.cleanup();
     }

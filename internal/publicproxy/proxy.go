@@ -109,7 +109,6 @@ var routes = [...]route{
 	{http.MethodPost, "/api/v1/media/playback", false},
 	{http.MethodPost, "/api/v1/media/network-observation", false},
 
-
 	{http.MethodPost, "/api/v1/media/crypto/session", true},
 	{http.MethodPost, "/api/v1/media/crypto/key", true},
 	{http.MethodPost, "/api/v1/media/crypto/native/source", true},
@@ -758,6 +757,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified", "Retry-After"} {
 		for _, value := range resp.Header.Values(name) {
 			w.Header().Add(name, value)
+		}
+	}
+	if item.path == "/api/v1/karaoke/account/login" {
+		if values := resp.Header.Values("X-Captcha-Required"); len(values) == 1 && (values[0] == "0" || values[0] == "1") {
+			w.Header().Set("X-Captcha-Required", values[0])
 		}
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {

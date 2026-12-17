@@ -56,7 +56,7 @@ const context = {
         if (path.endsWith('/crypto/audio-prepare')) return Response.json({recording_id: recordingID, preparation_token: 'audio-preparation'});
         if (sealed && (path.endsWith('/ticket') || path.endsWith('/audio-recover'))) {
             const recovering = path.endsWith('/audio-recover');
-            if (!recovering && overQuota) return Response.json({detail: '录音超出个人配额'}, {status: 413});
+            if (!recovering && overQuota) return Response.json({detail: '录音超出个人配额'}, {status: overQuota});
             if (!recovering && loseTicket) throw new Error('recording ticket response lost');
             return Response.json({recording_id: recordingID, storage_member_id: invalidOwner ? 'e'.repeat(32) : recordingOwner,
                 state: 'pending', transport: 'Direct', capability, url: ownerUpload + (recovering ? '/recover' : ''),
@@ -185,12 +185,14 @@ assert.deepEqual(JSON.parse(complete.options.body), signed);
 assert.equal(sealedCleanup, 1);
 assert.equal(audioEncryptions, 1);
 assert.equal(vm.runInContext('state.recordingUpload', context), null);
-overQuota = true;
-await assert.rejects(context.uploadBlob(audio, 'Recording', 'opaque-media-id'), /超出个人配额/);
-assert.equal(vm.runInContext('state.recordingUpload', context), null, 'definite quota refusal must not lock the next attempt');
-assert.equal(nodes.get('retryRecordingUpload').hidden, true);
-assert.equal(nodes.get('upload').disabled, false);
-assert.equal(sealedCleanup, 2);
+for (const refusal of [413, 507]) {
+    overQuota = refusal;
+    await assert.rejects(context.uploadBlob(audio, 'Recording', 'opaque-media-id'), /超出个人配额/);
+    assert.equal(vm.runInContext('state.recordingUpload', context), null, 'definite quota refusal must not lock the next attempt');
+    assert.equal(nodes.get('retryRecordingUpload').hidden, true);
+    assert.equal(nodes.get('upload').disabled, false);
+    assert.equal(sealedCleanup, refusal === 413 ? 2 : 3);
+}
 overQuota = false;
 vm.runInContext(`state.recordingSnapshot={encrypted:false,media:'opaque-media-id',title:'No lyrics',lyrics:[]};
     state.sourceLyricsEncrypted=true;`, context);

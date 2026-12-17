@@ -229,22 +229,53 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
         upload_id: id, storage_member_id: member, parent_path: folder, filename,
         cipher_sha256: digest, encryption: encrypted.encryption, preparation_token: encrypted.preparation_token,
     };
-    let ticket;
+    let ticket, uncertain = false;
     for (let retry = 0; ; retry++) {
-        check();
+        if (!uncertain) check();
         try {
             ticket = await selectedUploadPost(`${selectedUploadBase}/prepare`, preparation);
+            if (!ticket?.upload_id) throw new Error('未收到上传凭证');
             break;
         } catch (error) {
-            if (retry >= 3 || error.status !== 503 || error.responseData?.code !== 'upload_heartbeat_unavailable') throw error;
-            onStage('目标节点心跳异常，等待恢复（' + (retry + 1) + '/3）');
+            const heartbeat = error.status === 503 && error.responseData?.code === 'upload_heartbeat_unavailable';
+            if (!heartbeat && (!error.status || error.status === 408 || error.status >= 500)) uncertain = true;
+            if (!uncertain && (!heartbeat || retry >= 3)) throw error;
+            if (uncertain) {
+                // A lost prepare response may already own the name and capacity.
+                // Resume that ID before replaying the identical reservation.
+                onStage('正在核对原上传任务');
+                try {
+                    ticket = await selectedUploadPost(`${route}/resume`);
+                    if (ticket?.upload_id) break;
+                } catch (_) { /* Absence and temporary failures both allow an identical replay. */ }
+                if (retry >= 3 || uploadInterrupted) {
+                    onStage('上传预留状态未确认，请保持页面打开，网络恢复后继续');
+                    await new Promise(resolve => {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.textContent = '继续核对原任务';
+                        button.onclick = () => {
+                            if (window.navigator?.onLine === false) return;
+                            button.remove();
+                            uploadInterrupted = false;
+                            resolve();
+                        };
+                        $('uploadProgress').append(button);
+                    });
+                    retry = -1;
+                    continue;
+                }
+            } else {
+                onStage('目标节点心跳异常，等待恢复（' + (retry + 1) + '/3）');
+            }
             for (let second = 0; second < (2 << retry); second++) {
-                check();
+                if (!uncertain) check();
                 await new Promise(resolve => setTimeout(resolve, 1000));
             }
         }
     }
     selectedTicketURL(ticket, id, member, 'bytes');
+    if (uncertain && window.navigator?.onLine !== false) uploadInterrupted = false;
     onStage('正在上传，等待存储节点确认');
     let signed, transientWrite = false;
     try {

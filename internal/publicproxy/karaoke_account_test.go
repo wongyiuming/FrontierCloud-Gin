@@ -22,7 +22,17 @@ func TestKaraokeAccountProxyAuthenticatesAndFiltersCredentials(t *testing.T) {
 	v, _, current := fixtureVerifier(t, server.URL)
 	var calls atomic.Int32
 	wrapped.Store(v.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
+		switch calls.Add(1) {
+		case 1:
+			w.Header().Set("X-Captcha-Required", "1")
+		case 2:
+			w.Header().Add("X-Captcha-Required", "1")
+			w.Header().Add("X-Captcha-Required", "0")
+		case 3:
+			w.Header().Set("X-Captcha-Required", "1")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		if r.Header.Get("X-Karaoke-CSRF") != "csrf-proof" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "__Host-karaoke_session=session; __Host-karaoke_csrf=csrf" {
 			t.Errorf("incorrect forwarded credential boundary: %v", r.Header)
 		}
@@ -58,17 +68,30 @@ func TestKaraokeAccountProxyAuthenticatesAndFiltersCredentials(t *testing.T) {
 	if w.Code != http.StatusOK || len(w.Result().Cookies()) != 2 || w.Header().Get("Cache-Control") != "private, no-store" || calls.Load() != 1 {
 		t.Fatalf("account response: status %d cookies %v calls %d", w.Code, w.Result().Cookies(), calls.Load())
 	}
+	if w.Header().Get("X-Captcha-Required") != "1" {
+		t.Fatal("missing captcha requirement")
+	}
+	w = newRecorder()
+	h.ServeHTTP(w, request())
+	if w.Code != http.StatusOK || w.Header().Get("X-Captcha-Required") != "" {
+		t.Fatal("ambiguous captcha requirement")
+	}
+	w = newRecorder()
+	h.ServeHTTP(w, request())
+	if w.Code != http.StatusUnauthorized || w.Header().Get("X-Captcha-Required") != "1" {
+		t.Fatal("login refusal lost its captcha challenge")
+	}
 	duplicate := request()
 	duplicate.Header.Set("Cookie", "__Host-karaoke_session=a; __Host-karaoke_session=b")
 	w = newRecorder()
 	h.ServeHTTP(w, duplicate)
-	if w.Code != http.StatusBadRequest || calls.Load() != 1 {
+	if w.Code != http.StatusBadRequest || calls.Load() != 3 {
 		t.Fatalf("duplicate credential accepted: %d calls %d", w.Code, calls.Load())
 	}
 	current.set(store.PublicIngress{NodeID: testPeerID, PublicOrigin: "https://entry.example", Generation: 10}, nil)
 	w = newRecorder()
 	h.ServeHTTP(w, request())
-	if w.Code != http.StatusForbidden || calls.Load() != 1 {
+	if w.Code != http.StatusForbidden || calls.Load() != 3 {
 		t.Fatalf("stale ingress invoked account mutation: %d calls %d", w.Code, calls.Load())
 	}
 }
