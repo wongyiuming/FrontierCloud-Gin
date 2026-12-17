@@ -79,7 +79,7 @@ func storageEndpointCommand(name string, arguments []string, output io.Writer) e
 			return err
 		}
 		if !snapshot.LogicalIdle {
-			return store.ErrBackupBusy
+			return store.ErrMaintenanceBusy
 		}
 		writer, ok := db.Nodes().(storageEndpointWriter)
 		if !ok {

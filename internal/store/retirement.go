@@ -21,12 +21,6 @@ type RetirementRepository interface {
 	RetirementLedger(context.Context, string, string) (RetirementLedger, error)
 }
 
-// RetirementMigrationRepository resolves retained byte checkpoints against
-// bounded, authenticated terminal history. It never grants deletion or revoke.
-type RetirementMigrationRepository interface {
-	RetirementMigration(context.Context, string, string, string, string, string) (MigrationPeerObject, error)
-}
-
 type RetirementFence struct {
 	MemberID       string `json:"member_id"`
 	RelationshipID string `json:"relationship_id"`

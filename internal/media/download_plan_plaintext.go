@@ -26,13 +26,9 @@ func (d *Download) BrowserPlan(limit int) ([]DownloadEntry, error) {
 	pending := make([]DownloadEntry, 0, batchSize)
 	seen := map[string]bool{}
 	total, encrypted := 0, false
-	browserOnly := false
 	globalFacts := map[string]store.GlobalMedia{}
 	for _, row := range d.globals {
 		globalFacts[row.ID] = row
-		if row.Transport == "S3" {
-			browserOnly = true
-		}
 	}
 	flush := func() error {
 		if len(pending) == 0 {
@@ -128,7 +124,7 @@ func (d *Download) BrowserPlan(limit int) ([]DownloadEntry, error) {
 		if !ownedObjectID.MatchString(row.ID) {
 			return nil, mediacrypto.ErrMetadata
 		}
-		if row.RelationshipID == nil && row.Transport != "S3" {
+		if row.RelationshipID == nil {
 			info, err := d.service.safeInfo(row.Path)
 			if err != nil {
 				return nil, err
@@ -200,7 +196,7 @@ func (d *Download) BrowserPlan(limit int) ([]DownloadEntry, error) {
 	if err := flush(); err != nil {
 		return nil, err
 	}
-	if !encrypted && !browserOnly && total > limit {
+	if !encrypted && total > limit {
 		return []DownloadEntry{}, nil
 	}
 	if total > limit {

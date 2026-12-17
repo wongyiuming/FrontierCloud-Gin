@@ -14,7 +14,7 @@ func (r *Repository) SetPreference(ctx context.Context, o store.MediaObject, val
 	if value < store.PriorityMinimum || value > store.PriorityMaximum {
 		return result, errors.New("Preference must be between -7 and 500000")
 	}
-	err = r.write(ctx, func(q queryer) error {
+	err = r.legacyWrite(ctx, func(q queryer) error {
 		if _, err := r.priorityIdentity(ctx, q); err != nil {
 			return err
 		}
@@ -26,11 +26,7 @@ func (r *Repository) SetPreference(ctx context.Context, o store.MediaObject, val
 		result.MediaID = id
 		now := timestamp(time.Now())
 		query := "INSERT INTO media_playback_stats (media_id,media_path,play_score,preference,created_at,updated_at) VALUES (?,?,0,?,?,?)"
-		if r.backend == "sqlite" {
-			query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path,preference=excluded.preference,updated_at=excluded.updated_at"
-		} else {
-			query += " ON DUPLICATE KEY UPDATE media_path=VALUES(media_path),preference=VALUES(preference),updated_at=VALUES(updated_at)"
-		}
+		query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path,preference=excluded.preference,updated_at=excluded.updated_at"
 		if _, err := q.ExecContext(ctx, query, id, o.Path, value, now, now); err != nil {
 			return err
 		}
@@ -53,21 +49,17 @@ func escapeLike(value string) string {
 }
 
 func (r *Repository) SetHidden(ctx context.Context, paths []string, hide bool, audit store.AdminAudit) error {
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		for _, path := range paths {
 			if hide {
 				query := "INSERT INTO media_visibility (relative_path,hidden,updated_at) VALUES (?,1,?)"
-				if r.backend == "sqlite" {
-					query += " ON CONFLICT(relative_path) DO UPDATE SET hidden=1,updated_at=excluded.updated_at"
-				} else {
-					query += " ON DUPLICATE KEY UPDATE hidden=1,updated_at=VALUES(updated_at)"
-				}
+				query += " ON CONFLICT(relative_path) DO UPDATE SET hidden=1,updated_at=excluded.updated_at"
 				if _, err := q.ExecContext(ctx, query, path, timestamp(time.Now())); err != nil {
 					return err
 				}
 			} else {
 				// Revealing a parent also clears inherited descendant hides. Escape
-				// LIKE metacharacters and use binary path comparison on MySQL.
+				// LIKE metacharacters and use binary path comparison.
 				where, args := r.pathScope("relative_path", path, true)
 				if _, err := q.ExecContext(ctx, "DELETE FROM media_visibility WHERE "+where, args...); err != nil {
 					return err

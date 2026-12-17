@@ -35,6 +35,13 @@ func Binding(request []byte, remote *net.UDPAddr) []byte {
 		} // No authenticated/TURN/unknown required attributes.
 		offset = (end + 3) &^ 3
 	}
+	return mappedResponse(request, remote, "")
+}
+
+func mappedResponse(request []byte, remote *net.UDPAddr, password string) []byte {
+	if remote == nil || remote.Port < 1 || remote.Port > 65535 {
+		return nil
+	}
 	ip := remote.IP.To4()
 	family := byte(1)
 	if ip == nil {
@@ -56,6 +63,9 @@ func Binding(request []byte, remote *net.UDPAddr) []byte {
 		response[28+i] = ip[i] ^ request[4+i]
 	}
 	end := len(response) - 8
+	if password != "" {
+		return signBinding(response[:end], password)
+	}
 	binary.BigEndian.PutUint16(response[end:], 0x8028)
 	binary.BigEndian.PutUint16(response[end+2:], 4)
 	binary.BigEndian.PutUint32(response[end+4:], crc32.ChecksumIEEE(response[:end])^0x5354554e)
@@ -65,6 +75,10 @@ func Binding(request []byte, remote *net.UDPAddr) []byte {
 // Serve processes at most ten datagrams per second, including invalid traffic.
 // One goroutine, one packet buffer and a tiny kernel queue bound flood CPU/RAM.
 func Serve(ctx context.Context, conn *net.UDPConn) error {
+	return ServeProbes(ctx, conn, nil)
+}
+
+func ServeProbes(ctx context.Context, conn *net.UDPConn, probes *Probes) error {
 	defer conn.Close()
 	_ = conn.SetReadBuffer(2048)
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -87,9 +101,17 @@ func Serve(ctx context.Context, conn *net.UDPConn) error {
 			}
 			return err
 		}
-		if response := Binding(buffer[:n], remote); response != nil {
+		response := Binding(buffer[:n], remote)
+		var challenge []byte
+		if response == nil && probes != nil {
+			response, challenge = probes.receive(buffer[:n], remote.AddrPort(), time.Now())
+		}
+		if response != nil {
 			_ = conn.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 			_, _ = conn.WriteToUDP(response, remote)
+			if len(challenge) != 0 {
+				_, _ = conn.WriteToUDP(challenge, remote)
+			}
 		}
 	}
 }

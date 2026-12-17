@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -19,12 +20,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/noderetirement"
 )
 
 const fleetNodeCount = 5
@@ -173,7 +174,7 @@ func fleetCertificates(t *testing.T, directory string) (*x509.CertPool, *x509.Ce
 }
 
 // This fleet exercises real private-CA processes, control, media, recordings and
-// logical backup transfer, outage recovery and durable role/database/cache
+// outage recovery and durable role/database/cache
 // restart. Master self-release and physical restore remain separate gates;
 // no existing deployment is reused.
 func TestRealNativeMatrixFleetControl(t *testing.T) {
@@ -186,7 +187,7 @@ func TestRealNativeMatrixFleetControl(t *testing.T) {
 		t.Fatal("explicit newly created native matrix workspace required")
 	}
 	duration := 45 * time.Minute
-	kinds := []string{"go-sqlite", "go-mysql"}
+	kinds := []string{"go-sqlite"}
 
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
@@ -200,7 +201,7 @@ func TestRealNativeMatrixFleetControl(t *testing.T) {
 		t.Fatal("private driver ownership required", err)
 	}
 	selected := os.Getenv("FRONTIERCLOUD_TEST_NATIVE_MATRIX_MASTER")
-	if selected != "" && selected != "go-sqlite" && selected != "go-mysql" {
+	if selected != "" && selected != "go-sqlite" {
 		t.Fatal("unknown native matrix Master selection")
 	}
 	for _, kind := range kinds {
@@ -211,8 +212,20 @@ func TestRealNativeMatrixFleetControl(t *testing.T) {
 	}
 }
 
-func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix, driver, kind string, migrationCase ...string) {
+func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix, driver, kind string) {
 	t.Helper()
+	sealedPeer := os.Getenv("FRONTIERCLOUD_TEST_SEALED_PEER_RESTART") == "1"
+	sealedRelay := sealedPeer && os.Getenv("FRONTIERCLOUD_TEST_SEALED_PEER_RELAY") == "1"
+	siteCount := fleetNodeCount
+	if sealedPeer {
+		if kind != "go-sqlite" || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_CGROUP") == "" || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NATIVE_BINARY") == "" || os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NGINX_EXTRA") == "" {
+			t.Fatal("sealed peer test requires a bounded two-node SQLite fixture")
+		}
+		siteCount = 2
+		if sealedRelay {
+			siteCount = 3
+		}
+	}
 	project := prefix + "-" + kind
 	root := filepath.Join(base, kind)
 	if err := os.Mkdir(root, 0755); err != nil {
@@ -262,7 +275,16 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		var reply struct {
 			ID string `json:"Id"`
 		}
-		if err := e.call(ctx, "POST", "/networks/create", map[string]any{"Name": name, "Labels": map[string]string{"frontiercloud.acceptance": project}}, &reply); err != nil {
+		options := map[string]any{"Name": name, "Internal": sealedPeer, "Labels": map[string]string{"frontiercloud.acceptance": project}}
+		if sealedRelay {
+			// The host verifies these fixture-only subnets against its Docker
+			// IPAM and routes before launching this explicitly opted-in test.
+			if len(networks) >= 4 {
+				t.Fatal("unexpected Relay fixture network count")
+			}
+			options["IPAM"] = map[string]any{"Config": []map[string]string{{"Subnet": fmt.Sprintf("10.246.%d.0/24", 240+len(networks))}}}
+		}
+		if err := e.call(ctx, "POST", "/networks/create", options, &reply); err != nil {
 			t.Fatal(err)
 		}
 		networks = append(networks, reply.ID)
@@ -297,13 +319,24 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 	create := func(service, image string, cmd, env, binds []string, user string, endpoints map[string]any, health []string) Container {
 		name := project + "-" + service
 		owner, canonical := project, service
+		if sealedPeer && image == os.Getenv("FRONTIERCLOUD_TEST_NATIVE_MATRIX_NATIVE_IMAGE") {
+			binds = append(append([]string(nil), binds...), os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NATIVE_BINARY")+":/app/frontiercloud:ro")
+			for key, dest := range map[string]string{"FRONTIERCLOUD_TEST_FIXTURE_UPLOAD_SHA": "/app/static/js/upload-sha256.js", "FRONTIERCLOUD_TEST_FIXTURE_KARAOKE_HTML": "/app/static/media/karaoke.html"} {
+				if file := os.Getenv(key); file != "" {
+					if !filepath.IsAbs(file) {
+						t.Fatal("fixture asset requires absolute path")
+					}
+					binds = append(binds, file+":"+dest+":ro")
+				}
+			}
+		}
 
 		host := map[string]any{"Binds": binds, "NetworkMode": sharedName, "Tmpfs": map[string]string{"/tmp": "size=64m,mode=1777"}, "RestartPolicy": map[string]string{"Name": "no"}}
+		if sealedPeer {
+			host["CgroupParent"] = os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_CGROUP")
+		}
 		// Bounds apply only to disposable fixture services, never deployed nodes.
 		host["Memory"] = int64(256 << 20)
-		if service == "mysql" {
-			host["Memory"] = int64(512 << 20)
-		}
 		if service == "redis" {
 			host["Memory"] = int64(128 << 20)
 		}
@@ -347,27 +380,8 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 	native := os.Getenv("FRONTIERCLOUD_TEST_NATIVE_MATRIX_NATIVE_IMAGE")
 	edge := os.Getenv("FRONTIERCLOUD_TEST_NATIVE_MATRIX_EDGE_IMAGE")
 
-	commonSecrets := filepath.Join(root, "mysql-secrets")
-	if err := os.Mkdir(commonSecrets, 0755); err != nil {
-		t.Fatal(err)
-	}
-	initializer := create("common-init", native, []string{"init-secrets"}, nil, []string{commonSecrets + ":/run/frontiercloud-secrets"}, "0:0", sharedEndpoint("common-init"), nil)
-	if err := e.Wait(ctx, initializer.ID); err != nil {
-		t.Fatal(err)
-	}
-	var mysql Container
-	if kind == "go-mysql" {
-		mysql = create("mysql", "mysql:8.4.11", nil, []string{"MYSQL_DATABASE=fc_fleet_0", "MYSQL_USER=media_admin", "MYSQL_PASSWORD_FILE=/run/frontiercloud-secrets/mysql_password", "MYSQL_ROOT_PASSWORD_FILE=/run/frontiercloud-secrets/mysql_root_password"}, []string{commonSecrets + ":/run/frontiercloud-secrets:ro"}, "", sharedEndpoint("mysql"), []string{"CMD-SHELL", "MYSQL_PWD=$(cat /run/frontiercloud-secrets/mysql_password) mysql -h 127.0.0.1 -u media_admin -e 'SELECT 1' fc_fleet_0"})
-		if err := e.Healthy(ctx, mysql.ID); err != nil {
-			t.Fatal("private MySQL initialization", err)
-		}
-	}
 	redisContainer := create("redis", "redis:7.4.11-alpine", []string{"redis-server", "--appendonly", "yes"}, nil, nil, "", sharedEndpoint("redis"), nil)
-	password, err := os.ReadFile(filepath.Join(commonSecrets, "mysql_password"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sites := make([]*fleetSite, fleetNodeCount)
+	sites := make([]*fleetSite, siteCount)
 	for i := range sites {
 		runtime, database := "go", "sqlite"
 		if i == 0 {
@@ -378,7 +392,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		if err := os.Mkdir(folder, 0755); err != nil {
 			t.Fatal(err)
 		}
-		for _, child := range []string{"data", "secrets", "certificate-state", "certificate-runtime", "certificate-published", "traffic-runtime"} {
+		for _, child := range []string{"data", "secrets", "certificate-state", "certificate-runtime", "certificate-published"} {
 			if err := os.Mkdir(filepath.Join(folder, child), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -386,19 +400,21 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		domain := label + ".fleet.invalid"
 		privateName := project + "-" + label
 		newNetwork(privateName)
-		env := []string{"DB_TYPE=" + database, "DATA_ROOT=/app/data", "SQLITE_PATH=/app/data/frontiercloud.db", "MYSQL_HOST=mysql", "MYSQL_DATABASE=fc_fleet_" + big.NewInt(int64(i)).String(), "MYSQL_USER=media_admin", "REDIS_URL=redis://redis:6379/" + big.NewInt(int64(i)).String(), "TLS_ENABLED=true", "SERVER_NAME=" + domain, "SSL_CERT_FILE=/certs/ca.pem"}
+		env := []string{"DB_TYPE=" + database, "DATA_ROOT=/app/data", "SQLITE_PATH=/app/data/frontiercloud.db", "REDIS_URL=redis://redis:6379/" + big.NewInt(int64(i)).String(), "TLS_ENABLED=true", "SERVER_NAME=" + domain, "SSL_CERT_FILE=/certs/ca.pem"}
 		// Docker may allocate 192.168/10.x after its 172.16/12 pool fills.
 		// Trust only this node's actual private Nginx/Web network, not every
 		// private network or client-supplied forwarding header.
 		env = append(env, "TRUSTED_PROXY_NETWORKS="+strings.Join(networkCIDRs[privateName], ","))
+		if sealedPeer {
+			env = append(env, "PUBLIC_INGRESS_TRUSTED_PROXY_NETWORKS="+strings.Join(networkCIDRs[privateName], ","))
+		}
 		binds := []string{filepath.Join(folder, "data") + ":/app/data", filepath.Join(folder, "secrets") + ":/run/frontiercloud-secrets", certs + ":/certs:ro"}
 
 		if i == 0 {
-			binds = append(binds, filepath.Join(folder, "traffic-runtime")+":/run/frontiercloud-traffic:ro")
 
 		} else {
 			port, profile := "8443", "relay"
-			if i <= 2 {
+			if i <= 2 && !(sealedRelay && i == 2) {
 				port, profile = "443", "direct"
 			}
 			endpoint := "https://" + domain
@@ -406,6 +422,9 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 				endpoint += ":" + port
 			}
 			env = append(env, "DEPLOYMENT_MODE=only_stroge", "STORAGE_TRANSPORT="+profile, "STORAGE_PORT="+port, "HTTP_ADDR=:"+port, "STORAGE_ENDPOINT="+endpoint, "NGINX_MEDIA_ACCEL=false")
+			if sealedPeer && !(sealedRelay && i == 2) {
+				env = append(env, "FOLLOWER_INGRESS_ORIGIN=https://"+domain, "FOLLOWER_RESOURCE_ORIGIN=https://"+domain)
+			}
 		}
 
 		for _, command := range []string{"init-secrets", "init-media"} {
@@ -414,9 +433,6 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 			if err := e.Wait(ctx, init.ID); err != nil {
 				t.Fatal(label, command, err)
 			}
-		}
-		if err := os.WriteFile(filepath.Join(folder, "secrets", "mysql_password"), password, 0600); err != nil {
-			t.Fatal(err)
 		}
 		private, runtimeDir, published := filepath.Join(folder, "certificate-state"), filepath.Join(folder, "certificate-runtime"), filepath.Join(folder, "certificate-published")
 		mounts := []string{private + ":/var/lib/frontiercloud-certificate", runtimeDir + ":/run/frontiercloud-certificate", published + ":/run/frontiercloud-tls"}
@@ -497,7 +513,11 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 			edgeEndpoints := sharedEndpoint(domain)
 			edgeImage := edge
 			edgeEndpoints[privateName] = map[string]any{"Aliases": []string{"edge", "nginx"}}
-			create(label+"-edge", edgeImage, nil, []string{"TLS_ENABLED=true", "SERVER_NAME=" + domain, "INSTANCE_NAME=native matrix-fixture", "UPLOAD_INACTIVITY_TIMEOUT=300", "NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx"}, []string{filepath.Join(folder, "data") + ":/app/data:ro", filepath.Join(folder, "maintenance") + ":/run/frontiercloud-maintenance:ro", filepath.Join(folder, "certificate-published") + ":/run/frontiercloud-tls:ro", filepath.Join(folder, "traffic-runtime") + ":/run/frontiercloud-traffic", filepath.Join(certs, "ca.pem") + ":/etc/ssl/certs/ca-certificates.crt:ro"}, "", edgeEndpoints, nil)
+			edgeBinds := []string{filepath.Join(folder, "data") + ":/app/data:ro", filepath.Join(folder, "maintenance") + ":/run/frontiercloud-maintenance:ro", filepath.Join(folder, "certificate-published") + ":/run/frontiercloud-tls:ro", filepath.Join(folder) + ":/run/frontiercloud-traffic", filepath.Join(certs, "ca.pem") + ":/etc/ssl/certs/ca-certificates.crt:ro"}
+			if sealedPeer {
+				edgeBinds = append(edgeBinds, os.Getenv("FRONTIERCLOUD_TEST_FIXTURE_NGINX_EXTRA")+":/etc/nginx/transport/https/extra-servers.conf:ro")
+			}
+			create(label+"-edge", edgeImage, nil, []string{"TLS_ENABLED=true", "SERVER_NAME=" + domain, "INSTANCE_NAME=native matrix-fixture", "UPLOAD_INACTIVITY_TIMEOUT=300", "NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx"}, edgeBinds, "", edgeEndpoints, nil)
 		}
 
 		jar, _ := cookiejar.New(nil)
@@ -567,33 +587,25 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		return out
 	}
 	master := sites[0]
-	if len(migrationCase) == 1 {
-		// Normal migration must use the shared peer network. The isolated
-		// unreachable-peer gate opts in before pairing so existing pools cannot
-		// disguise the topology; it must assert refusal, never a relay fallback.
-		if os.Getenv("FRONTIERCLOUD_TEST_MIGRATION_NO_DIRECT") == "1" {
-			fleetSeparateStorageNetworks(t, ctx, e, sites)
-		}
-	}
 	perform(master, "POST", "/nodes/promote", map[string]any{"role": "Master", "endpoint": master.origin, "local_capacity_gib": 1})
-	relations := make([]string, fleetNodeCount-1)
+	relations := make([]string, siteCount-1)
 	for i, follower := range sites[1:] {
 		t.Log("pairing private follower", i+1, follower.runtime, follower.database)
 		pkg := perform(follower, "POST", "/nodes/pair-package", map[string]any{})
 		relation := perform(master, "POST", "/nodes/pair", map[string]any{"package": pkg})["relationship_id"].(string)
 		relations[i] = relation
 		mode := "Relay"
-		if i < 2 {
+		if i < 2 && !(sealedRelay && i == 1) {
 			mode = "Direct"
 		}
 		perform(master, "POST", "/nodes/"+relation+"/mode", map[string]any{"mode": mode})
-		perform(master, "POST", "/nodes/"+relation+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1, "backup_enabled": false})
+		perform(master, "POST", "/nodes/"+relation+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1})
 	}
 	deadline := time.Now().Add(90 * time.Second)
 	for {
 		status := perform(master, "GET", "/nodes", nil)
 		rows, ok := status["relationships"].([]any)
-		ready := ok && len(rows) == fleetNodeCount-1
+		ready := ok && len(rows) == siteCount-1
 		for _, raw := range rows {
 			row := raw.(map[string]any)
 			ready = ready && row["state"] == "active" && row["status"] == "online"
@@ -606,9 +618,255 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		}
 		time.Sleep(time.Second)
 	}
+	if sealedPeer {
+		masterID, okMaster := perform(master, "GET", "/nodes", nil)["node_id"].(string)
+		ownerID, okOwner := perform(sites[1], "GET", "/nodes", nil)["node_id"].(string)
+		if !okMaster || !okOwner || masterID == "" || ownerID == "" || masterID == ownerID {
+			t.Fatal("fixture identities unavailable")
+		}
+		var relayID string
+		if sealedRelay {
+			relayID, _ = perform(sites[2], "GET", "/nodes", nil)["node_id"].(string)
+			if relayID == "" || relayID == ownerID || relayID == masterID {
+				t.Fatal("Relay owner identity unavailable")
+			}
+		}
+		for _, site := range sites {
+			if err := e.Stop(ctx, site.web); err != nil {
+				t.Fatal("stop fixture Web", err)
+			}
+		}
+		offline := func(site *fleetSite, label string, args ...string) {
+			t.Helper()
+			service := create(label, native, args, site.environment, site.binds, "10001:10001", sharedEndpoint(label), nil)
+			if err := e.Wait(ctx, service.ID); err != nil {
+				t.Fatal("offline fixture", label, err)
+			}
+		}
+		offline(sites[1], "owner-maintenance-enter", "maintenance", "enter")
+		offline(sites[1], "owner-prepare", "storage-owner-prepare", ownerID)
+		offline(sites[1], "owner-maintenance-resume", "maintenance", "resume")
+		if sealedRelay {
+			offline(sites[2], "relay-maintenance-enter", "maintenance", "enter")
+			offline(sites[2], "relay-owner-prepare", "storage-owner-prepare", relayID)
+			offline(sites[2], "relay-maintenance-resume", "maintenance", "resume")
+		}
+		offline(master, "master-maintenance-enter", "maintenance", "enter")
+		offline(master, "master-tree-prepare", "sealed-tree-prepare", masterID)
+		offline(master, "master-maintenance-resume", "maintenance", "resume")
+		preparedSites := []*fleetSite{sites[1], master}
+		if sealedRelay {
+			preparedSites = append(preparedSites, sites[2])
+		}
+		for _, site := range preparedSites {
+			if err := e.Start(ctx, site.web); err != nil {
+				t.Fatal("restart prepared fixture Web", err)
+			}
+			if err := e.Healthy(ctx, site.web); err != nil {
+				t.Fatal("prepared fixture Web health", err)
+			}
+		}
+		// Legacy relationship mode is not an applied resource policy. Confirm
+		// the owner's actual Direct policy and wait for its signed application
+		// before reserving; do not turn a retry into policy inference.
+		initialRouting := perform(master, "GET", "/nodes/public-routing", nil)
+		policies, ok := initialRouting["native_transport_policies"].([]any)
+		if !ok {
+			t.Fatal("missing native policies")
+		}
+		var ownerRevision json.Number
+		for _, item := range policies {
+			policy, ok := item.(map[string]any)
+			if ok && policy["member_id"] == ownerID {
+				ownerRevision, _ = policy["revision"].(json.Number)
+			}
+		}
+		if ownerRevision == "" {
+			t.Fatal("missing explicit owner policy revision")
+		}
+		fleetJSON(t, ctx, master, "POST", "/api/v1/media/admin/nodes/public-routing/transport/"+ownerID, map[string]any{"configured_transport": "Direct", "revision": ownerRevision})
+		policyDeadline := time.Now().Add(45 * time.Second)
+		for {
+			routing := perform(master, "GET", "/nodes/public-routing", nil)
+			items, _ := routing["native_transport_policies"].([]any)
+			applied := false
+			for _, item := range items {
+				policy, ok := item.(map[string]any)
+				if ok && policy["member_id"] == ownerID && policy["state"] == "applied" && policy["applied_transport"] == "Direct" {
+					applied = true
+				}
+			}
+			if applied {
+				break
+			}
+			if time.Now().After(policyDeadline) {
+				t.Fatal("owner Direct policy was not applied")
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		uploaded := fleetUploadEncrypted(t, ctx, master, sites[1], ownerID)
+		var hiddenUploaded fleetEncryptedUpload
+		if os.Getenv("FRONTIERCLOUD_TEST_SEALED_HIDDEN") == "1" {
+			fleetPrepareHiddenDirectory(t, ctx, master)
+			hiddenUploaded = fleetUploadEncryptedMode(t, ctx, master, sites[1], ownerID, "DirectHidden", "hidden-song.mp3")
+			if os.Getenv("FRONTIERCLOUD_TEST_SEALED_ADMIN_TREE") == "1" {
+				fleetCheckAdminTree(t, ctx, master, ownerID, hiddenUploaded)
+			}
+		}
+		var relayUploaded fleetEncryptedUpload
+		if sealedRelay {
+			routing := perform(master, "GET", "/nodes/public-routing", nil)
+			policies, ok := routing["native_transport_policies"].([]any)
+			if !ok {
+				t.Fatal("missing Relay policy")
+			}
+			var revision json.Number
+			for _, item := range policies {
+				if policy, ok := item.(map[string]any); ok && policy["member_id"] == relayID {
+					revision, _ = policy["revision"].(json.Number)
+				}
+			}
+			if revision == "" {
+				t.Fatal("missing Relay revision")
+			}
+			fleetJSON(t, ctx, master, "POST", "/api/v1/media/admin/nodes/public-routing/transport/"+relayID, map[string]any{"configured_transport": "Relay", "revision": revision})
+			deadline := time.Now().Add(45 * time.Second)
+			for {
+				routing := perform(master, "GET", "/nodes/public-routing", nil)
+				items, _ := routing["native_transport_policies"].([]any)
+				applied := false
+				for _, item := range items {
+					if policy, ok := item.(map[string]any); ok && policy["member_id"] == relayID && policy["state"] == "applied" && policy["applied_transport"] == "Relay" {
+						applied = true
+					}
+				}
+				if applied {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("owner Relay policy was not applied")
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			relayUploaded = fleetUploadEncryptedMode(t, ctx, master, sites[2], relayID, "Relay", "relay-song.mp3")
+		}
+		routing := perform(master, "GET", "/nodes/public-routing", nil)
+		ingress, ok := routing["ingress"].(map[string]any)
+		if !ok || routing["selection_enabled"] != true {
+			t.Fatal("encrypted ingress selection unavailable")
+		}
+		generation, ok := ingress["generation"].(json.Number)
+		if !ok {
+			t.Fatal("missing ingress generation")
+		}
+		selected := perform(master, "POST", "/nodes/public-routing/select", map[string]any{"member_id": ownerID, "generation": generation})
+		if selected["node_id"] != ownerID {
+			t.Fatal("actual peer not selected")
+		}
+		// Master TLS SNI and peer HTTP Host intentionally differ. Nginx may
+		// forward only the signed prefix; an unsigned request must still fail.
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, master.origin+"/_fc_public_proxy/api/v1/media/catalog/categories?media_type=music", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		peerOrigin, err := url.Parse(sites[1].origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = peerOrigin.Host
+		response, err := master.client.Do(req)
+		if err != nil {
+			t.Fatal("signed edge transport", err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusForbidden {
+			t.Fatal("unsigned peer edge request", response.StatusCode)
+		}
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, master.origin+"/api/v1/media/catalog/categories?media_type=music", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = peerOrigin.Host
+		response, err = master.client.Do(req)
+		if response != nil {
+			response.Body.Close()
+		}
+		if err == nil {
+			t.Fatal("unrecognized Host reached regular Master routes")
+		}
+		checkCatalog := func() {
+			t.Helper()
+			status, _, err := sites[1].request(ctx, "GET", "/api/v1/media/catalog/categories?media_type=music", nil)
+			if err != nil || status != http.StatusOK {
+				t.Fatal("real peer catalog", status, err)
+			}
+		}
+		checkCatalog()
+		fleetCheckEncrypted(t, ctx, sites[1], uploaded)
+		if os.Getenv("FRONTIERCLOUD_TEST_SEALED_HIDDEN") == "1" {
+			fleetCheckHiddenDirectory(t, ctx, sites[1], hiddenUploaded)
+		}
+		if sealedRelay {
+			fleetCheckEncryptedMode(t, ctx, sites[1], relayUploaded, "Relay")
+		}
+		maintenanceMarker := filepath.Join(master.root, "data", ".frontiercloud-maintenance")
+		if err := os.WriteFile(maintenanceMarker, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(maintenanceMarker)
+		blocked, _, _ := sites[1].request(ctx, "GET", "/api/v1/media/catalog/categories?media_type=music", nil)
+		if blocked == http.StatusOK {
+			t.Fatal("peer catalog bypassed Master maintenance")
+		}
+		if err := os.Remove(maintenanceMarker); err != nil {
+			t.Fatal(err)
+		}
+		checkCatalog()
+		restartSites := []*fleetSite{master, sites[1]}
+		if sealedRelay {
+			restartSites = append(restartSites, sites[2])
+		}
+		for _, site := range restartSites {
+			if err := e.Stop(ctx, site.web); err != nil {
+				t.Fatal("stop selected fixture", err)
+			}
+			if err := e.Start(ctx, site.web); err != nil {
+				t.Fatal("restart selected fixture", err)
+			}
+			if err := e.Healthy(ctx, site.web); err != nil {
+				t.Fatal("selected fixture restart health", err)
+			}
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				status, _, err := sites[1].request(ctx, "GET", "/api/v1/media/catalog/categories?media_type=music", nil)
+				if err == nil && status == http.StatusOK {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("real peer did not resume after restart", status, err)
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			current := perform(master, "GET", "/nodes/public-routing", nil)
+			observed, ok := current["ingress"].(map[string]any)
+			if !ok || observed["node_id"] != selected["node_id"] || observed["generation"] != selected["generation"] || observed["public_origin"] != selected["public_origin"] {
+				t.Fatal("restart changed the selected ingress or its generation")
+			}
+			fleetCheckEncrypted(t, ctx, sites[1], uploaded)
+			if os.Getenv("FRONTIERCLOUD_TEST_SEALED_HIDDEN") == "1" {
+				fleetCheckHiddenDirectory(t, ctx, sites[1], hiddenUploaded)
+			}
+			if sealedRelay {
+				fleetCheckEncryptedMode(t, ctx, sites[1], relayUploaded, "Relay")
+			}
+		}
+		checkCatalog()
+		t.Log("prepared encrypted tree, real selected peer and separate Web restarts passed")
+		return
+	}
 	t.Log("real private-CA native matrix fleet pairing/confirmation/configuration/heartbeat passed", kind, "2 Direct / 2 Relay")
 	if os.Getenv("FRONTIERCLOUD_TEST_MEDIA_BROWSER") == "1" {
-		if len(migrationCase) != 0 || os.Getenv("FRONTIERCLOUD_TEST_ENCRYPTED_QUEUE_BROWSER") != "" {
+		if os.Getenv("FRONTIERCLOUD_TEST_ENCRYPTED_QUEUE_BROWSER") != "" {
 			t.Fatal("normal-TLS browser is additional to the default control matrix only")
 		}
 		fleetMediaBrowserGate(t, ctx, e, project, sites, perform)
@@ -660,7 +918,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		}
 	}
 	t.Log("real native five-node certificate observation and sequential UDP STUN passed", kind)
-	// Exercise both native database profiles, including private key/credential
+	// Exercise the native SQLite profile, including private key/credential
 	// rotation and durable revocation receipt before an independent new pair.
 	for _, index := range []int{1, 2} {
 		follower, old := sites[index], relations[index-1]
@@ -701,9 +959,9 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		}
 		relations[index-1] = fresh
 		perform(master, "POST", "/nodes/"+fresh+"/mode", map[string]any{"mode": "Direct"})
-		perform(master, "POST", "/nodes/"+fresh+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1, "backup_enabled": false})
+		perform(master, "POST", "/nodes/"+fresh+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1})
 	}
-	t.Log("real native matrix SQLite/MySQL revocation and re-pair passed", kind)
+	t.Log("real native matrix SQLite revocation and re-pair passed", kind)
 	// This is business/control acceptance, not fleet release execution. Native
 	// sites use the normal manual availability control.
 	// Admin actions must never defeat native offline fences.
@@ -727,11 +985,6 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		time.Sleep(time.Second)
 	}
 	placements := map[string]bool{}
-	if len(migrationCase) == 1 {
-		fleetMigrationScenario(t, ctx, e, sites, relations, perform, migrationCase[0])
-		fleetIdleCPU(t, ctx, e, sites)
-		return
-	}
 	var mediaPaths []string
 	var encryptedFixtures []fleetEncryptedFixture
 	browserCrypto := newFleetBrowserCrypto(t, ctx, master)
@@ -889,62 +1142,6 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 	if anonymous.StatusCode != 401 {
 		t.Fatal("private recording bytes exposed without an account", anonymous.StatusCode)
 	}
-	masterID, _ := perform(master, "GET", "/nodes", nil)["node_id"].(string)
-	for _, index := range []int{1, 2} {
-		perform(master, "POST", "/nodes/"+relations[index-1]+"/resources", map[string]any{"storage_enabled": true, "storage_capacity_gib": 1, "backup_enabled": true})
-	}
-	deadline = time.Now().Add(90 * time.Second)
-	generations := map[string]string{}
-	for {
-		pool := perform(master, "GET", "/storage-pool", nil)
-		members, _ := pool["members"].([]any)
-		for _, raw := range members {
-			member := raw.(map[string]any)
-			backup, _ := member["backup"].(map[string]any)
-			generation, ok := backup["generation"].(json.Number)
-			checksum, _ := backup["checksum"].(string)
-			if ok && generation.String() != "0" && backup["state"] == "ready" && len(checksum) == 64 {
-				id, _ := member["member_id"].(string)
-				generations[id] = generation.String()
-			}
-		}
-		if len(generations) == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("real native matrix cold backup did not converge", len(generations))
-		}
-		time.Sleep(time.Second)
-	}
-	for _, index := range []int{1, 2} {
-		follower := sites[index]
-		id, _ := perform(follower, "GET", "/nodes", nil)["node_id"].(string)
-		generation, ok := generations[id]
-		if !ok {
-			t.Fatal("native matrix backup landed on wrong member")
-		}
-		binds := append([]string{}, follower.binds...)
-		for i := range binds {
-			if strings.HasSuffix(binds[i], ":/app/data") {
-				binds[i] += ":ro"
-			}
-		}
-		check := create("backup-proof-site"+big.NewInt(int64(index)).String(), native, []string{"verify-backup", "--master-id", masterID, "--generation", generation, "--scratch-dir", "/tmp/backup-proof"}, follower.environment, binds, "10001:10001", sharedEndpoint("backup-proof-site"+big.NewInt(int64(index)).String()), nil)
-		if err := e.Wait(ctx, check.ID); err != nil {
-			if logs, logErr := e.request(ctx, "GET", "/containers/"+check.ID+"/logs?stdout=true&stderr=true&tail=10", nil, ""); logErr == nil {
-				raw, _ := io.ReadAll(io.LimitReader(logs.Body, 4096))
-				logs.Body.Close()
-				// Extract fixed public classifications only, never row contents,
-				// credentials, database connection strings or private IDs.
-				classification := regexp.MustCompile(`invalid or incomplete business backup(?:: (?:record [0-9]+|[a-z-]+(?: check failed)?))?|operation not permitted|permission denied|read-only database|no such table: [a-z_]+`).Find(raw)
-				if len(classification) > 0 {
-					t.Log("private native backup proof classification", string(classification))
-				}
-			}
-			t.Fatal("real native matrix backup failed independent read-only logical preflight", follower.runtime, follower.database, err)
-		}
-	}
-	t.Log("real native matrix cold backups passed transfer and independent logical preflight", kind, "SQLite storage followers")
 
 	// A follower outage must become visible while the Master remains live; an
 	// all-services restart alone would not prove offline admission/recovery.
@@ -1053,20 +1250,12 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		}
 	}
 	stateServices := []Container{redisContainer}
-	if mysql.ID != "" {
-		stateServices = append(stateServices, mysql)
-	}
 	for _, service := range stateServices {
 		if err := e.Stop(ctx, service.ID); err != nil {
 			t.Fatal("private state-service stop failed", err)
 		}
 		if err := e.Start(ctx, service.ID); err != nil {
 			t.Fatal("private state-service restart failed", err)
-		}
-	}
-	if mysql.ID != "" {
-		if err := e.Healthy(ctx, mysql.ID); err != nil {
-			t.Fatal("private MySQL restart not healthy", err)
 		}
 	}
 	for i, site := range sites {
@@ -1094,7 +1283,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("native matrix heartbeat did not recover after Web/Redis/MySQL restart")
+			t.Fatal("native matrix heartbeat did not recover after Web/Redis restart")
 		}
 		time.Sleep(time.Second)
 	}
@@ -1103,7 +1292,7 @@ func testFleetControl(t *testing.T, ctx context.Context, e *Engine, base, prefix
 		t.Fatal("recordings/session lost after real restart")
 	}
 	fleetRange(t, ctx, sites, "/api/v1/karaoke/account/recordings/"+recordings[0]+"/stream", "", []byte("disposable native matrix recording payload"))
-	t.Log("real native matrix durable-role Web, Redis and MySQL restart preserved identity, relationships, sessions and recordings", kind)
+	t.Log("real native matrix durable-role Web and Redis restart preserved identity, relationships, sessions and recordings", kind)
 	code, _, err := master.request(ctx, "POST", "/api/v1/media/admin/crypto/key", map[string]any{"session_id": browserCrypto.grant.SessionID, "file_path": encryptedFixtures[0].name})
 	if err != nil || code != 401 {
 		t.Fatal("real native Master restart retained an invalidated in-memory crypto session", code, err)
@@ -1229,5 +1418,22 @@ func fleetIdleCPU(t *testing.T, parent context.Context, e *Engine, sites []*flee
 			t.Log("five Web services passed five consecutive one-second idle CPU samples below 20 percent")
 			return
 		}
+	}
+}
+
+func fleetDecode(t *testing.T, value any, out any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil || json.Unmarshal(raw, out) != nil {
+		t.Fatal("invalid native response shape")
+	}
+}
+
+func fleetRequireRetirementClear(t *testing.T, value map[string]any) {
+	t.Helper()
+	var report noderetirement.Report
+	fleetDecode(t, value, &report)
+	if !report.ObservationComplete || !report.Master.DatabaseClear || !report.Peer.DatabaseClear || len(report.Concerns) != 0 || report.ExpectedItems != 0 {
+		t.Fatal("empty native follower retirement remains blocked", report.Master.Blockers, report.Peer.Blockers, report.Concerns)
 	}
 }

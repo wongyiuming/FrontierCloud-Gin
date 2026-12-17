@@ -24,7 +24,7 @@ func optional(value string) any {
 }
 
 func (r *Repository) AppendAudit(ctx context.Context, a store.AdminAudit) error {
-	return appendAudit(ctx, r.db, a)
+	return r.write(ctx, func(q queryer) error { return appendAudit(ctx, q, a) })
 }
 
 func appendAudit(ctx context.Context, q queryer, a store.AdminAudit) error {

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/logsafe"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/backup"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/bootstrap"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certificate"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certmanager"
@@ -23,20 +23,18 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/media"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/observation"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/recording"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/s3media"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/security"
 	storecontract "github.com/wongyiuming/FrontierCloud-Gin/internal/store"
-	mysqlstore "github.com/wongyiuming/FrontierCloud-Gin/internal/store/mysql"
 	sqlitestore "github.com/wongyiuming/FrontierCloud-Gin/internal/store/sqlite"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/stun"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/vault"
 	"path/filepath"
 )
 
 func main() {
 	if err := command(os.Args[1:]); err != nil {
-		slog.Error("FrontierCloud stopped", "error", err)
+		slog.Error("FrontierCloud stopped", "error_type", logsafe.ErrorType(err))
 		os.Exit(1)
 	}
 }
@@ -49,21 +47,6 @@ func command(arguments []string) error {
 	switch name {
 	case "serve":
 		return serve()
-	case "migrate":
-		settings, err := config.Load()
-		if err != nil {
-			return err
-		}
-		return guardedCommand(settings, func(parent context.Context) error {
-			database, err := openRuntimeStore(parent, settings)
-			if err != nil {
-				return err
-			}
-			defer database.Close()
-			ctx, cancel := context.WithTimeout(parent, 90*time.Second)
-			defer cancel()
-			return database.Initialize(ctx)
-		})
 	case "init-secrets":
 		settings, err := config.Load()
 		if err != nil {
@@ -119,11 +102,15 @@ func command(arguments []string) error {
 			return errors.New("storage-status accepts no arguments")
 		}
 		return storageStatusCommand(os.Stdout)
-	case "operator-status":
+	case "storage-owner-prepare":
+		return storageOwnerPrepareCommand(arguments[1:], os.Stdout)
+	case "sealed-tree-inventory":
 		if len(arguments) != 1 {
-			return errors.New("operator-status accepts no arguments")
+			return errors.New("sealed-tree-inventory accepts no arguments")
 		}
-		return operatorStatusCommand(os.Stdout)
+		return sealedTreeInventoryCommand(os.Stdout)
+	case "sealed-tree-prepare":
+		return sealedTreePrepareCommand(arguments[1:], os.Stdout)
 	case "recovery-verify":
 		if len(arguments) != 1 {
 			return errors.New("recovery-verify accepts no arguments")
@@ -135,30 +122,10 @@ func command(arguments []string) error {
 		return deleteStorageRecordingCommand(arguments[1:], os.Stdout)
 	case "delete-owned-recording":
 		return deleteOwnedRecordingCommand(arguments[1:], os.Stdout)
-	case "verify-backup":
-		return verifyBackupCommand(arguments[1:], os.Stdout)
-	case "cleanup-backup-cache":
-		return cleanupBackupCacheCommand(arguments[1:], os.Stdout)
 	case "maintenance":
 		return maintenanceCommand(arguments[1:], os.Stdout)
-	case "master-migration":
-		return masterMigrationCommand(arguments[1:], os.Stdout)
-	case "master-to-sqlite":
-		return masterToSQLiteCommand(arguments[1:], os.Stdout)
-	case "follower-migration":
-		return followerMigrationCommand(arguments[1:], os.Stdout)
-	case "follower-to-sqlite":
-		return followerToSQLiteCommand(arguments[1:], os.Stdout)
-	case "adopt-storage":
-		return adoptStorageCommand(arguments[1:], os.Stdout)
-	case "adopt-recordings":
-		return recordingAdoptionCommand(arguments[1:], os.Stdout, false)
-	case "recording-inventory":
-		return recordingAdoptionCommand(arguments[1:], os.Stdout, true)
 	case "drain-rename-history":
 		return drainRenameCommand(arguments[1:], os.Stdout)
-	case "prepare-release":
-		return prepareReleaseCommand(arguments[1:])
 	default:
 		return fmt.Errorf("unknown command %q", name)
 	}
@@ -193,6 +160,11 @@ func serve() error {
 	defer gate.Close()
 	parent, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if settings.FreshEncryptedBootstrap && settings.TLSEnabled {
+		if err := prepareFreshEncryptedRuntime(parent, settings, gate); err != nil {
+			return fmt.Errorf("initialize fresh encrypted deployment: %w", err)
+		}
+	}
 	runtime, err := gate.Runtime(parent)
 	if err != nil {
 		return err
@@ -206,12 +178,23 @@ func serve() error {
 	defer database.Close()
 	initialization, cancelInitialization := context.WithTimeout(shutdown, 90*time.Second)
 	defer cancelInitialization()
-	if err := database.Initialize(initialization); err != nil {
-		return err
+	if err := initializeRuntimeSchema(initialization, database, settings); err != nil {
+		return fmt.Errorf("initialize runtime schema: %w", err)
 	}
-	identity, err := node.Initialize(initialization, database.Nodes(), settings.SecretsDirectory)
+	tree, closeTree, err := openOpaqueMasterTree(initialization, database, settings)
 	if err != nil {
 		return err
+	}
+	if closeTree != nil {
+		defer closeTree()
+	}
+	mediaRoot := filepath.Join(settings.DataRoot, "media")
+	if err := checkOpaqueRegistryIdentity(initialization, database.Nodes(), mediaRoot, settings.SecretsDirectory); err != nil {
+		return err
+	}
+	identity, err := openRuntimeIdentity(initialization, database, settings)
+	if err != nil {
+		return fmt.Errorf("open runtime identity: %w", err)
 	}
 	if err := runtimeIdentityTransport(settings, identity); err != nil {
 		return err
@@ -219,9 +202,28 @@ func serve() error {
 	if err := identity.CheckNativeRuntime(initialization, settings.DataRoot); err != nil {
 		return err
 	}
-	mediaService, err := media.NewContext(shutdown, filepath.Join(settings.DataRoot, "media"), database.Media(), identity)
+	owner, err := openRuntimeOwner(initialization, settings, database, identity)
 	if err != nil {
-		return err
+		return fmt.Errorf("open runtime Owner: %w", err)
+	}
+	if owner != nil {
+		defer owner.Close()
+	}
+	if owner != nil && settings.DeploymentMode == config.DeploymentStorage &&
+		settings.StorageTransport == "direct" && settings.FollowerResourceOrigin == "" {
+		settings.FollowerResourceOrigin = settings.StorageEndpoint
+	}
+	if tree != nil && owner == nil {
+		return errors.New("encrypted Master tree requires its authenticated Owner volume")
+	}
+	var mediaService *media.Service
+	if tree != nil {
+		mediaService, err = media.NewSealedContext(initialization, mediaRoot, database.Media(), identity, tree)
+	} else {
+		mediaService, err = media.NewContext(shutdown, mediaRoot, database.Media(), identity)
+	}
+	if err != nil {
+		return fmt.Errorf("open runtime media: %w", err)
 	}
 	defer mediaService.Close()
 	mediaService.ConfigureCatalogCache(time.Duration(settings.MediaCatalogCacheTTL) * time.Second)
@@ -245,34 +247,57 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	ingressEdgeResolver, err := network.New(settings.PublicIngressTrustedProxyNetworks)
+	if err != nil {
+		return fmt.Errorf("invalid PUBLIC_INGRESS_TRUSTED_PROXY_NETWORKS: %w", err)
+	}
 	controlTransport := node.NewTransport()
 	defer controlTransport.Close()
 	controlService := node.NewService(database.Nodes(), identity, controlTransport)
-	mediaService.ConfigureCluster(database.Nodes(), database.Pool(), controlService)
-	if settings.DeploymentMode != config.DeploymentStorage {
-		repository, ok := database.Pool().(storecontract.S3Repository)
-		if !ok { return errors.New("business runtime requires the durable S3 repository") }
-		private, err := vault.OpenExisting(settings.SecretsDirectory)
-		if err != nil { return err }
-		mediaService.ConfigureS3(s3media.New(repository, database.Nodes(), private))
+	if settings.FreshEncryptedBootstrap && tree != nil {
+		controlService.EnableInitialNativeTransport()
 	}
+	if settings.FollowerResourceOrigin != "" {
+		if !settings.TLSEnabled {
+			return errors.New("FOLLOWER_RESOURCE_ORIGIN requires TLS")
+		}
+		if err := node.ValidateFollowerResourceOrigin(settings.FollowerResourceOrigin); err != nil {
+			return fmt.Errorf("invalid FOLLOWER_RESOURCE_ORIGIN: %w", err)
+		}
+	}
+	if settings.FollowerIngressOrigin != "" {
+		if !settings.TLSEnabled || settings.DeploymentMode != config.DeploymentStorage {
+			return errors.New("FOLLOWER_INGRESS_ORIGIN requires TLS and storage deployment")
+		}
+		if err := node.ValidateFollowerIngressOrigin(settings.FollowerIngressOrigin); err != nil {
+			return fmt.Errorf("invalid FOLLOWER_INGRESS_ORIGIN: %w", err)
+		}
+	}
+	if settings.TLSEnabled {
+		if err := controlService.ConfigurePublicOrigin(settings.PublicOrigin); err != nil && identity.Role == "Master" {
+			return err
+		}
+		if identity.Role == "Master" {
+			if err := controlService.ConfigureSelectedAdminOrigin(context.Background(), settings.AdminOrigin); err != nil {
+				return err
+			}
+		}
+	}
+	mediaService.ConfigureCluster(database.Nodes(), database.Pool(), controlService)
 	recordingsRoot, err := os.OpenRoot(filepath.Join(settings.DataRoot, "recordings"))
 	if err != nil {
 		return err
 	}
 	defer recordingsRoot.Close()
 	controlService.ConfigureVolumes(database.Pool(), mediaService, recordingsRoot)
-	if settings.DeploymentMode != config.DeploymentStorage {
-		backupBuilder, err := backup.New(database.Backups(), mediaService, filepath.Join(settings.DataRoot, ".business-backups"))
-		if err != nil {
-			return err
-		}
-		defer backupBuilder.Close()
-		controlService.ConfigureBackups(database.Backups(), backupBuilder)
+	var recordingStorage *recording.Storage
+	if tree != nil {
+		recordingStorage, err = recording.NewSealedContext(initialization, recordingsRoot, database.Recordings(), database.Nodes(), tree)
+	} else {
+		recordingStorage, err = recording.NewContext(shutdown, recordingsRoot, database.Recordings(), database.Nodes())
 	}
-	recordingStorage, err := recording.NewContext(shutdown, recordingsRoot, database.Recordings(), database.Nodes())
 	if err != nil {
-		return err
+		return fmt.Errorf("open runtime recording storage: %w", err)
 	}
 	var recordingManager *recording.Manager
 	if settings.DeploymentMode != config.DeploymentStorage {
@@ -286,12 +311,14 @@ func serve() error {
 		}
 		defer securityService.Close()
 		edgeInit, edgeCancel := context.WithTimeout(shutdown, 15*time.Second)
-		err = securityService.Publish(edgeInit, true)
+		err = securityService.PublishInitial(edgeInit)
 		edgeCancel()
 		if err != nil {
 			return err
 		}
 	}
+	var probes *stun.Probes
+	var observations *observation.Service
 	var storageTLS *certmanager.Serving
 	var certificateMonitor *certificate.AutomaticMonitor
 	client := certificate.UnixClient{Socket: certmanager.ControlSocket, Hostname: settings.ServerName}
@@ -305,24 +332,49 @@ func serve() error {
 		if err = controlService.ConfigureStorageTransport(settings.StorageTransport); err != nil {
 			return err
 		}
+	} else {
+		observations = observation.New(database.Observations(), redisClient, settings.WebRTCCooldown)
+	}
+	{
 		address, err := net.ResolveUDPAddr("udp", fmt.Sprintf(":%d", settings.STUNPort))
 		if err != nil {
 			return err
 		}
 		conn, err := net.ListenUDP("udp", address)
 		if err != nil {
-			slog.Warn("storage STUN unavailable; HTTPS remains independent")
+			slog.Warn("STUN unavailable; HTTPS remains independent")
 		} else {
 			controlService.SetSTUNPort(settings.STUNPort)
+			probes = stun.NewProbes()
+			reportDone := make(chan struct{})
+			go func() {
+				defer close(reportDone)
+				for {
+					select {
+					case <-shutdown.Done():
+						return
+					case receipt := <-probes.Results():
+						var err error
+						if observations != nil {
+							err = observations.CompleteNodeProbe(shutdown, receipt.ProbeID, receipt.Relationship, receipt.Source, receipt.Observed)
+						} else {
+							err = controlService.ReportObservation(shutdown, receipt.Relationship, receipt.ProbeID, receipt.Source, receipt.Observed)
+						}
+						if err != nil && shutdown.Err() == nil {
+							slog.Debug("ICE observation not recorded")
+						}
+					}
+				}
+			}()
 			stunDone := make(chan struct{})
 			go func() {
 				defer close(stunDone)
 				defer controlService.SetSTUNPort(0)
-				if stun.Serve(shutdown, conn) != nil && shutdown.Err() == nil {
-					slog.Warn("storage STUN stopped; HTTPS remains independent")
+				if stun.ServeProbes(shutdown, conn, probes) != nil && shutdown.Err() == nil {
+					slog.Warn("STUN stopped; HTTPS remains independent")
 				}
 			}()
-			defer func() { stop(); conn.Close(); <-stunDone }()
+			defer func() { stop(); conn.Close(); <-stunDone; <-reportDone }()
 		}
 	}
 	admission, cancelAdmission := context.WithTimeout(shutdown, 15*time.Second)
@@ -334,56 +386,132 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	if settings.FollowerResourceOrigin != "" {
+		if err := controlService.ConfigureFollowerResourceOrigin(settings.FollowerResourceOrigin); err != nil {
+			return fmt.Errorf("invalid FOLLOWER_RESOURCE_ORIGIN: %w", err)
+		}
+	}
 	// Native inventory pins the completed admission records before serving any
 	// HTTP requests, including retirement observations.
-	handler, closeHTTP, err := newRuntimeHTTP(settings, runtimeHTTP{Database: database, Identity: identity, Media: mediaService, Control: controlService, Recordings: recordingStorage, Manager: recordingManager, Security: securityService, Redis: redisClient, Resolver: resolver})
+	var sealed *sealedMasterRuntime
+	if tree != nil {
+		sealed = &sealedMasterRuntime{tree: tree, runtime: runtime, maintenance: gate}
+	}
+	var ingressBootstrap *masterIngressBootstrap
+	if sealed != nil {
+		ingressBootstrap, err = startMasterIngressBootstrap(shutdown, settings.HTTPAddress, runtime, controlService, ingressEdgeResolver)
+		if err != nil {
+			return fmt.Errorf("open Master ingress bootstrap: %w", err)
+		}
+		// On any startup failure, stop accepting before the node, tree and
+		// database resources unwind; no probe may outlive those resources.
+		defer func() {
+			runtime.Stop()
+			ingressBootstrap.server.Close()
+			ingressBootstrap.listener.Close()
+			runtime.WaitHTTP()
+		}()
+	}
+	handler, closeHTTP, err := newRuntimeHTTP(settings, runtimeHTTP{Observations: observations, Probes: probes, Database: database, Identity: identity, Media: mediaService, Control: controlService, Owner: owner, Sealed: sealed, Recordings: recordingStorage, Manager: recordingManager, Security: securityService, Redis: redisClient, Resolver: resolver})
 	if err != nil {
-		return err
+		return fmt.Errorf("register native HTTP runtime: %w", err)
 	}
 	defer closeHTTP()
-	server := &http.Server{
-		Addr:              settings.HTTPAddress,
-		Handler:           runtime.Handler(handler),
-		BaseContext:       func(net.Listener) context.Context { return shutdown },
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       60 * time.Second,
+	var servedHandler http.Handler = handler
+	if settings.DeploymentMode != config.DeploymentStorage {
+		if sealed != nil {
+			servedHandler = masterIngressEdgeWithControls(handler, controlService, ingressEdgeResolver, sealed.catalog, sealed.recordingControlsReady)
+			if sealed.recovery != nil {
+				servedHandler = wrapRecoveryControl(servedHandler, sealed.recovery, settings.AdminOrigin, ingressEdgeResolver)
+			}
+		} else {
+			servedHandler = masterIngressEdge(handler, controlService, ingressEdgeResolver)
+		}
+	} else {
+		peerIngress := newPeerIngressHTTP(handler, controlService, settings)
+		peerIngress.recordingControlsReady = owner != nil && settings.TLSEnabled
+		defer peerIngress.Close()
+		servedHandler = peerIngress
+		if settings.FollowerIngressOrigin != "" {
+			if err := controlService.ConfigureFollowerIngressCandidate(settings.FollowerIngressOrigin); err != nil {
+				return err
+			}
+		}
+	}
+	var server *http.Server
+	if ingressBootstrap != nil {
+		server = ingressBootstrap.server
+	} else {
+		server = &http.Server{
+			Addr:              settings.HTTPAddress,
+			Handler:           runtime.Handler(servedHandler),
+			BaseContext:       func(net.Listener) context.Context { return shutdown },
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
 	}
 
-	publisherDone := make(chan struct{})
+	if securityService != nil {
+        hostIdentity, readErr := database.Nodes().ReadIdentity(shutdown)
+        if readErr != nil {return readErr}
+        observationCtx, stopObservations := context.WithCancel(shutdown)
+        observationsDone := make(chan struct{})
+        go func(){defer close(observationsDone);securityService.RunHostObservations(observationCtx,hostIdentity.ID)}()
+        defer func(){stopObservations();<-observationsDone}()
+    } else if settings.DeploymentMode == config.DeploymentStorage {
+        observationCtx,stopObservations:=context.WithCancel(shutdown)
+        done:=make(chan struct{})
+        go func(){defer close(done);security.RunHostObservationReceiver(observationCtx,os.Getenv("HOST_SECURITY_STATUS_FILE"),controlService.ReportHostObservation)}()
+        defer func(){stopObservations();<-done}()
+    }
+    publisherDone := make(chan struct{})
 	go func() {
 		defer close(publisherDone)
 		if securityService != nil {
 			securityService.Run(shutdown)
+		} else if settings.DeploymentMode == config.DeploymentStorage {
+			security.RunPolicyReplica(shutdown, settings.DataRoot, controlService.FetchHostPolicy)
 		}
 	}()
 	deletionDone := make(chan struct{})
-	go func() { defer close(deletionDone); mediaService.RunGlobalDeletes(shutdown) }()
-	uploadRecoveryDone := make(chan struct{})
-	go func() { defer close(uploadRecoveryDone); mediaService.RunUploadRecovery(shutdown) }()
-	s3RecoveryDone := make(chan struct{})
 	go func() {
-		defer close(s3RecoveryDone)
-		if settings.DeploymentMode != config.DeploymentStorage { mediaService.RunS3Recovery(shutdown) }
+		defer close(deletionDone)
+		if waitIngressRecovery(shutdown, sealed) {
+			if sealed != nil && sealed.mediaDeletionRun != nil {
+				sealed.mediaDeletionRun(shutdown)
+				return
+			}
+			mediaService.RunGlobalDeletes(shutdown)
+		}
+	}()
+	uploadRecoveryDone := make(chan struct{})
+	go func() {
+		defer close(uploadRecoveryDone)
+		runPhysicalUploadRecovery(shutdown, sealed, mediaService.RunUploadRecovery)
 	}()
 	recordingDone := make(chan struct{})
 	go func() {
 		defer close(recordingDone)
-		if settings.DeploymentMode != config.DeploymentStorage {
+		if settings.DeploymentMode != config.DeploymentStorage && waitIngressRecovery(shutdown, sealed) {
 			recordingManager.Run(shutdown)
 		}
 	}()
-	backupDone := make(chan struct{})
-	go func() { defer close(backupDone); controlService.RunBackups(shutdown) }()
 	controlDone := make(chan struct{})
-	go func() { defer close(controlDone); controlService.Run(shutdown) }()
+	go func() {
+		defer close(controlDone)
+		if sealed != nil && sealed.recovery != nil {
+			sealed.recovery.retrySelected()
+		}
+		if waitIngressRecovery(shutdown, sealed) {
+			controlService.Run(shutdown)
+		}
+	}()
 	defer func() {
 		stop()
 		<-publisherDone
 		<-deletionDone
 		<-uploadRecoveryDone
-		<-s3RecoveryDone
 		<-recordingDone
-		<-backupDone
 		<-controlDone
 	}()
 	// Cancel handlers, close network bodies, then join them BEFORE service roots
@@ -393,9 +521,15 @@ func serve() error {
 		return err
 	}
 	errorsChannel := make(chan error, 1)
-	listener, err := net.Listen("tcp", settings.HTTPAddress)
-	if err != nil {
-		return err
+	var listener net.Listener
+	if ingressBootstrap != nil {
+		listener = ingressBootstrap.listener
+		errorsChannel = ingressBootstrap.errors
+	} else {
+		listener, err = net.Listen("tcp", settings.HTTPAddress)
+		if err != nil {
+			return err
+		}
 	}
 	defer listener.Close()
 	if settings.DeploymentMode == config.DeploymentStorage {
@@ -428,10 +562,23 @@ func serve() error {
 			}
 		}()
 		defer func() { stop(); <-pairingDone }()
+	} else if ingressBootstrap != nil {
+		// All routes and prerequisites have been installed. Requests reaching
+		// this same listener now enter the complete runtime atomically.
+		select {
+		case err := <-errorsChannel:
+			return fmt.Errorf("Master ingress bootstrap stopped: %w", err)
+		default:
+		}
+		ingressBootstrap.publish(servedHandler)
 	} else {
 		go func() { errorsChannel <- server.Serve(listener) }()
 	}
-	slog.Info("FrontierCloud Go runtime started", "address", settings.HTTPAddress, "database", database.Backend())
+	if sealed != nil && sealed.recovery != nil && sealed.recovery.Active() {
+		slog.Warn("FrontierCloud ingress recovery only", "address", settings.HTTPAddress)
+	} else {
+		slog.Info("FrontierCloud Go runtime started", "address", settings.HTTPAddress, "database", database.Backend())
+	}
 	select {
 	case err := <-errorsChannel:
 		if !errors.Is(err, http.ErrServerClosed) {
@@ -517,24 +664,17 @@ func healthAddress(address string) (string, error) {
 }
 
 func openStore(settings config.Config) (storecontract.Store, error) {
-	if settings.DatabaseType == config.DatabaseSQLite {
-		db, err := sqlitestore.Open(settings.SQLitePath)
-		if err != nil {
-			return nil, err
-		}
-		if settings.DeploymentMode == config.DeploymentStorage {
-			if err := db.ConfigureFileBackups(filepath.Join(settings.DataRoot, ".cold-backups")); err != nil {
-				db.Close()
-				return nil, err
-			}
-		}
-		return db, nil
+	db, err := sqlitestore.Open(settings.SQLitePath)
+	if err != nil {
+		return nil, err
 	}
-	return mysqlstore.Open(mysqlstore.Config{
-		Host:         settings.MySQLHost,
-		Port:         settings.MySQLPort,
-		Database:     settings.MySQLDatabase,
-		User:         settings.MySQLUser,
-		PasswordFile: settings.MySQLPasswordFile,
-	})
+	return db, nil
+}
+
+// The physical stage sweeper cannot reconcile encrypted upload intents.
+// Its write gate rejects every sweep on a sealed Master.
+func runPhysicalUploadRecovery(ctx context.Context, sealed *sealedMasterRuntime, run func(context.Context)) {
+	if sealed == nil && ctx.Err() == nil {
+		run(ctx)
+	}
 }

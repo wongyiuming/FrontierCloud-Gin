@@ -79,7 +79,7 @@ def bootstrap():
             relation = master.api("/api/v1/media/admin/nodes/pair", {"package": package})["relationship_id"]
         master.api(f"/api/v1/media/admin/nodes/{relation}/mode", {"mode": node["mode"]})
         master.api(f"/api/v1/media/admin/nodes/{relation}/resources", {
-            "storage_enabled": True, "storage_capacity_gib": 50, "backup_enabled": True,
+            "storage_enabled": True, "storage_capacity_gib": 50,
         })
         print(json.dumps({"paired": node["name"], "mode": node["mode"]}), flush=True)
 

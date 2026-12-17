@@ -32,12 +32,8 @@ type ResourceConfiguration struct {
 		Enabled bool `json:"enabled"`
 		Slots   int  `json:"worker_slots"`
 	} `json:"compute"`
-	Backup struct {
-		Enabled bool `json:"enabled"`
-	} `json:"backup"`
 }
 type StorageMember struct {
-	Draining          bool           `json:"draining"`
 	ID                string         `json:"member_id"`
 	RelationshipID    *string        `json:"relationship_id"`
 	Kind              string         `json:"member_kind"`
@@ -57,7 +53,6 @@ type StorageMember struct {
 	CurrentAllocation int64          `json:"current_allocated_bytes"`
 	ProjectUsed       int64          `json:"project_used_bytes"`
 	Compute           map[string]any `json:"compute"`
-	Backup            map[string]any `json:"backup"`
 }
 type PoolRepository interface {
 	OwnedStorageRepository
@@ -94,6 +89,14 @@ type PoolRepository interface {
 	CompleteGlobalRename(context.Context, string) error
 	CompleteGlobalRenameCleanup(context.Context, string) error
 	DeferGlobalRename(context.Context, string) error
+}
+
+// SelectedUploadRepository is the reservation primitive for an explicit
+// destination. The UI address is descriptive; memberID is the durable owner
+// identity. Upload routing and API admission must independently verify the
+// selected member's current applied transport before exposing a ticket.
+type SelectedUploadRepository interface {
+	ReserveSelectedEncryptedUpload(context.Context, string, string, int64, int64, AdminAudit, *mediacrypto.Metadata) (UploadReservation, error)
 }
 
 type OwnedStorageRepository interface {

@@ -1,6 +1,11 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrMaintenanceBusy = errors.New("pending business mutations prevent maintenance")
 
 // This is a read-only logical diagnostic, not a restore/adoption permission.
 // A lease only fences native writers sharing the same local data volume.
@@ -14,9 +19,5 @@ type MaintenanceSnapshot struct {
 
 type MaintenanceRepository interface {
 	InspectMaintenance(context.Context) (MaintenanceSnapshot, error)
-	OwnedAdoptionObjects(context.Context, string) ([]MediaObject, error)
-	AdoptOwnedStorage(context.Context, string, string, []LocalMedia, NodeAudit) (int, error)
 	DrainCompletedRenames(context.Context, string, NodeAudit) (int, error)
-	ExportRecordingInventory(context.Context, string, int64) (RecordingInventory, error)
-	AdoptOwnedRecordings(context.Context, SignedRecordingInventory, string, NodeAudit) (int, error)
 }

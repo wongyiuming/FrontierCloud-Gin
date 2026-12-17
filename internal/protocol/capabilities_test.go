@@ -56,7 +56,7 @@ func TestSharedCapabilityNegotiationVectors(t *testing.T) {
 	}
 }
 
-func TestMigrationRequiresExplicitPeerAdvertisement(t *testing.T) {
+func TestRetiredOperationsDoNotNegotiate(t *testing.T) {
 	for _, legacy := range []map[string]any{
 		{}, {"capabilities": []string{}}, {"capabilities": BaselineCapabilities()},
 	} {
@@ -65,7 +65,13 @@ func TestMigrationRequiresExplicitPeerAdvertisement(t *testing.T) {
 		}
 	}
 	current := AdvertisedCapabilities()
-	selected, err := NegotiateCapabilities(map[string]any{"capabilities": current}, "resource-migration-direct-v1")
+	for _, capability := range []string{"backup-v2", "resource-migration-direct-v1"} {
+		peer := map[string]any{"capabilities": []string{capability}}
+		if _, err := NegotiateCapabilities(peer, capability); err == nil {
+			t.Fatal("retired capability negotiated", capability)
+		}
+	}
+	selected, err := NegotiateCapabilities(map[string]any{"capabilities": current}, "native-transport-apply-v1")
 	if err != nil || !reflect.DeepEqual(selected, current) {
 		t.Fatal("current explicit capabilities did not negotiate", selected, err)
 	}

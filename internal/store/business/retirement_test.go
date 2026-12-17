@@ -10,92 +10,20 @@ import (
 	"time"
 )
 
-func TestPeerRetirementLedgerReportsIndependentBlockersWithoutMutation(t *testing.T) {
-	db, raw, peer, rel, h, l, v := peerMigrationFixture(t, true)
-	ctx := context.Background()
-	repo := db.Pool().(store.RetirementRepository)
-	ledger, e := repo.RetirementLedger(ctx, rel, h.SourceID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if ledger.DatabaseClear || !ledger.RequiresPhysicalVerification {
-		t.Fatal("managed node reported clear", ledger)
-	}
-	codes := map[string]bool{}
-	for _, b := range ledger.Blockers {
-		codes[b.Code] = true
-		if b.Count < 1 || len(b.SampleIDs) > 8 || b.NextStep == "" {
-			t.Fatal(b)
-		}
-	}
-	if !codes["managed_media"] || !codes["storage_accounting"] {
-		t.Fatal("missing resource blockers", ledger)
-	}
-	if e = peer.RegisterPeerMigration(ctx, rel, h, l, "queued", 20*store.GiB, store.NodeAudit{}); e != nil {
-		t.Fatal(e)
-	}
-	if e = peer.RegisterPeerMigrationObject(ctx, rel, l, v, store.NodeAudit{}); e != nil {
-		t.Fatal(e)
-	}
-	lease := hashPath(t.Name() + "lease")[:32]
-	if _, e = raw.Exec("INSERT INTO migration_read_leases(lease_id,member_id,logical_id,object_id,source_version,expires_at) VALUES (?,?,?,?,?,?)", lease, h.SourceID, v.Object.ID, v.Object.ObjectID, v.Object.Version, time.Now().Unix()+30); e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { raw.Exec("DELETE FROM migration_read_leases WHERE lease_id=?", lease) })
-	ledger, e = repo.RetirementLedger(ctx, rel, h.SourceID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	codes = map[string]bool{}
-	for _, b := range ledger.Blockers {
-		codes[b.Code] = true
-	}
-	for _, code := range []string{"migration_tasks", "migration_scopes", "migration_journals", "active_read_leases"} {
-		if !codes[code] {
-			t.Fatal("missing lifecycle blocker", code, ledger)
-		}
-	}
-	if _, e = repo.RetirementLedger(ctx, rel, strings.Repeat("e", 32)); e == nil {
-		t.Fatal("foreign node inspected")
-	}
-	var used, reserved int64
-	if e = raw.QueryRow("SELECT used_bytes,reserved_bytes FROM cluster_storage_members WHERE member_id=?", h.SourceID).Scan(&used, &reserved); e != nil || used != 7 || reserved != 0 {
-		t.Fatal("ledger changed quota", used, reserved, e)
-	}
-}
 func TestPeerRetirementLedgerEmptySQLStillRequiresPhysicalVerification(t *testing.T) {
-	db, raw, _, rel, h, _, _ := peerMigrationFixture(t, false)
-	ledger, e := db.Pool().(store.RetirementRepository).RetirementLedger(context.Background(), rel, h.TargetID)
+	db, _, rel, peer, _ := pairedStorageFixture(t, false)
+	ledger, e := db.Pool().(store.RetirementRepository).RetirementLedger(context.Background(), rel, peer.Member)
 	if e != nil {
 		t.Fatal(e)
 	}
 	if !ledger.DatabaseClear || !ledger.RequiresPhysicalVerification {
 		t.Fatal("empty ledger claimed retirement permission", ledger)
 	}
-	// A cold recovery manifest is independent of a zero media quota.
-	if _, e = raw.Exec("INSERT INTO cluster_business_backups(master_id,generation,checksum,size_bytes,chunk_count,state,created_at,updated_at) VALUES (?,919191,?,7,1,'ready',1,1)", h.MasterID, strings.Repeat("9", 64)); e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() {
-		raw.Exec("DELETE FROM cluster_business_backups WHERE master_id=? AND generation=919191", h.MasterID)
-	})
-	ledger, e = db.Pool().(store.RetirementRepository).RetirementLedger(context.Background(), rel, h.TargetID)
-	if e != nil || ledger.DatabaseClear {
-		t.Fatal("backup omitted", ledger, e)
-	}
-	found := false
-	for _, b := range ledger.Blockers {
-		if b.Code == "backup_generations" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal(ledger)
-	}
+
 }
 
 func TestPeerRetirementLedgerMasterResourcesAndOfflineMember(t *testing.T) {
-	f := migrationDatabase(t)
+	f := retirementMasterDatabase(t)
 	ctx := context.Background()
 	repo := f.db.Pool().(store.RetirementRepository)
 	ledger, e := repo.RetirementLedger(ctx, f.rel, f.source)
@@ -143,7 +71,7 @@ func retirementCode(ledger store.RetirementLedger, code string) int64 {
 	return 0
 }
 func TestPeerRetirementLedgerWorkerAndMasterMutationReferences(t *testing.T) {
-	f := migrationDatabase(t)
+	f := retirementMasterDatabase(t)
 	ctx := context.Background()
 	repo := f.db.Pool().(store.RetirementRepository)
 	ids := []string{}
@@ -223,33 +151,5 @@ func TestPeerRetirementLedgerWorkerAndMasterMutationReferences(t *testing.T) {
 	var state string
 	if e = f.raw.QueryRow("SELECT state FROM media_delete_operations WHERE operation_id=?", op.ID).Scan(&state); e != nil || state != "rename_pending" {
 		t.Fatal("ledger changed transaction", state, e)
-	}
-}
-func TestPeerRetirementLedgerOrphanBindingsAndTerminalTaskIncompleteJournal(t *testing.T) {
-	db, raw, peer, rel, h, l, v := peerMigrationFixture(t, true)
-	ctx := context.Background()
-	repo := db.Pool().(store.RetirementRepository)
-	if e := peer.RegisterPeerMigration(ctx, rel, h, l, "queued", 20*store.GiB, store.NodeAudit{}); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := raw.Exec("INSERT INTO migration_peer_bindings(task_id,logical_id,binding_sha256,binding_json) VALUES (?,?,?,'{}')", h.TaskID, v.Object.ID, strings.Repeat("f", 64)); e != nil {
-		t.Fatal(e)
-	}
-	ledger, e := repo.RetirementLedger(ctx, rel, h.SourceID)
-	if e != nil || retirementCode(ledger, "migration_binding_orphans") != 1 {
-		t.Fatal("orphan binding omitted", ledger, e)
-	}
-	if _, e = raw.Exec("DELETE FROM migration_peer_bindings WHERE task_id=?", h.TaskID); e != nil {
-		t.Fatal(e)
-	}
-	if e = peer.RegisterPeerMigrationObject(ctx, rel, l, v, store.NodeAudit{}); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = raw.Exec("UPDATE migration_tasks SET state='completed' WHERE task_id=?", h.TaskID); e != nil {
-		t.Fatal(e)
-	}
-	ledger, e = repo.RetirementLedger(ctx, rel, h.SourceID)
-	if e != nil || retirementCode(ledger, "migration_journals") != 1 {
-		t.Fatal("terminal task hid incomplete journal", ledger, e)
 	}
 }

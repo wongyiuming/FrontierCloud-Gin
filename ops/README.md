@@ -2,7 +2,7 @@
 
 Python operator drivers live in scripts/ops, never inside Web. They target the
 five-node Gin inventory only (one Master, two Direct, two Relay); old ten-node
-inventories fail closed. Provision with SQLite or MySQL and verified native
+inventories fail closed. Provision with SQLite and verified native
 image seeds. Heavy acceptance remains on the development host, not hosted CI.
 
 Changing these repository files does not modify an installed timer, service or
@@ -18,6 +18,5 @@ The former `frontiercloud-dev-cd.service` and timer are retired and are no
 longer distributed. `dev_control.py` direct invocation fails explicitly. On a
 host that still has these units installed, disable/remove those units during
 its separately reviewed development-host retirement; deleting repository files
-does not uninstall existing systemd units. Upgrade current deployments with
-the `foc upgrade` workflow on each registered host; staged commands remain
-available for controlled recovery. See [daily operation](../docs/foc-quickstart.md).
+does not uninstall existing systemd units.
+Use the [Compose upgrade procedure](../docs/compose-upgrade.md) for deployed environments.

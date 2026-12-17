@@ -72,6 +72,13 @@ def main() -> int:
             continue
         source = path.read_text(encoding="utf-8")
         for forbidden in ('"os/exec"', '"compress/zlib"', '"compress/bzip2"', 'zip.Deflate'):
+            # Only the separate host monitor invokes the OS firewall tools.
+            if forbidden == '"os/exec"' and relative in {
+                "internal/hostsecurity/docker_nat_linux.go",
+                "internal/hostsecurity/firewall_linux.go",
+                "internal/hostsecurity/capture_rules_linux.go",
+            }:
+                continue
             if forbidden in source:
                 violations.append(f"{relative}: prohibited native Web computation {forbidden}")
         if re.search(r'"[^"\n]*(?:ffmpeg|ffprobe|tensorflow|onnxruntime)[^"\n]*"', source, re.I):

@@ -73,13 +73,10 @@ func TestNodeRetirementCheckAuthenticatedPagingAndIncompleteResponses(t *testing
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = sdb.Database().Exec("INSERT INTO cluster_business_backups(master_id,generation,checksum,size_bytes,chunk_count,state,created_at,updated_at) VALUES (?,321,?,7,1,'ready',1,1)", identity.ID, strings.Repeat("7", 64)); e != nil {
-		t.Fatal(e)
-	}
 	caller := &retirementCaller{Caller: master}
 	service := noderetirement.Service{Repository: mdb.Pool().(store.RetirementRepository), Nodes: mdb.Nodes(), Client: caller}
 	report, e := service.Check(ctx, rel.PeerID, rid)
-	if e != nil || !report.ObservationComplete || !report.PreflightOnly || report.PhysicalEntries < 90 || report.ExpectedItems != 2 || caller.closes != 3 {
+	if e != nil || !report.ObservationComplete || !report.PreflightOnly || report.PhysicalEntries < 90 || report.ExpectedItems != 1 || caller.closes != 3 {
 		t.Fatal("incomplete report", report, e, caller.closes)
 	}
 	concerns := map[string]noderetirement.Concern{}
@@ -89,7 +86,7 @@ func TestNodeRetirementCheckAuthenticatedPagingAndIncompleteResponses(t *testing
 			t.Fatal("unbounded samples", c)
 		}
 	}
-	if concerns["physical_unmanaged_file"].Count < 90 || concerns["expected_missing"].Count != 1 || concerns["backup_retention_required"].Count != 1 || concerns["expected_database_backed_unverified"].Count != 1 {
+	if concerns["physical_unmanaged_file"].Count < 90 || concerns["expected_missing"].Count != 1 {
 		t.Fatal("omitted independent blockers", concerns)
 	}
 	// Admit a shorter initial lease to exercise real authenticated renew calls
@@ -148,11 +145,8 @@ func TestNodeRetirementCheckAuthenticatedPagingAndIncompleteResponses(t *testing
 	if e == nil || report.ObservationComplete {
 		t.Fatal("offline peer accepted", e, report)
 	}
-	var tasks, drains int
-	if e = sdb.Database().QueryRow("SELECT COUNT(*) FROM migration_tasks").Scan(&tasks); e != nil {
-		t.Fatal(e)
-	}
-	if e = sdb.Database().QueryRow("SELECT COUNT(*) FROM migration_drains").Scan(&drains); e != nil || tasks != 0 || drains != 0 {
-		t.Fatal("read-only check mutated business", tasks, drains, e)
+	var objects, sessions int
+	if e = sdb.Database().QueryRow("SELECT (SELECT COUNT(*) FROM media_objects), (SELECT COUNT(*) FROM cluster_upload_sessions)").Scan(&objects, &sessions); e != nil || objects != 1 || sessions != 0 {
+		t.Fatal("read-only inspection mutated the media or upload ledger", objects, sessions, e)
 	}
 }

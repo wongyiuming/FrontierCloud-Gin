@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-var mediaDirectories = []string{"media", "media/music", "media/vido", "media/lyrics", "recordings"}
+var mediaDirectories = []string{".ip-security", "media", "media/music", "media/vido", "media/lyrics", "recordings"}
 
 // InitializeMedia creates and repairs the shared data volume without following symlinks.
 func InitializeMedia(root string) error {

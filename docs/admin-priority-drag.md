@@ -41,7 +41,7 @@ responsive priority controls and consistent spacing. Canonical module order,
 upload, certificate and security operations retain their contracts. Online
 upgrade/rollback APIs and their UI are retired; site maintenance is independent.
 
-Development-host checks: Go unit/race tests, actual MySQL migration/transaction
+Development-host checks: Go unit/race tests, actual SQLite transaction
 tests, authenticated API/CSRF checks and `scripts/test-admin-priority.sh` using
 a one-CPU Compose Web fixture with real Chromium desktop/touch input. Hosted CI
 retains its lightweight source-only budget. This fixture uses loopback HTTP and

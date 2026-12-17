@@ -103,9 +103,6 @@ func TestSQLiteAuditFailureRollsBackMutation(t *testing.T) {
 		t.Skip("transaction failure injection")
 	}
 	db := database(t)
-	if db.Backend() != "sqlite" {
-		t.Skip("SQLite trigger failure injection")
-	}
 	ctx := context.Background()
 	repo := db.Media()
 	sqlDB := db.(interface{ Database() *sql.DB }).Database()

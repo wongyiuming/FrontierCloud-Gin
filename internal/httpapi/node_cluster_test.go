@@ -3,12 +3,18 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/redis/go-redis/v9"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/observation"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/security"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/stun"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,7 +23,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/deployment"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/media"
@@ -32,9 +37,10 @@ import (
 // HTTP routing, raw body HMAC and UseNumber decoding are real. The node
 // transport socket/private CA/hostname checks have separate real TLS tests.
 type clusterHTTP struct {
-	routers       map[string]*gin.Engine
-	peerReadHook  func(string, any)
-	mediaReadHook func(string)
+	routers          map[string]*gin.Engine
+	mediaReadHook    func(string)
+	controlHook      func(string, http.Header, []byte)
+	dropControlReply func(string) bool
 }
 
 func (t *clusterHTTP) MediaReadRange(ctx context.Context, origin, objectID, resourceID, owner, token string, size, start, end int64) ([]byte, error) {
@@ -125,9 +131,6 @@ func (t *clusterHTTP) Identity(ctx context.Context, origin, id, key, role string
 	return node.Peer{ID: text("node_id"), Endpoint: origin, PublicKey: public, Role: text("role"), AppVersion: text("app_version")}, nil
 }
 func (t *clusterHTTP) Request(ctx context.Context, origin, route, method string, value any, relationship, credential string) (map[string]any, error) {
-	if route == "/internal/v1/resource-migration/peer-read" && t.peerReadHook != nil {
-		t.peerReadHook(origin, value)
-	}
 	router := t.routers[origin]
 	if router == nil {
 		return nil, errors.New("offline")
@@ -151,6 +154,9 @@ func (t *clusterHTTP) Request(ctx context.Context, origin, route, method string,
 			r.Header.Set(k, v)
 		}
 	}
+	if t.controlHook != nil {
+		t.controlHook(route, r.Header.Clone(), append([]byte(nil), raw...))
+	}
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, r)
 	if w.Code != 200 {
@@ -161,6 +167,9 @@ func (t *clusterHTTP) Request(ctx context.Context, origin, route, method string,
 			return nil, node.ErrRemoteNotFound
 		}
 		return nil, fmt.Errorf("control status %d: %s", w.Code, w.Body.String())
+	}
+	if t.dropControlReply != nil && t.dropControlReply(route) {
+		return nil, errors.New("fixture lost control reply")
 	}
 	var result map[string]any
 	err = controlJSON(w.Body.Bytes(), &result)
@@ -213,17 +222,9 @@ func clusterFixtureRoots(t *testing.T, origin string, transport *clusterHTTP, em
 		t.Cleanup(func() { mounted.Close() })
 	}
 	service := node.NewService(db.Nodes(), identity, transport)
-	// Protocol/fault fixtures use a settled idle observation; load gating has
-	// separate tests with a controlled clock and actual counted HTTP bodies.
-	settled := false
-	traffic := businesstraffic.New(func() time.Time {
-		if !settled {
-			return time.Now().Add(-businesstraffic.LowInterval)
-		}
-		return time.Now()
-	})
-	settled = true
-	service.ConfigureBusinessTraffic(traffic)
+	if err := service.ConfigurePublicOrigin(origin); err != nil {
+		t.Fatal(err)
+	}
 	if nativeDirectories["retirement-provenance"] == "true" {
 		public.settings.DatabaseType = config.DatabaseSQLite
 		public.settings.SQLitePath, err = db.Pool().(store.RetirementNativeRepository).RetirementDatabasePath(context.Background())
@@ -254,11 +255,10 @@ func clusterFixtureRoots(t *testing.T, origin string, transport *clusterHTTP, em
 	}
 	t.Cleanup(func() { closeAdmission() })
 	RegisterNodeIdentity(router, public.settings, resolver, service)
-	RegisterNodeControl(router, public.settings, resolver, service)
-	RegisterNodeBackups(router, public.settings, resolver, service, db.Backups())
+	RegisterNodeControl(router, public.settings, resolver, service, nil, nil, nil)
 	RegisterNodeMedia(router, public.settings, resolver, service, public.media)
 	RegisterNodeStorage(router, public.settings, resolver, service, public.media)
-	RegisterNodeMigrationControl(router, public.settings, resolver, service, public.media, db.Pool().(store.MigrationPeerRepository))
+	registerInventoryFixtureUploads(router, public.settings, resolver, service, public.media)
 	var privateRecordings *recording.Storage
 	if len(withRecordings) > 0 && withRecordings[0] {
 		privateRecordings, err = recording.New(recordingRoot, db.Recordings(), db.Nodes())
@@ -272,27 +272,11 @@ func clusterFixtureRoots(t *testing.T, origin string, transport *clusterHTTP, em
 		}
 		t.Cleanup(func() { closeRetirement() })
 	}
-	closeMigration := RegisterNodeMigrationData(router, public.settings, resolver, service, public.media, privateRecordings, db.Pool().(store.MigrationPeerRepository))
-	t.Cleanup(func() { closeMigration() })
 	closeInventory, err := RegisterNodePhysicalInventory(router, public.settings, resolver, service, db.Pool().(store.PhysicalInventoryRepository), public.media.InventoryRoot(), recordingRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeInventory() })
-	var recordingReader managedContentReader
-	if privateRecordings != nil {
-		recordingReader = privateRecordings
-	}
-	closeContent, err := RegisterNodeContentObservation(router, public.settings, resolver, service, db.Pool().(store.ManagedPhysicalRepository), public.media, recordingReader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closeContent() })
-	closeBackupObservation, err := RegisterNodeBackupObservation(router, public.settings, resolver, service, db.Backups())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closeBackupObservation() })
 	transport.routers[origin] = router
 	return router, db, dir, public, service
 }
@@ -605,5 +589,238 @@ func TestNodeControlBoundsHTTPSMalformedJSONAndAuthentication(t *testing.T) {
 	router.ServeHTTP(w, r)
 	if w.Code != 403 {
 		t.Fatal("untrusted duplicate forwarded protocol")
+	}
+}
+
+func TestObservationSignedFollowerReceipt(t *testing.T) {
+	ctx := context.Background()
+	wire := &clusterHTTP{routers: map[string]*gin.Engine{}}
+	const origin = "https://master.test"
+	_, db, _, public, master := clusterFixture(t, origin, wire, false)
+	_, _, _, _, follower := clusterFixture(t, "https://storage.test", wire, true)
+	if _, err := master.Promote(ctx, "Master", origin, 10*store.GiB, store.NodeAudit{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := follower.Promote(ctx, "Follower", "https://storage.test", 0, store.NodeAudit{}); err != nil {
+		t.Fatal(err)
+	}
+	pair, err := follower.CreatePair(ctx, store.NodeAudit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := master.ImportPair(ctx, pair, store.NodeAudit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := db.Nodes().Relationship(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations := observation.New(db.Observations(), nil, 30)
+	router := gin.New()
+	resolver, _ := network.New(nil)
+	RegisterNodeControl(router, public.settings, resolver, master, observations, nil, nil)
+	wire.routers[origin] = router
+	peer := netip.MustParseAddr("192.0.2.19")
+	token, err := observations.BeginNodeProbe(peer, rel.PeerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storageReceiver := gin.New()
+	RegisterNodeControl(storageReceiver, public.settings, resolver, follower, nil, stun.NewProbes(), nil)
+	wire.routers["https://storage.test"] = storageReceiver
+	browserPwd := strings.Repeat("B", 24)
+	if _, _, err := master.PrepareObservation(ctx, id, strings.Repeat("0", 32), token, "browser", browserPwd); err == nil {
+		t.Fatal("unexpected target accepted")
+	}
+	user, password, err := master.PrepareObservation(ctx, id, rel.PeerID, token, "browser", browserPwd)
+	if err != nil || len(user) < 4 || len(password) < 22 {
+		t.Fatalf("paired ICE preparation failed: %v", err)
+	}
+	if _, _, err := master.PrepareObservation(ctx, id, rel.PeerID, token, "browser", browserPwd); err == nil {
+		t.Fatal("active credential overwritten")
+	}
+	source := netip.MustParseAddrPort("[2001:db8::7]:41001")
+	at := time.Now()
+	if err := follower.ReportObservation(ctx, id, token, source, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := follower.ReportObservation(ctx, id, token, source, at); err == nil {
+		t.Fatal("consumed probe accepted")
+	}
+	var count int
+	err = db.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM webrtc_verified_observations WHERE client_ip=? AND udp_ip=? AND udp_port=? AND node_id=?", peer.String(), source.Addr().String(), source.Port(), rel.PeerID).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("recorded %d: %v", count, err)
+	}
+}
+func TestObservationPublicPreparationAndCooldown(t *testing.T) {
+	raw := os.Getenv("FRONTIERCLOUD_TEST_REDIS_URL")
+	if raw == "" {
+		t.Skip("requires disposable Redis")
+	}
+	opts, err := redis.ParseURL(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := redis.NewClient(opts)
+	defer cache.Close()
+	ctx := context.Background()
+	wire := &clusterHTTP{routers: map[string]*gin.Engine{}}
+	const origin = "https://master.test"
+	const storageOrigin = "https://192.0.2.14"
+	router, db, _, public, master := clusterFixture(t, origin, wire, false)
+
+	_, _, _, _, follower := clusterFixture(t, storageOrigin, wire, true)
+	if _, err := master.Promote(ctx, "Master", origin, 10*store.GiB, store.NodeAudit{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := follower.Promote(ctx, "Follower", storageOrigin, 0, store.NodeAudit{}); err != nil {
+		t.Fatal(err)
+	}
+	follower.SetSTUNPort(3478)
+	pair, err := follower.CreatePair(ctx, store.NodeAudit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := master.ImportPair(ctx, pair, store.NodeAudit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := db.Nodes().Relationship(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = master.Tick(ctx, rel); err != nil {
+		t.Fatal(err)
+	}
+	resolver, _ := network.New(nil)
+	receiver := gin.New()
+	RegisterNodeControl(receiver, public.settings, resolver, follower, nil, stun.NewProbes(), nil)
+	wire.routers[storageOrigin] = receiver
+	local := &MasterProbe{URL: "stun:192.0.2.10:43878", Probes: stun.NewProbes()}
+	RegisterObservations(router, &Admin{}, observation.New(db.Observations(), cache, 30), resolver, master, local)
+	body := "{\"prepare\":{\"target\":\"stun:192.0.2.14:3478\",\"user\":\"browser\",\"password\":\"abcdefghijklmnopqrstuv\"}}"
+	first := request(router, "POST", "/api/v1/media/network-observation", body)
+	if first.Code != 200 {
+		t.Fatalf("prepare returned %d %s", first.Code, first.Body.String())
+	}
+	var result map[string]string
+	if json.Unmarshal(first.Body.Bytes(), &result) != nil || result["address"] != "192.0.2.14" || len(result["password"]) < 22 || len(result["user"]) < 4 {
+		t.Fatal("invalid browser preparation result")
+	}
+	if repeat := request(router, "POST", "/api/v1/media/network-observation", body); repeat.Code != 429 {
+		t.Fatalf("repeat returned %d", repeat.Code)
+	}
+	// The same browser can prepare the Master even while Storage is cooling down.
+	masterBody := strings.Replace(body, "stun:192.0.2.14:3478", local.URL, 1)
+	first = request(router, "POST", "/api/v1/media/network-observation", masterBody)
+	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &result) != nil || result["address"] != "192.0.2.10" {
+		t.Fatalf("Master preparation failed: HTTP %d", first.Code)
+	}
+	if repeat := request(router, "POST", "/api/v1/media/network-observation", masterBody); repeat.Code != 429 {
+		t.Fatalf("repeated Master preparation returned %d", repeat.Code)
+	}
+	wrongPort := strings.Replace(masterBody, ":43878", ":3478", 1)
+	if wrong := request(router, "POST", "/api/v1/media/network-observation", wrongPort); wrong.Code != 409 {
+		t.Fatalf("unconfigured Master endpoint returned %d", wrong.Code)
+	}
+}
+
+func TestHostPolicyPairedRoundTrip(t *testing.T) {
+	for _, releaseAction := range []string{"unban", "whitelist"} {
+		t.Run(releaseAction, func(t *testing.T) {
+			ctx := context.Background()
+			wire := &clusterHTTP{routers: map[string]*gin.Engine{}}
+			const origin = "https://master.test"
+			const storageOrigin = "https://192.0.2.14"
+			_, db, dir, public, master := clusterFixture(t, origin, wire, false)
+
+			_, _, _, _, follower := clusterFixture(t, storageOrigin, wire, true)
+			if _, err := master.Promote(ctx, "Master", origin, 10*store.GiB, store.NodeAudit{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := follower.Promote(ctx, "Follower", storageOrigin, 0, store.NodeAudit{}); err != nil {
+				t.Fatal(err)
+			}
+			follower.SetSTUNPort(3478)
+			pair, err := follower.CreatePair(ctx, store.NodeAudit{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := master.ImportPair(ctx, pair, store.NodeAudit{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel, err := db.Nodes().Relationship(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = master.Tick(ctx, rel); err != nil {
+				t.Fatal(err)
+			}
+			resolver, _ := network.New(nil)
+			policy, err := security.New(public.settings, db.Security())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer policy.Close()
+			if err := policy.Publish(ctx, true); err != nil {
+				t.Fatal(err)
+			}
+			receiver := gin.New()
+			RegisterNodeControl(receiver, public.settings, resolver, master, nil, nil, policy)
+			wire.routers[origin] = receiver
+			want, generation, err := policy.PublishedHostPolicy(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, remoteGeneration, err := follower.FetchHostPolicy(ctx)
+			if err != nil || got != want || got == "" || remoteGeneration != generation {
+				t.Fatalf("signed policy got %q generation %d, want %q generation %d: %v", got, remoteGeneration, want, generation, err)
+			}
+			const address = "198.51.100.19"
+			if err := follower.ReportHostObservation(ctx, "udp", netip.MustParseAddr(address), 33001); err != nil {
+				t.Fatal(err)
+			}
+			auditDB, err := sql.Open("sqlite", filepath.Join(dir, "data.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer auditDB.Close()
+			var reportedBy, verification string
+			var observedPort int
+			if err := auditDB.QueryRowContext(ctx, "SELECT json_extract(detail,'$.node_id'),json_extract(detail,'$.verification'),json_extract(detail,'$.port') FROM ip_security_audit_log WHERE ip_address=? AND action='unverified_udp_probe'", address).Scan(&reportedBy, &verification, &observedPort); err != nil || reportedBy != rel.PeerID || verification != "unverified" || observedPort != 33001 {
+				t.Fatalf("unexpected UDP audit: %s %s %d %v", reportedBy, verification, observedPort, err)
+			}
+			if _, _, err := policy.Policy(ctx, address, "permanent_ban", "test", store.AdminAudit{}); err != nil {
+				t.Fatal(err)
+			}
+			blocked, blockGeneration, err := follower.FetchHostPolicy(ctx)
+			if err != nil || blockGeneration <= generation || !strings.Contains(blocked, address+"\t0\n") {
+				t.Fatalf("ban publication generation %d, snapshot %q: %v", blockGeneration, blocked, err)
+			}
+			if _, _, err := policy.Policy(ctx, address, releaseAction, "", store.AdminAudit{}); err != nil {
+				t.Fatal(err)
+			}
+			released, releaseGeneration, err := follower.FetchHostPolicy(ctx)
+			if err != nil || releaseGeneration <= blockGeneration || released != want {
+				t.Fatalf("unban publication generation %d, snapshot %q: %v", releaseGeneration, released, err)
+			}
+			tcpIP := netip.MustParseAddr("198.51.100.27")
+			for attempt := 1; attempt <= 2; attempt++ {
+				if err := follower.ReportHostObservation(ctx, "tcp", tcpIP, 22); err != nil {
+					t.Fatalf("report TCP observation %d: %v", attempt, err)
+				}
+				snapshot, _, err := policy.PublishedHostPolicy(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if blocked := strings.Contains(snapshot, tcpIP.String()+"\t"); blocked != (attempt == 2) {
+					t.Fatalf("after %d TCP observations, blocked=%v", attempt, blocked)
+				}
+			}
+
+		})
 	}
 }

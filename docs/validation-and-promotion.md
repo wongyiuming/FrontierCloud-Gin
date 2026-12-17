@@ -17,7 +17,7 @@ gates. Counts evolve and must not be summed into a fictional pass total.
 ## Development acceptance
 
 Keep heavyweight work off hosted CI. Use the authorized development host,
-isolated fixtures, verified private-CA HTTPS and SQLite/MySQL rounds. Execute
+isolated fixtures, verified private-CA HTTPS and SQLite fixtures. Execute
 heavy gates serially with a host-wide lock, memory headroom and explicit resource
 caps. Do not use production data or target URLs in fixture smoke tests.
 
@@ -26,12 +26,11 @@ Required scopes are:
 | Entry point | Scope |
 |---|---|
 | scripts/test-ci-source.sh | Lightweight policy/source checks and the JS smoke entry points listed by the script; <= 3 minutes |
-| scripts/test-native-api.sh | Python black-box driver against actual Gin binaries, both stores; must execute GinHTTPTests |
-| scripts/test-go-business.sh | Actual MySQL/Redis business, auth/API, observation, native drain, Nginx and Go race checks |
+| scripts/test-native-api.sh | Python black-box driver against actual Gin binaries using SQLite; must execute GinHTTPTests |
+| scripts/test-go-business.sh | Actual SQLite/Redis business, auth/API, observation, native drain, Nginx and Go race checks |
 | scripts/test-go-deployment.sh | Actual Compose selection, commands, permissions and immutable image identity |
 | scripts/test-native-default.sh | Fresh default bootstrap/restart, native processes, persistent identities and upstream address changes |
-| tests/operator_recovery_acceptance.py | Actual operator backup/restore/upgrade, both stores |
-| scripts/test-native-matrix.sh | Five Go nodes: one Master, two Direct, two Relay; both store combinations |
+| scripts/test-native-matrix.sh | Five Go nodes using SQLite: one Master, two Direct, two Relay |
 | tests/browser_ui_regression.py and tests/*browser.mjs | Real Chromium UI, cache, continuous playback and disconnect recovery |
 | tests/player_touch_seek_browser.py | Native touch seeking over short/wrapped lyrics and the player background, vertical lyric scrolling, mouse and control ownership at phone/tablet/desktop sizes |
 
@@ -102,34 +101,29 @@ Navigation for reviewing remaining historical assertions (not equivalence proof)
 | IP/security and transactions | internal/security/service_test.go; internal/store/business/security_test.go; internal/httpapi/security_test.go |
 | Nodes, Direct/Relay transport and relationship control | internal/httpapi/node_cluster_test.go, nodes_admin_test.go; internal/node/*_test.go |
 | Backup recovery and schema/data integrity | internal/backup/*_test.go; internal/store/business/*_test.go |
-| Master release provenance and rollback | internal/release/verification_test.go, history_test.go; internal/operator/upgrade_test.go |
 
-The new catalog rollback fault test runs on both stores. Disposable MySQL
-business fixtures disable binary logging so a database-scoped test user can
-create its rejecting audit trigger without SUPER privileges. This is fixture
-configuration only; production users/configuration are never weakened for tests.
+The catalog rollback fault test runs against an isolated SQLite store.
 
 ## Promotion and deployment are separate
 
-1. Work on `dev` in `wongyiuming/FrontierCloud-Gin`. After a prior promotion,
+1. Work on the selected source branch in `wongyiuming/FrontierCloud-Gin`. After a prior promotion,
    fast-forward it to the actual `main` merge commit. Never force-push.
 2. Validate the fixed source/tree on the development host. Commit coherent fixes
    separately and preserve complete gate evidence, including skips and limits.
-3. When authorized, push `dev` and require successful exact-source hosted CI.
+3. When authorized, push the source branch and require successful exact-source hosted CI.
    Hosted tests remain lightweight with three-minute parallel jobs. Main-only
    trusted publication builds Web and Nginx after successful reviewed source CI,
    with bounded compilation and separate credential-isolated publishing.
 4. External CD is retired. Isolated RN staging may run under its separate
    authorization and must normally remain stopped. Record actual staging runs
-   or the missing gate explicitly. When authorized, open only dev -> main,
+   or the missing gate explicitly. When authorized, open a same-repository source-branch PR to main,
    require exact-source review and tree equality, and obtain merge authorization.
 5. Production requires separate authorization. On each registered host use
-   `foc upgrade`; it manages version selection, tool refresh, plan and recovery
-   paths. The operator verifies public digests, identity, state backup and schema
+   Docker Compose. Verify the published digest, existing data and schema
    preparation before verified opening. Staged commands remain available.
    Production never builds an absent image or performs implicit DDL rollback.
 6. Verify HTTPS, relationships and representative managed reads, retain recovery
-   evidence, then fast-forward `dev` to the release merge without rewriting history.
+   evidence, then fast-forward the source branch to the release merge without rewriting history.
 
 ## Security and runtime bounds
 

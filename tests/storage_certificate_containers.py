@@ -162,7 +162,7 @@ def run(work, project, revision):
         (case / "serving-started").write_text("ready")
         wait_file("active")
         # Exercise the shipping CLI and real socket with the same cgroup split
-        # used by foc: Web issues status reads, the 0.05 CPU agent owns TLS.
+        # used by Web status reads; the certificate agent owns TLS.
         assert inspect(names["certificate-agent"])["HostConfig"]["NanoCpus"] == 50_000_000
         def concurrent_status(stage):
             agent = names["certificate-agent"]

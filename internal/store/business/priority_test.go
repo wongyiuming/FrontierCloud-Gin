@@ -66,9 +66,6 @@ func TestPriorityOrderAtomicStaleRollbackAndLegacyValues(t *testing.T) {
 	move = store.PriorityMove{Revision: current.Revision, Path: scope.Objects[3].Path, Before: current.Items[0].Path}
 	raw := db.(interface{ Database() *sql.DB }).Database()
 	trigger := "CREATE TRIGGER reject_priority_audit BEFORE INSERT ON admin_audit_log BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
-	if db.Backend() == "mysql" {
-		trigger = "CREATE TRIGGER reject_priority_audit BEFORE INSERT ON admin_audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='audit unavailable'"
-	}
 	if _, e = raw.Exec(trigger); e != nil {
 		t.Fatal(e)
 	}

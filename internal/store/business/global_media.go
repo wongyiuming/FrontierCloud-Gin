@@ -112,9 +112,6 @@ func (r *Repository) Upload(ctx context.Context, id string) (v store.UploadReser
 	return
 }
 func memberSite(v store.StorageMember) string {
-	if v.Kind == "S3" && v.Transport == "S3" {
-		return "s3"
-	}
 	if v.Kind == "MasterLocal" {
 		return "primary"
 	}
@@ -127,11 +124,8 @@ func memberSite(v store.StorageMember) string {
 	return ""
 }
 func capacity(v store.StorageMember) int64 {
-	if v.Enabled == 0 || v.Writable == 0 || v.Health != "online" || v.Draining {
+	if v.Enabled == 0 || v.Writable == 0 || v.Health != "online" {
 		return 0
-	}
-	if v.Kind == "S3" && v.Transport == "S3" {
-		return max(0, v.Allocation-v.Used-v.Reserved)
 	}
 	// Reserved transfers are not yet reflected in physical free space. Account
 	// for them here as well, so a large logical allocation cannot oversubscribe
@@ -143,6 +137,20 @@ func (r *Repository) ReserveUpload(ctx context.Context, name, site string, size,
 }
 
 func (r *Repository) ReserveEncryptedUpload(ctx context.Context, name, site string, size, localPhysicalFree int64, a store.AdminAudit, encryption *mediacrypto.Metadata) (result store.UploadReservation, err error) {
+	return r.reserveEncryptedUpload(ctx, name, site, "", size, localPhysicalFree, a, encryption)
+}
+
+// ReserveSelectedEncryptedUpload is not an HTTP endpoint. It adds exact owner
+// selection to the existing reservation transaction; callers still need to
+// bind the resulting ticket to authenticated, current transport policy.
+func (r *Repository) ReserveSelectedEncryptedUpload(ctx context.Context, name, memberID string, size, localPhysicalFree int64, a store.AdminAudit, encryption *mediacrypto.Metadata) (store.UploadReservation, error) {
+	if !nodeIDPattern.MatchString(memberID) {
+		return store.UploadReservation{}, nodeConflict("invalid selected storage member")
+	}
+	return r.reserveEncryptedUpload(ctx, name, "", memberID, size, localPhysicalFree, a, encryption)
+}
+
+func (r *Repository) reserveEncryptedUpload(ctx context.Context, name, site, selectedMember string, size, localPhysicalFree int64, a store.AdminAudit, encryption *mediacrypto.Metadata) (result store.UploadReservation, err error) {
 	if encryption != nil && (encryption.Validate() != nil || encryption.CiphertextSize != size) {
 		return result, mediacrypto.ErrMetadata
 	}
@@ -150,7 +158,7 @@ func (r *Repository) ReserveEncryptedUpload(ctx context.Context, name, site stri
 	if strings.HasPrefix(name, "vido/") {
 		kind = "video"
 	}
-	if !poolPath(store.LocalMedia{MediaObject: store.MediaObject{Path: name, Kind: kind}, Bytes: size}) || size <= 0 || size > 10*store.GiB || (site != "primary" && site != "direct" && site != "relay" && site != "s3") || localPhysicalFree < 0 {
+	if !poolPath(store.LocalMedia{MediaObject: store.MediaObject{Path: name, Kind: kind}, Bytes: size}) || size <= 0 || size > 10*store.GiB || (selectedMember == "" && site != "primary" && site != "direct" && site != "relay") || localPhysicalFree < 0 {
 		return result, nodeConflict("invalid upload reservation")
 	}
 	id, err := randomID()
@@ -158,15 +166,28 @@ func (r *Repository) ReserveEncryptedUpload(ctx context.Context, name, site stri
 		return result, err
 	}
 	id = id[:32]
-	mediaID := locator(id + ":" + name)
+	// This ID can appear alongside the upload ID in provider metadata. It
+	// must therefore be independent of both the upload ID and the media path:
+	// hashing those public values would permit offline path guessing.
+	mediaID, err := randomID()
+	if err != nil {
+		return result, err
+	}
 	now := time.Now().Unix()
-	err = r.write(ctx, func(q queryer) error {
+	err = r.legacyWrite(ctx, func(q queryer) error {
 		node, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
 		}
 		if node.Role != "Master" {
 			return nodeConflict("Storage Pool uploads require a Master")
+		}
+		var selectedIngress store.PublicIngress
+		if selectedMember != "" {
+			selectedIngress, err = r.legacySelectedIngress(ctx, q, node, r.shareLock())
+			if err != nil {
+				return err
+			}
 		}
 		if err := r.checkGlobalRenameScopes(ctx, q, []store.DeleteItem{{Path: name}}); err != nil {
 			return err
@@ -219,6 +240,9 @@ func (r *Repository) ReserveEncryptedUpload(ctx context.Context, name, site stri
 		if err != nil {
 			return err
 		}
+		if selectedMember != "" && affinity != "" && affinity != selectedMember {
+			return nodeConflict("media folder belongs to another storage member")
+		}
 		rows, err = q.QueryContext(ctx, "SELECT "+memberColumns+" FROM cluster_storage_members ORDER BY member_id"+r.lock())
 		if err != nil {
 			return err
@@ -239,22 +263,13 @@ func (r *Repository) ReserveEncryptedUpload(ctx context.Context, name, site stri
 		}
 		candidates := []store.StorageMember{}
 		for _, v := range members {
-			if v.Kind == "S3" {
-				current, err := r.s3Member(ctx, q, v.ID, r.lock())
-				if err != nil {
+			if selectedMember != "" && v.ID != selectedMember {
+				continue
+			}
+			if selectedMember != "" {
+				if err := r.checkLegacySelectedTransport(ctx, q, node, selectedIngress, v, r.lock()); err != nil {
 					return err
 				}
-				if current.CleanupOnly || current.ProbeRevision != current.Revision || current.ProbeState != "ready" ||
-					current.SealedCredentials == "" || current.CredentialExpiresAt != 0 && current.CredentialExpiresAt <= now {
-					v.Writable = 0
-				}
-			}
-			draining, err := r.migrationDraining(ctx, q, v.ID)
-			if err != nil {
-				return err
-			}
-			if draining {
-				continue
 			}
 			if v.ID == node.ID && v.Kind == "MasterLocal" {
 				v.PhysicalFree = localPhysicalFree
@@ -265,14 +280,18 @@ func (r *Repository) ReserveEncryptedUpload(ctx context.Context, name, site stri
 				if err = q.QueryRowContext(ctx, "SELECT state,status,last_heartbeat FROM node_relationships WHERE relationship_id=?"+r.lock(), *v.RelationshipID).Scan(&state, &status, &last); err != nil {
 					return err
 				}
-				if state != "active" || status == "offline" || now-last >= 120 {
+				if state != "active" || status != "online" || last <= 0 || now < last || now-last >= 120 {
 					v.Writable = 0
 				}
 			}
 			if affinity != "" && v.ID != affinity {
 				continue
 			}
-			if memberSite(v) != site {
+			memberType := memberSite(v)
+			if selectedMember != "" {
+				site = memberType
+			}
+			if memberType == "" || memberType != site {
 				if affinity != "" {
 					return nodeConflict("media folder belongs to a different site type")
 				}
@@ -310,11 +329,6 @@ func (r *Repository) ReserveEncryptedUpload(ctx context.Context, name, site stri
 			return err
 		}
 		result.Encryption = encryption
-		if site == "s3" {
-			if err = r.reserveS3(ctx, q, result); err != nil {
-				return err
-			}
-		}
 		detail, _ := json.Marshal(map[string]any{"upload_id": id, "media_id": mediaID, "member_id": member.ID, "site_type": site, "expected_bytes": size})
 		a.Action = "upload-reserved"
 		a.Detail = string(detail)
@@ -328,8 +342,8 @@ func (r *Repository) FinalizeUpload(ctx context.Context, id, objectID string, ac
 	if !nodeIDPattern.MatchString(id) || !nodeHashPattern.MatchString(objectID) || actualSize <= 0 || len(etag) == 0 || len(etag) > 128 || strings.ContainsAny(etag, "\r\n\x00") {
 		return result, nodeConflict("invalid upload completion")
 	}
-	err = r.write(ctx, func(q queryer) error {
-		return r.finalizeUpload(ctx, q, id, objectID, actualSize, etag, a, false, false, &result)
+	err = r.legacyWrite(ctx, func(q queryer) error {
+		return r.finalizeUpload(ctx, q, id, objectID, actualSize, etag, a, false, &result)
 	})
 	return
 }
@@ -340,9 +354,8 @@ func (r *Repository) FinalizeRecoveredUpload(ctx context.Context, id, objectID s
 	if !nodeIDPattern.MatchString(id) || !nodeHashPattern.MatchString(objectID) || actualSize <= 0 || len(etag) != 66 || etag[0] != '"' || etag[65] != '"' || !nodeHashPattern.MatchString(etag[1:65]) {
 		return result, nodeConflict("invalid recovered upload receipt")
 	}
-	err = r.write(ctx, func(q queryer) error {
-		// Match all other reservation writes: identity, upload, then member.
-		// Locking the upload first can deadlock MySQL with normal finalize.
+	err = r.legacyWrite(ctx, func(q queryer) error {
+
 		if _, err := readNode(ctx, q, r.lock()); err != nil {
 			return err
 		}
@@ -353,12 +366,15 @@ func (r *Repository) FinalizeRecoveredUpload(ctx context.Context, id, objectID s
 		if v.State != "reserved" || v.ExpiresAt > time.Now().Unix() {
 			return nodeConflict("recovery requires an expired upload")
 		}
-		return r.finalizeUpload(ctx, q, id, objectID, actualSize, etag, a, true, false, &result)
+		return r.finalizeUpload(ctx, q, id, objectID, actualSize, etag, a, true, &result)
 	})
 	return
 }
 
-func (r *Repository) finalizeUpload(ctx context.Context, q queryer, id, objectID string, actualSize int64, etag string, a store.AdminAudit, physicalProof, s3Proof bool, result *store.GlobalMedia) error {
+func (r *Repository) finalizeUpload(ctx context.Context, q queryer, id, objectID string, actualSize int64, etag string, a store.AdminAudit, physicalProof bool, result *store.GlobalMedia) error {
+	if err := legacyTreeAbsent(ctx, q); err != nil {
+		return err
+	}
 	node, err := readNode(ctx, q, r.lock())
 	if err != nil {
 		return err
@@ -380,11 +396,9 @@ func (r *Repository) finalizeUpload(ctx context.Context, q queryer, id, objectID
 	if err != nil {
 		return err
 	}
-	if (member.Kind == "S3" || member.Transport == "S3") != s3Proof {
-		return nodeConflict("S3 uploads require the exact provider completion proof")
-	}
 	if v.State == "complete" {
-		*result, err = scanGlobal(q.QueryRowContext(ctx, "SELECT "+globalColumns+globalTables+" WHERE g.media_id=?", v.MediaID))
+
+		*result, err = scanGlobal(q.QueryRowContext(ctx, "SELECT "+globalColumns+globalTables+" WHERE g.media_id=?"+r.lock(), v.MediaID))
 		if err != nil {
 			return err
 		}
@@ -424,7 +438,7 @@ func (r *Repository) ReleaseCleanedUpload(ctx context.Context, id string, a stor
 	if !nodeIDPattern.MatchString(id) {
 		return nodeConflict("invalid upload session")
 	}
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		node, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -459,9 +473,6 @@ func (r *Repository) ReleaseCleanedUpload(ctx context.Context, id string, a stor
 		if member.Reserved < v.ExpectedBytes {
 			return nodeConflict("upload capacity reservation is inconsistent")
 		}
-		if member.Kind == "S3" || member.Transport == "S3" {
-			return nodeConflict("S3 reservations require exact provider abort reconciliation")
-		}
 		if _, err = q.ExecContext(ctx, "UPDATE cluster_storage_members SET reserved_bytes=reserved_bytes-?,updated_at=? WHERE member_id=?", v.ExpectedBytes, time.Now().Unix(), v.MemberID); err != nil {
 			return err
 		}
@@ -481,7 +492,7 @@ func (r *Repository) ExpiredUploads(ctx context.Context, limit int) ([]store.Upl
 	if limit < 1 || limit > 500 {
 		limit = 50
 	}
-	rows, err := r.db.QueryContext(ctx, "SELECT "+uploadColumns+" FROM cluster_upload_sessions WHERE state='reserved' AND expires_at<=? AND storage_member_id NOT IN (SELECT member_id FROM s3_members) ORDER BY updated_at,upload_id LIMIT ?", time.Now().Unix(), limit)
+	rows, err := r.db.QueryContext(ctx, "SELECT "+uploadColumns+" FROM cluster_upload_sessions WHERE state='reserved' AND expires_at<=? ORDER BY updated_at,upload_id LIMIT ?", time.Now().Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -502,6 +513,8 @@ func (r *Repository) DeferExpiredUpload(ctx context.Context, id string) error {
 	if !nodeIDPattern.MatchString(id) {
 		return store.ErrNodeState
 	}
-	_, err := r.db.ExecContext(ctx, "UPDATE cluster_upload_sessions SET updated_at=? WHERE upload_id=? AND state='reserved' AND expires_at<=?", time.Now().Unix(), id, time.Now().Unix())
-	return err
+	return r.legacyWrite(ctx, func(q queryer) error {
+		_, err := q.ExecContext(ctx, "UPDATE cluster_upload_sessions SET updated_at=? WHERE upload_id=? AND state='reserved' AND expires_at<=?", time.Now().Unix(), id, time.Now().Unix())
+		return err
+	})
 }

@@ -3,7 +3,6 @@ package httpapi
 import (
 	"errors"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -26,118 +25,6 @@ func (r *uploadReader) Read(buffer []byte) (int, error) {
 		return 0, err
 	}
 	return r.reader.Read(buffer)
-}
-
-func (a *Admin) upload(c *gin.Context, lyric bool) {
-	role, err := a.public.media.BusinessRole(c.Request.Context())
-	if err != nil {
-		internalError(c, err)
-		return
-	}
-	if role == "Follower" || !lyric && role == "Master" {
-		detail(c, 409, "Master 媒体上传必须使用存储池会话；Follower 仅接受节点存储接口")
-		return
-	}
-	maximum := a.settings.AdminMaxUploadBytes
-	if lyric {
-		maximum = media.MaxLyricUploadBytes
-	}
-	control := http.NewResponseController(c.Writer)
-	defer control.SetReadDeadline(time.Time{})
-	limit := encryptedUploadLimit(maximum)
-	if limit <= math.MaxInt64-65536 {
-		limit += 65536
-	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, &uploadReader{c.Request.Body, control, time.Duration(min(a.settings.AdminUploadInactivity, 315360000)) * time.Second}, limit)
-	reader, err := c.Request.MultipartReader()
-	if err != nil {
-		invalid(c, "body", "file")
-		return
-	}
-	fields := map[string]string{}
-	filename := ""
-	var staged *media.Stage
-	defer func() {
-		if staged != nil {
-			staged.Close()
-		}
-	}()
-	for count := 0; ; count++ {
-		if count > 16 {
-			c.Request.Body.Close()
-			detail(c, 400, "上传表单字段过多")
-			return
-		}
-		part, err := reader.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			uploadError(c, err)
-			return
-		}
-		name := part.FormName()
-		if name == "file" && part.FileName() != "" {
-			if staged != nil {
-				c.Request.Body.Close()
-				detail(c, 400, "每个请求只允许一个上传文件")
-				return
-			}
-			filename = part.FileName()
-			staged, err = a.public.media.Stage(c.Request.Context(), part, encryptedUploadLimit(maximum))
-			if err != nil {
-				c.Request.Body.Close()
-				uploadError(c, err)
-				return
-			}
-			part.Close()
-			continue
-		}
-		if name == "file" {
-			c.Request.Body.Close()
-			invalid(c, "body", "file")
-			return
-		}
-		value, err := io.ReadAll(io.LimitReader(part, 4097))
-		if err != nil {
-			c.Request.Body.Close()
-			uploadError(c, err)
-			return
-		}
-		if len(value) > 4096 {
-			c.Request.Body.Close()
-			detail(c, 400, "上传表单字段过长")
-			return
-		}
-		part.Close()
-		if _, exists := fields[name]; exists {
-			detail(c, 400, "上传表单字段重复")
-			return
-		}
-		fields[name] = string(value)
-	}
-	if staged == nil {
-		invalid(c, "body", "file")
-		return
-	}
-	meta, ok := a.uploadEncryption(c, fields["storage_mode"], fields["encryption"], fields["preparation_token"])
-	if !ok {
-		return
-	}
-	if meta == nil && staged.Bytes > maximum || meta != nil && (meta.PlaintextSize > maximum || staged.Bytes != meta.CiphertextSize) {
-		detail(c, 413, "文件超过单文件上传限制或密文大小不一致")
-		return
-	}
-	action := "upload_item"
-	if lyric {
-		action = "upload_lyric"
-	}
-	name, err := a.public.media.PublishEncrypted(c.Request.Context(), staged, filename, fields["target_dir"], fields["relative_path"], lyric, a.settings.AdminMaxFilenameLength, a.mutationAudit(c, action, []string{filename}), meta)
-	if err != nil {
-		uploadError(c, err)
-		return
-	}
-	c.JSON(200, gin.H{"path": name})
 }
 
 func uploadError(c *gin.Context, err error) {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+ "net/netip"
 	"regexp"
 	"time"
 
@@ -101,13 +102,13 @@ func (r *Repository) IssuePair(ctx context.Context, p store.PairPackage, now int
 	return
 }
 
-const relationColumns = "relationship_id,peer_id,peer_endpoint,peer_key,credential,direction,mode,state,status,last_heartbeat,rtt_ms,failures,recoveries,peer_version,protocol,summary,created_at"
+const relationColumns = "relationship_id,peer_id,peer_endpoint,peer_key,credential,direction,mode,state,status,last_heartbeat,rtt_ms,failures,recoveries,peer_version,protocol,summary,created_at,verified_peer_ip"
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanRelation(row rowScanner) (v store.Relationship, err error) {
 	var summary []byte
-	err = row.Scan(&v.ID, &v.PeerID, &v.Endpoint, &v.PublicKey, &v.Credential, &v.Direction, &v.Mode, &v.State, &v.Status, &v.LastHeartbeat, &v.RTT, &v.Failures, &v.Recoveries, &v.PeerVersion, &v.Protocol, &summary, &v.CreatedAt)
+	err = row.Scan(&v.ID, &v.PeerID, &v.Endpoint, &v.PublicKey, &v.Credential, &v.Direction, &v.Mode, &v.State, &v.Status, &v.LastHeartbeat, &v.RTT, &v.Failures, &v.Recoveries, &v.PeerVersion, &v.Protocol, &summary, &v.CreatedAt, &v.VerifiedPeerIP)
 	if err != nil {
 		return
 	}
@@ -151,17 +152,18 @@ func (r *Repository) Relationships(ctx context.Context, revoked bool) ([]store.R
 	return result, rows.Err()
 }
 func validRelation(v store.Relationship, direction string) bool {
-	return nodeIDPattern.MatchString(v.ID) && nodeIDPattern.MatchString(v.PeerID) && len(v.Endpoint) <= 512 && len(v.Endpoint) > 0 && len(v.PublicKey) == 43 && v.Credential != "" && v.Direction == direction && v.Mode == "Relay" && v.State == "pending" && v.Protocol == 2 && len(v.PeerVersion) <= 64
+	modeValid := v.Mode == "Relay" || direction == "downstream" && v.Mode == "Direct"
+	return modeValid && nodeIDPattern.MatchString(v.ID) && nodeIDPattern.MatchString(v.PeerID) && len(v.Endpoint) <= 512 && len(v.Endpoint) > 0 && len(v.PublicKey) == 43 && v.Credential != "" && v.Direction == direction && v.State == "pending" && v.Protocol == 2 && len(v.PeerVersion) <= 64
 }
 func insertRelation(ctx context.Context, q queryer, v store.Relationship) error {
-	_, err := q.ExecContext(ctx, "INSERT INTO node_relationships("+relationColumns+") VALUES (?,?,?,?,?,?,?,'pending','offline',0,0,0,0,?,2,'{}',?)", v.ID, v.PeerID, v.Endpoint, v.PublicKey, v.Credential, v.Direction, v.Mode, v.PeerVersion, v.CreatedAt)
+	_, err := q.ExecContext(ctx, "INSERT INTO node_relationships("+relationColumns+") VALUES (?,?,?,?,?,?,?,'pending','offline',0,0,0,0,?,2,'{}',?,?)", v.ID, v.PeerID, v.Endpoint, v.PublicKey, v.Credential, v.Direction, v.Mode, v.PeerVersion, v.CreatedAt,v.VerifiedPeerIP)
 	return err
 }
 func (r *Repository) PrepareRelationship(ctx context.Context, v store.Relationship, a store.NodeAudit) error {
 	if !validRelation(v, "downstream") {
 		return nodeConflict("invalid downstream relationship")
 	}
-	return r.write(ctx, func(q queryer) error {
+	return r.ingressWrite(ctx, func(q queryer) error {
 		node, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -191,7 +193,7 @@ func (r *Repository) ConsumePair(ctx context.Context, p store.PairPackage, v sto
 	if !validPair(p, now) || !validRelation(v, "upstream") {
 		return nodeConflict("invalid pairing credentials")
 	}
-	return r.write(ctx, func(q queryer) error {
+	return r.ingressWrite(ctx, func(q queryer) error {
 		node, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -230,10 +232,13 @@ func (r *Repository) ConsumePair(ctx context.Context, p store.PairPackage, v sto
 	})
 }
 func (r *Repository) withRelation(ctx context.Context, id string, fn func(queryer, store.NodeIdentity, store.Relationship) error) error {
+	return r.withRelationWrite(ctx, id, r.write, fn)
+}
+func (r *Repository) withRelationWrite(ctx context.Context, id string, write func(context.Context, func(queryer) error) error, fn func(queryer, store.NodeIdentity, store.Relationship) error) error {
 	if !nodeIDPattern.MatchString(id) {
 		return nodeConflict("invalid relationship")
 	}
-	return r.write(ctx, func(q queryer) error {
+	return write(ctx, func(q queryer) error {
 		node, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -249,7 +254,7 @@ func (r *Repository) withRelation(ctx context.Context, id string, fn func(querye
 	})
 }
 func (r *Repository) ActivateRelationship(ctx context.Context, id string, a store.NodeAudit) error {
-	return r.withRelation(ctx, id, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
+	return r.withRelationWrite(ctx, id, r.ingressWrite, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
 		if v.State != "pending" && v.State != "active" {
 			return nodeConflict("relationship revoked")
 		}
@@ -271,11 +276,14 @@ func (r *Repository) ActivateRelationship(ctx context.Context, id string, a stor
 				return err
 			}
 		}
-		return r.nodeAudit(ctx, q, "pair-activated", id, nil, a)
+		if v.Direction=="downstream" && v.VerifiedPeerIP!="" {
+            if err:=r.policyGeneration(ctx,q);err!=nil {return err}
+        }
+        return r.nodeAudit(ctx, q, "pair-activated", id, nil, a)
 	})
 }
 func (r *Repository) RevokeRelationship(ctx context.Context, id string, confirmed bool, a store.NodeAudit) error {
-	return r.withRelation(ctx, id, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
+	return r.withRelationWrite(ctx, id, r.ingressWrite, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
 		if v.State == "retiring" {
 			return store.ErrNodeState
 		}
@@ -287,28 +295,6 @@ func (r *Repository) RevokeRelationship(ctx context.Context, id string, confirme
 			}
 			_, e := retirementFenceValue(node, v, member)
 			return e
-		}
-		memberID := v.PeerID
-		if node.Role == "Follower" {
-			memberID = node.ID
-		}
-		for _, check := range []struct {
-			query string
-			args  []any
-		}{
-			{"SELECT COUNT(*) FROM migration_tasks WHERE (source_id=? OR target_id=?) AND state NOT IN ('completed','cancelled')", []any{memberID, memberID}},
-			{"SELECT COUNT(*) FROM migration_scopes WHERE member_id=?", []any{memberID}},
-			{"SELECT COUNT(*) FROM migration_capacity WHERE member_id=? AND reserved_bytes<>0", []any{memberID}},
-			{"SELECT COUNT(*) FROM migration_storage_journal WHERE (source_id=? OR target_id=?) AND state NOT IN ('deleted','aborted')", []any{memberID, memberID}},
-			{"SELECT COUNT(*) FROM migration_read_leases WHERE member_id=? AND expires_at>?", []any{memberID, time.Now().Unix()}},
-		} {
-			var pending int
-			if err := q.QueryRowContext(ctx, check.query, check.args...).Scan(&pending); err != nil {
-				return err
-			}
-			if pending != 0 {
-				return store.ErrMigrationState
-			}
 		}
 		var files int
 		var query string
@@ -353,11 +339,14 @@ func (r *Repository) RevokeRelationship(ctx context.Context, id string, confirme
 		if _, err := q.ExecContext(ctx, "UPDATE cluster_storage_members SET health='offline',writable=0,updated_at=? WHERE member_id=?", time.Now().Unix(), member); err != nil {
 			return err
 		}
-		return r.nodeAudit(ctx, q, "relationship-revoked", id, nil, a)
+		if v.Direction=="downstream" && v.VerifiedPeerIP!="" {
+            if err:=r.policyGeneration(ctx,q);err!=nil {return err}
+        }
+        return r.nodeAudit(ctx, q, "relationship-revoked", id, nil, a)
 	})
 }
 func (r *Repository) AcknowledgeRevocation(ctx context.Context, id string, a store.NodeAudit) error {
-	return r.withRelation(ctx, id, func(q queryer, _ store.NodeIdentity, v store.Relationship) error {
+	return r.withRelationWrite(ctx, id, r.ingressWrite, func(q queryer, _ store.NodeIdentity, v store.Relationship) error {
 		if v.State != "revoked" {
 			return nodeConflict("relationship not revoked")
 		}
@@ -375,7 +364,7 @@ func (r *Repository) SetRelationshipMode(ctx context.Context, id, mode string, a
 	if mode != "Direct" && mode != "Relay" {
 		return nodeConflict("invalid transport mode")
 	}
-	return r.withRelation(ctx, id, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
+	return r.withRelationWrite(ctx, id, r.ingressWrite, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
 		role, direction, action := "Master", "downstream", "mode-changed"
 		if accepted {
 			role, direction, action = "Follower", "upstream", "mode-accepted"
@@ -430,8 +419,28 @@ func (r *Repository) reserveNodeNonce(ctx context.Context, id, nonce, expectedCr
 	})
 	return
 }
+// UpdateVerifiedPeerIP binds the completed identity challenge to the same
+// active relationship. A late response cannot restore a revoked pairing.
+func (r *Repository) UpdateVerifiedPeerIP(ctx context.Context, observed store.Relationship, raw string) error {
+    addr, err := netip.ParseAddr(raw)
+    if err != nil || addr.Zone()!="" || !addr.Unmap().IsGlobalUnicast() { return nodeConflict("invalid verified peer address") }
+    ip:=addr.Unmap().String()
+    return r.withRelationWrite(ctx,observed.ID,r.ingressWrite,func(q queryer, master store.NodeIdentity,current store.Relationship) error {
+        if master.Role!="Master" || current.Direction!="downstream" || current.State!="active" || current.PeerID!=observed.PeerID || current.Endpoint!=observed.Endpoint || current.PublicKey!=observed.PublicKey {
+            return nodeConflict("verified peer relationship changed")
+        }
+        if current.VerifiedPeerIP==ip {return nil}
+        if current.VerifiedPeerIP!=observed.VerifiedPeerIP {return nodeConflict("verified peer address changed concurrently")}
+        if _,err:=q.ExecContext(ctx,"UPDATE node_relationships SET verified_peer_ip=? WHERE relationship_id=?",ip,current.ID);err!=nil {return err}
+        return r.policyGeneration(ctx,q)
+    })
+}
+
 func (r *Repository) RecordHeartbeat(ctx context.Context, id string, success bool, rtt int, summary map[string]any, now int64) error {
-	return r.withRelation(ctx, id, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
+	// Heartbeat observations include Direct resource origin and freshness.
+	// Serialize updates with public grant admission so a changed origin or
+	// offline transition cannot overtake an in-progress authorization.
+	return r.withRelationWrite(ctx, id, r.ingressWrite, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
 		if v.State != "active" {
 			return nil
 		}
@@ -448,6 +457,11 @@ func (r *Repository) RecordHeartbeat(ctx context.Context, id string, success boo
 			copy := map[string]any{}
 			for k, v := range summary {
 				copy[k] = v
+			}
+			// This is local authority, never peer-supplied heartbeat data.
+			delete(copy, nativeTransportReceiptKey)
+			if receipt, ok := v.Summary[nativeTransportReceiptKey]; ok {
+				copy[nativeTransportReceiptKey] = receipt
 			}
 			copy["recovered_at"] = v.Summary["recovered_at"]
 			if copy["recovered_at"] == nil {

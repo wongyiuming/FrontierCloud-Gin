@@ -1,16 +1,14 @@
-"""Development-only real Nginx IP-SAN, internal relay and counter acceptance.
+"""Development-only real Nginx IP-SAN, internal relay and Range acceptance.
 
 All listeners stay inside one --network none container. Loopback SANs are private
 test certificates, never an exception to product public-IP subject validation.
 """
 import argparse
 import hashlib
-import http.client
 import json
 import os
 from pathlib import Path
 import re
-import socket
 import subprocess
 import time
 import uuid
@@ -34,26 +32,10 @@ def certificates(work):
         command('openssl', 'x509', '-req', '-in', str(work / (name + '.csr')), '-CA', str(work / (issuer + '.pem')), '-CAkey', str(work / (issuer + '.key')), '-set_serial', str(serial), '-days', '1', '-extfile', str(extension), '-out', str(work / (name + '.pem')))
 
 
-def counter(path):
-    connection = http.client.HTTPConnection('counter', timeout=2)
-    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.sock.settimeout(2)
-    connection.sock.connect(str(path))
-    try:
-        connection.request('GET', '/traffic')
-        response = connection.getresponse()
-        raw = response.read(4097)
-        assert response.status == 200 and len(raw) <= 4096
-        return json.loads(raw)
-    finally:
-        connection.close()
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', required=True)
     parser.add_argument('--binary', required=True)
-    parser.add_argument('--module', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--image', default='nginx:1.30.4-alpine')
     args = parser.parse_args()
@@ -93,14 +75,11 @@ def main():
     blocks.append('''location = /dns-good { proxy_pass https://127.0.0.1:8448; proxy_ssl_name peer.fixture.test; proxy_ssl_verify on; proxy_ssl_trusted_certificate /fixture/ca.pem; }''')
     blocks.append('''location = /dns-wrong { proxy_pass https://127.0.0.1:8448; proxy_ssl_name wrong.fixture.test; proxy_ssl_verify on; proxy_ssl_trusted_certificate /fixture/ca.pem; }''')
     paths.extend([('/dns-good', 200, 'dns-unchanged'), ('/dns-wrong', 502, '')])
-    config = '''load_module /usr/lib/nginx/modules/ngx_http_fc_traffic_module.so;
-worker_processes 1;
+    config = '''worker_processes 1;
 error_log /dev/stderr warn;
 events { worker_connections 64; }
 http {
- fc_business_traffic;
  sendfile on; access_log off;
- server { listen unix:/counter/counter.sock; location = /traffic { fc_business_traffic_status; } }
 ''' + '\n'.join(listeners) + '''
  server { listen 127.0.0.1:8080;
  set $media_resource_id ""; set $media_owner_id ""; set $media_object_id "";
@@ -111,18 +90,13 @@ http {
 ''' + '\n'.join(blocks) + '\n }\n}\n'
     (work / 'nginx.conf').write_text(config)
     (work / 'payload.bin').write_bytes(b'x' * (1024 * 1024))
-    (work / 'counter').mkdir(mode=0o755)
     name = 'fc-ip-nginx-' + uuid.uuid4().hex
     report = {'status': 'failed', 'network': 'none', 'public_ports': [], 'cases': [], 'binary_sha256': hashlib.sha256(Path(args.binary).read_bytes()).hexdigest()}
     started = False
     try:
-        command('docker', 'run', '-d', '--name', name, '--label', 'frontiercloud.acceptance=' + name, '--network', 'none', '--cpus', '1', '--memory', '64m', '--memory-swap', '64m', '--pids-limit', '64', '--entrypoint', '/usr/sbin/nginx', '-v', f'{Path(args.binary).resolve()}:/usr/sbin/nginx:ro', '-v', f'{Path(args.module).resolve()}:/usr/lib/nginx/modules/ngx_http_fc_traffic_module.so:ro', '-v', f'{work}:/fixture:ro', '-v', f'{work / "nginx.conf"}:/etc/nginx/nginx.conf:ro', '-v', f'{work / "counter"}:/counter', '-v', f'{Path(args.source).resolve().parent / "proxy-response-headers.conf"}:/etc/nginx/proxy-response-headers.conf:ro', '-v', f'{Path(args.source).resolve().parent / "security-headers.conf"}:/etc/nginx/security-headers.conf:ro', args.image, '-g', 'daemon off;')
+        command('docker', 'run', '-d', '--name', name, '--label', 'frontiercloud.acceptance=' + name, '--network', 'none', '--cpus', '1', '--memory', '64m', '--memory-swap', '64m', '--pids-limit', '64', '--entrypoint', '/usr/sbin/nginx', '-v', f'{Path(args.binary).resolve()}:/usr/sbin/nginx:ro', '-v', f'{work}:/fixture:ro', '-v', f'{work / "nginx.conf"}:/etc/nginx/nginx.conf:ro', '-v', f'{Path(args.source).resolve().parent / "proxy-response-headers.conf"}:/etc/nginx/proxy-response-headers.conf:ro', '-v', f'{Path(args.source).resolve().parent / "security-headers.conf"}:/etc/nginx/security-headers.conf:ro', args.image, '-g', 'daemon off;')
         started = True
-        for _ in range(50):
-            if (work / 'counter/counter.sock').exists(): break
-            time.sleep(.1)
         command('docker', 'exec', name, 'nginx', '-t')
-        before = counter(work / 'counter/counter.sock')
         for path, expected, body in paths:
             result = subprocess.run(['docker', 'exec', name, 'wget', '-T', '3', '-S', '-O', '-', 'http://127.0.0.1:8080' + path], capture_output=True, text=True, timeout=10)
             statuses = re.findall(r'HTTP/\S+\s+(\d+)', result.stderr)
@@ -133,9 +107,7 @@ http {
         result = subprocess.run(['docker', 'exec', name, 'sh', '-c', "printf '%s\\r\\n' 'GET /payload HTTP/1.1' 'Host: 127.0.0.1' 'Range: bytes=100-199' 'Connection: close' '' | nc -w 3 127.0.0.1 8080"], capture_output=True, text=True, timeout=10)
         headers, separator, body = result.stdout.partition('\n\n')
         assert separator and '206 Partial Content' in headers and body == 'x' * 100, (headers, len(body), result.stderr)
-        after = counter(work / 'counter/counter.sock')
-        assert after['format'] == 'frontiercloud-nginx-traffic' and after['egress_bytes_per_second'] > 0
-        report.update(range_sendfile=True, traffic_module_compatible=True, traffic_before=before, traffic_after=after, ipv6_entrypoint_restart_idempotent=True)
+        report.update(range_sendfile=True, ipv6_entrypoint_restart_idempotent=True)
         samples, consecutive, deadline = [], 0, time.monotonic() + 30
         while time.monotonic() < deadline and consecutive < 5:
             value = float(command('docker', 'stats', '--no-stream', '--format', '{{.CPUPerc}}', name).strip().rstrip('%'))

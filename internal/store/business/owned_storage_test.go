@@ -31,7 +31,7 @@ func TestOwnedStorageQuotaReservationConcurrentPublicationAndCleanup(t *testing.
 	t.Cleanup(func() {
 		sqlDB.Exec("DELETE FROM media_objects WHERE media_id=?", object.ID)
 		sqlDB.Exec("DELETE FROM cluster_upload_sessions WHERE storage_member_id=?", row.ID)
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			sqlDB.Exec("DELETE FROM "+table+" WHERE member_id=?", row.ID)
 		}
 		sqlDB.Exec("DELETE FROM node_relationships WHERE relationship_id=?", relID)

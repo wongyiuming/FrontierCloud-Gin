@@ -128,11 +128,9 @@ def main():
         raise AssertionError("media did not recover after Direct Follower restart")
     result["checks"].append("one Direct Web loss became offline; unrelated media stayed readable; owned media recovered")
 
-    # Redis/MySQL are stopped one at a time and always restarted in finally blocks.
-    for service in ("office_automation_redis", "office_automation_mysql"):
+    # Redis is stopped and always restarted in finally blocks.
+    for service in ("office_automation_redis",):
         if not outer("master", "inspect", service, check=False).returncode == 0:
-            if service == "office_automation_mysql":
-                continue  # SQLite deployments have no MySQL service.
             raise RuntimeError("Required Redis service is absent")
         outer("master", "stop", service)
         try:

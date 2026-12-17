@@ -1,5 +1,5 @@
 // Package business implements domain repositories over the selected SQL driver.
-// Only this persistence layer chooses SQLite/MySQL SQL variants.
+// Only this persistence layer chooses SQLite SQL variants.
 package business
 
 import (
@@ -10,11 +10,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	driver "github.com/go-sql-driver/mysql"
-	"os"
-	pathpkg "path"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,8 +23,11 @@ type Repository struct {
 	db                  *sql.DB
 	backend             string
 	generation          atomic.Uint64
-	backupFiles         *os.Root
-	backupFilesReadOnly bool
+	publicOriginMu      sync.RWMutex
+	publicOrigin        string
+	peerIngressEnabled  atomic.Bool
+	ownerControlMu      sync.RWMutex
+	ownerControlAcquire func(context.Context, bool) (store.OwnerControlLease, error)
 }
 
 func New(db *sql.DB, backend string) *Repository { return &Repository{db: db, backend: backend} }
@@ -58,46 +59,12 @@ type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// SQLite reserves the write lock BEFORE any reads; MySQL uses row locks. The
+// SQLite reserves the write lock BEFORE any reads. The
 // connection is retained until commit/rollback so pooled connections never see
 // a transaction created on another connection.
 func (r *Repository) write(ctx context.Context, fn func(queryer) error) error {
 	if r.backend != "sqlite" {
-		// Only database-only callbacks may enter this retry boundary. Retry a
-		// fully rolled-back deadlock, never a network/ambiguous commit failure.
-		for attempt := 0; ; attempt++ {
-			err := func() error {
-				tx, err := r.db.BeginTx(ctx, nil)
-				if err != nil {
-					return err
-				}
-				defer tx.Rollback()
-				writes := &catalogWrite{queryer: tx}
-				if err := fn(writes); err != nil {
-					return err
-				}
-				err = tx.Commit()
-				if err == nil && writes.changed {
-					r.generation.Add(1)
-				}
-				return err
-			}()
-			var mysqlError *driver.MySQLError
-			if err == nil || attempt >= 5 || !errors.As(err, &mysqlError) || (mysqlError.Number != 1213 && mysqlError.Number != 1205) {
-				return err
-			}
-			jitter := make([]byte, 1)
-			if _, err := rand.Read(jitter); err != nil {
-				return err
-			}
-			timer := time.NewTimer(time.Duration((5<<attempt)+int(jitter[0])%10) * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
-		}
+		return store.ErrNodeState
 	}
 	conn, err := r.db.Conn(ctx)
 	if err != nil {
@@ -134,22 +101,13 @@ func locator(path string) string {
 }
 func timestamp(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.000000") }
 func (r *Repository) ignoreInsert() string {
-	if r.backend == "sqlite" {
-		return "INSERT OR IGNORE"
-	}
-	return "INSERT IGNORE"
+	return "INSERT OR IGNORE"
 }
 func (r *Repository) lock() string {
-	if r.backend == "mysql" {
-		return " FOR UPDATE"
-	}
 	return ""
 }
 
 func (r *Repository) shareLock() string {
-	if r.backend == "mysql" {
-		return " FOR SHARE"
-	}
 	return ""
 }
 
@@ -171,6 +129,9 @@ func (r *Repository) ensure(ctx context.Context, q queryer, o store.MediaObject)
 }
 
 func (r *Repository) ensureWithLock(ctx context.Context, q queryer, o store.MediaObject, lock string) (string, error) {
+	if err := legacyTreeAbsent(ctx, q); err != nil {
+		return "", err
+	}
 	// Serialize discovery with migration registration before reading object rows.
 	// A linked file whose publication SQL has not committed must never acquire
 	// a fresh ID through the historical filesystem discovery path.
@@ -197,14 +158,7 @@ func (r *Repository) ensureWithLock(ctx context.Context, q queryer, o store.Medi
 		return "", err
 	}
 	if o.Kind == "audio" || o.Kind == "video" {
-		var scope string
-		err := q.QueryRowContext(ctx, "SELECT scope_id FROM migration_scopes WHERE resource_kind='media' AND parent_path=? LIMIT 1"+r.lock(), pathpkg.Dir(path)).Scan(&scope)
-		if err == nil {
-			return "", store.ErrMigrationState
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
+
 	}
 	var legacy bool
 	query := "SELECT EXISTS(SELECT 1 FROM media_lyric_links WHERE lyric_id=?)"
@@ -240,10 +194,10 @@ func (r *Repository) ensureWithLock(ctx context.Context, q queryer, o store.Medi
 
 func (r *Repository) EnsureObjects(ctx context.Context, items []store.MediaObject) (map[string]string, error) {
 	result := map[string]string{}
-	// Deterministic lock order prevents multi-object MySQL deadlocks.
+	// Deterministic lock order prevents inconsistent multi-object ordering.
 	items = append([]store.MediaObject(nil), items...)
 	sort.Slice(items, func(i, j int) bool { return locator(items[i].Path) < locator(items[j].Path) })
-	err := r.write(ctx, func(q queryer) error {
+	err := r.legacyWrite(ctx, func(q queryer) error {
 		clear(result)
 		for _, o := range items {
 			id, err := r.ensure(ctx, q, o)
@@ -337,7 +291,7 @@ func (r *Repository) Stats(ctx context.Context, ids []string) (map[string]store.
 }
 
 func (r *Repository) RecordPlayback(ctx context.Context, o store.MediaObject, session string) (result store.PlaybackResult, err error) {
-	err = r.write(ctx, func(q queryer) error {
+	err = r.legacyWrite(ctx, func(q queryer) error {
 		result = store.PlaybackResult{}
 		id, err := r.ensure(ctx, q, o)
 		if err != nil {
@@ -349,15 +303,14 @@ func (r *Repository) RecordPlayback(ctx context.Context, o store.MediaObject, se
 }
 
 func (r *Repository) recordPlayback(ctx context.Context, q queryer, id, mediaPath, session string, result *store.PlaybackResult) error {
+	if err := legacyTreeAbsent(ctx, q); err != nil {
+		return err
+	}
 	*result = store.PlaybackResult{MediaID: id}
 	now := time.Now().UTC()
 	stamp := timestamp(now)
 	query := "INSERT INTO media_playback_stats (media_id,media_path,play_score,preference,created_at,updated_at) VALUES (?,?,0,0,?,?)"
-	if r.backend == "sqlite" {
-		query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path"
-	} else {
-		query += " ON DUPLICATE KEY UPDATE media_path=VALUES(media_path)"
-	}
+	query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path"
 	if _, err := q.ExecContext(ctx, query, id, mediaPath, stamp, stamp); err != nil {
 		return err
 	}
@@ -410,7 +363,7 @@ func (r *Repository) LyricPath(ctx context.Context, id string) (string, error) {
 }
 
 func (r *Repository) BindLyric(ctx context.Context, track, lyric store.MediaObject) error {
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		mediaID, err := r.ensure(ctx, q, track)
 		if err != nil {
 			return err
@@ -424,7 +377,7 @@ func (r *Repository) BindLyric(ctx context.Context, track, lyric store.MediaObje
 }
 
 func (r *Repository) InitializeIdentity(ctx context.Context, initial store.NodeIdentity) (result store.NodeIdentity, err error) {
-	err = r.write(ctx, func(q queryer) error {
+	err = r.ingressWrite(ctx, func(q queryer) error {
 		err := q.QueryRowContext(ctx, "SELECT node_id,`role`,endpoint,private_key,created_at FROM node_identity WHERE singleton=1"+r.lock()).Scan(&result.ID, &result.Role, &result.Endpoint, &result.PrivateKey, &result.CreatedAt)
 		if err == nil {
 			return nil

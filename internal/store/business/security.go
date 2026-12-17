@@ -5,18 +5,24 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
+const activePeerAddress = "SELECT 1 FROM node_relationships WHERE direction='downstream' AND state='active' AND verified_peer_ip="
+
+func protectedPeer(ctx context.Context, q queryer, ip string) (bool, error) {
+	var protected bool
+	err := q.QueryRowContext(ctx, "SELECT EXISTS("+activePeerAddress+"?)", ip).Scan(&protected)
+	return protected, err
+}
+
 func (r *Repository) lockIP(ctx context.Context, q queryer, ip string) error {
 	query := "INSERT INTO ip_security_locks(ip_address) VALUES (?)"
-	if r.backend == "sqlite" {
-		query += " ON CONFLICT(ip_address) DO UPDATE SET ip_address=excluded.ip_address"
-	} else {
-		query += " ON DUPLICATE KEY UPDATE ip_address=VALUES(ip_address)"
-	}
+	query += " ON CONFLICT(ip_address) DO UPDATE SET ip_address=excluded.ip_address"
 	if _, err := q.ExecContext(ctx, query, ip); err != nil {
 		return err
 	}
@@ -34,7 +40,7 @@ func (r *Repository) IPBlock(ctx context.Context, ip string) (*store.IPBan, erro
 	var id int64
 	var kind string
 	var expiry sqlDate
-	err := r.db.QueryRowContext(ctx, "SELECT id,ban_kind,expires_at FROM ip_auto_ban_events WHERE ip_address=? AND status='active' AND expires_at>? AND NOT EXISTS(SELECT 1 FROM ip_permanent_whitelist WHERE ip_address=?) ORDER BY banned_at DESC,id DESC LIMIT 1", ip, timestamp(time.Now()), ip).Scan(&id, &kind, &expiry)
+	err := r.db.QueryRowContext(ctx, "SELECT id,ban_kind,expires_at FROM ip_auto_ban_events WHERE ip_address=? AND status='active' AND expires_at>? AND NOT EXISTS(SELECT 1 FROM ip_permanent_whitelist WHERE ip_address=?) AND NOT EXISTS("+activePeerAddress+"?) ORDER BY banned_at DESC,id DESC LIMIT 1", ip, timestamp(time.Now()), ip, ip).Scan(&id, &kind, &expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -48,13 +54,50 @@ func (r *Repository) policyGeneration(ctx context.Context, q queryer) error {
 	return err
 }
 func (r *Repository) RecordInvalidAPI(ctx context.Context, ip, method, path, ua string, threshold, window int, audit store.AdminAudit) (int, error) {
+	detail := map[string]any{"method": bounded(method, 16), "path": bounded(path, 2048), "user_agent": bounded(ua, 512)}
+	return r.recordInvalidSecurityEvent(ctx, ip, "invalid_api", method, path, ua, threshold, window, detail, audit)
+}
+
+// RecordInvalidPort accepts only already-classified TCP attempts from the host
+// sensor. UDP source addresses alone are not sufficient evidence for a ban.
+// The sensor must check exposure and deduplicate retransmissions before calling.
+func (r *Repository) RecordInvalidPort(ctx context.Context, ip string, port uint16, window int, audit store.AdminAudit) (int, error) {
+	address, err := netip.ParseAddr(ip)
+	if err != nil || address.Zone() != "" || address.IsUnspecified() || address.IsMulticast() || port == 0 || window <= 0 {
+		return 0, store.ErrPolicy
+	}
+	ip = address.Unmap().String()
+	path := ":" + strconv.Itoa(int(port))
+	detail := map[string]any{"protocol": "tcp", "port": port}
+	return r.recordInvalidSecurityEvent(ctx, ip, "invalid_port", "TCP", path, "", 1, window, detail, audit)
+}
+
+// RecordUnverifiedUDPPort does not increment TCP/API strike windows, the
+// security summary, or the ban table. The source IP may have been spoofed.
+// A bounded sampler and authenticated node identity are required upstream.
+func (r *Repository) RecordUnverifiedUDPPort(ctx context.Context, ip string, port uint16, nodeID string, audit store.AdminAudit) error {
+	address, err := netip.ParseAddr(ip)
+	if err != nil || address.Zone() != "" || address.IsUnspecified() || address.IsMulticast() || port == 0 || !nodeIDPattern.MatchString(nodeID) {
+		return store.ErrPolicy
+	}
+	ip = address.Unmap().String()
+	return r.write(ctx, func(q queryer) error {
+		return r.ipAudit(ctx, q, ip, "unverified_udp_probe", map[string]any{"protocol": "udp", "port": port, "node_id": nodeID, "verification": "unverified"}, audit)
+	})
+}
+
+func (r *Repository) recordInvalidSecurityEvent(ctx context.Context, ip, action, method, path, ua string, threshold, window int, detail map[string]any, audit store.AdminAudit) (int, error) {
 	count := 0
 	err := r.write(ctx, func(q queryer) error {
 		if err := r.lockIP(ctx, q, ip); err != nil {
 			return err
 		}
+		protected, err := protectedPeer(ctx, q, ip)
+		if err != nil || protected {
+			return err
+		}
 		var whitelisted int
-		err := q.QueryRowContext(ctx, "SELECT 1 FROM ip_permanent_whitelist WHERE ip_address=?"+r.lock(), ip).Scan(&whitelisted)
+		err = q.QueryRowContext(ctx, "SELECT 1 FROM ip_permanent_whitelist WHERE ip_address=?"+r.lock(), ip).Scan(&whitelisted)
 		if err == nil {
 			count = 0
 			return nil
@@ -64,20 +107,17 @@ func (r *Repository) RecordInvalidAPI(ctx context.Context, ip, method, path, ua 
 		}
 		now := time.Now().UTC()
 		cutoff := timestamp(now.Add(-time.Duration(window) * time.Second))
-		if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT id FROM ip_security_audit_log WHERE ip_address=? AND action='invalid_api' AND created_at>? ORDER BY created_at DESC,id DESC LIMIT ?) recent", ip, cutoff, threshold+1).Scan(&count); err != nil {
+		windowQuery, windowArgs := securityWindowQuery(ip, action, cutoff, threshold+1)
+		if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+windowQuery+") recent", windowArgs...).Scan(&count); err != nil {
 			return err
 		}
 		count++
-		detail := map[string]any{"method": bounded(method, 16), "path": bounded(path, 2048), "user_agent": bounded(ua, 512), "window_count": count}
-		if err := r.ipAudit(ctx, q, ip, "invalid_api", detail, audit); err != nil {
+		detail["window_count"] = count
+		if err := r.ipAudit(ctx, q, ip, action, detail, audit); err != nil {
 			return err
 		}
 		query := "INSERT INTO ip_security_summary(ip_address,attack_count,last_attack_at) VALUES (?,1,?)"
-		if r.backend == "sqlite" {
-			query += " ON CONFLICT(ip_address) DO UPDATE SET attack_count=ip_security_summary.attack_count+1,last_attack_at=MAX(COALESCE(last_attack_at,excluded.last_attack_at),excluded.last_attack_at)"
-		} else {
-			query += " ON DUPLICATE KEY UPDATE attack_count=attack_count+1,last_attack_at=GREATEST(COALESCE(last_attack_at,VALUES(last_attack_at)),VALUES(last_attack_at))"
-		}
+		query += " ON CONFLICT(ip_address) DO UPDATE SET attack_count=ip_security_summary.attack_count+1,last_attack_at=MAX(COALESCE(last_attack_at,excluded.last_attack_at),excluded.last_attack_at)"
 		if _, err := q.ExecContext(ctx, query, ip, timestamp(now)); err != nil {
 			return err
 		}
@@ -106,16 +146,24 @@ func (r *Repository) RecordInvalidAPI(ctx context.Context, ip, method, path, ua 
 			expiry = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 		}
 		var earliest sqlDate
-		if err := q.QueryRowContext(ctx, "SELECT MIN(created_at) FROM (SELECT created_at FROM ip_security_audit_log WHERE ip_address=? AND action='invalid_api' AND created_at>? ORDER BY created_at DESC,id DESC LIMIT ?) recent", ip, cutoff, threshold+1).Scan(&earliest); err != nil {
+		windowQuery, windowArgs = securityWindowQuery(ip, action, cutoff, threshold+1)
+		if err := q.QueryRowContext(ctx, "SELECT MIN(created_at) FROM ("+windowQuery+") recent", windowArgs...).Scan(&earliest); err != nil {
 			return err
 		}
 		if !earliest.Valid {
 			earliest.Time = now
 		}
-		if _, err := q.ExecContext(ctx, "INSERT INTO ip_auto_ban_events(ip_address,trigger_count,window_started_at,banned_at,expires_at,last_method,last_path,user_agent,ban_kind,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", ip, count, timestamp(earliest.Time), timestamp(now), timestamp(expiry), bounded(method, 16), bounded(path, 2048), bounded(ua, 512), kind); err != nil {
+		var reason any
+		if action == "invalid_port" {
+			reason = "非法端口探测 (TCP/" + path[1:] + ")"
+		}
+		if _, err := q.ExecContext(ctx, "INSERT INTO ip_auto_ban_events(ip_address,trigger_count,window_started_at,banned_at,expires_at,last_method,last_path,user_agent,ban_kind,reason,status) VALUES (?,?,?,?,?,?,?,?,?,?,'active')", ip, count, timestamp(earliest.Time), timestamp(now), timestamp(expiry), bounded(method, 16), bounded(path, 2048), bounded(ua, 512), kind, reason); err != nil {
 			return err
 		}
 		detail["ban_kind"] = kind
+		if reason != nil {
+			detail["reason"] = reason
+		}
 		detail["expires_at"] = isoTime(expiry, false)
 		if err := r.ipAudit(ctx, q, ip, "automatic_ban", detail, audit); err != nil {
 			return err
@@ -137,6 +185,15 @@ func (r *Repository) SetIPPolicy(ctx context.Context, ip, action, note string, a
 		now := time.Now().UTC()
 		stamp := timestamp(now)
 		ipAction := ""
+		if action == "whitelist_remove" || action == "reban" || action == "permanent_ban" {
+			protected, err := protectedPeer(ctx, q, ip)
+			if err != nil {
+				return err
+			}
+			if protected {
+				return store.ErrPolicy
+			}
+		}
 		switch action {
 		case "unban":
 			if _, err := q.ExecContext(ctx, "UPDATE ip_auto_ban_events SET status='unbanned',released_at=?,released_by_session_hash=? WHERE ip_address=? AND status='active'", stamp, optional(audit.SessionHash), ip); err != nil {
@@ -145,11 +202,7 @@ func (r *Repository) SetIPPolicy(ctx context.Context, ip, action, note string, a
 			ipAction = "unban"
 		case "whitelist":
 			query := "INSERT INTO ip_permanent_whitelist(ip_address,created_at,created_by_session_hash,note) VALUES (?,?,?,?)"
-			if r.backend == "sqlite" {
-				query += " ON CONFLICT(ip_address) DO UPDATE SET note=excluded.note"
-			} else {
-				query += " ON DUPLICATE KEY UPDATE note=VALUES(note)"
-			}
+			query += " ON CONFLICT(ip_address) DO UPDATE SET note=excluded.note"
 			if _, err := q.ExecContext(ctx, query, ip, stamp, optional(audit.SessionHash), bounded(note, 255)); err != nil {
 				return err
 			}
@@ -225,11 +278,18 @@ func (r *Repository) SetIPPolicy(ctx context.Context, ip, action, note string, a
 	return ban, err
 }
 func (r *Repository) EdgeBans(ctx context.Context) ([]store.EdgeBan, int64, error) {
-	var generation int64
-	if err := r.db.QueryRowContext(ctx, "SELECT generation FROM ip_security_projection WHERE singleton=1").Scan(&generation); err != nil {
+	// The generation identifies these exact policy rows, including whitelist
+	// exclusions. Both reads must see the same administrative transaction.
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := r.db.QueryContext(ctx, "SELECT b.ip_address,b.expires_at,b.ban_kind FROM ip_auto_ban_events b WHERE b.status='active' AND b.expires_at>? AND NOT EXISTS(SELECT 1 FROM ip_permanent_whitelist w WHERE w.ip_address=b.ip_address)", timestamp(time.Now()))
+	defer tx.Rollback()
+	var generation int64
+	if err := tx.QueryRowContext(ctx, "SELECT generation FROM ip_security_projection WHERE singleton=1").Scan(&generation); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT b.ip_address,b.expires_at,b.ban_kind FROM ip_auto_ban_events b WHERE b.status='active' AND b.expires_at>? AND NOT EXISTS(SELECT 1 FROM ip_permanent_whitelist w WHERE w.ip_address=b.ip_address) AND NOT EXISTS("+activePeerAddress+"b.ip_address)", timestamp(time.Now()))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -246,7 +306,13 @@ func (r *Repository) EdgeBans(ctx context.Context) ([]store.EdgeBan, int64, erro
 		v.Permanent = kind == "permanent"
 		result = append(result, v)
 	}
-	return result, generation, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+	return result, generation, nil
 }
 func (r *Repository) AcknowledgeEdge(ctx context.Context, generation int64) error {
 	_, err := r.db.ExecContext(ctx, "UPDATE ip_security_projection SET published_generation=? WHERE singleton=1 AND generation>=? AND published_generation<=?", generation, generation, generation)
@@ -257,4 +323,8 @@ func (r *Repository) EdgeProjection(ctx context.Context) (int64, int64, error) {
 	var generation, published int64
 	err := r.db.QueryRowContext(ctx, "SELECT generation,published_generation FROM ip_security_projection WHERE singleton=1").Scan(&generation, &published)
 	return generation, published, err
+}
+
+func securityWindowQuery(ip, action, cutoff string, limit int) (string, []any) {
+	return "SELECT id,created_at FROM ip_security_audit_log WHERE ip_address=? AND action=? AND created_at>? ORDER BY created_at DESC,id DESC LIMIT ?", []any{ip, action, cutoff, limit}
 }

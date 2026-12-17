@@ -225,10 +225,10 @@ func (r *Repository) ListUsers(ctx context.Context, query string, page, size int
 		page = 1
 	}
 	size = min(100, max(1, size))
-	where, args := "", []any{}
+	where, args := " WHERE status<>'deleted'", []any{}
 	query = strings.TrimSpace(query)
 	if query != "" {
-		where = " WHERE username LIKE ? ESCAPE '!'"
+		where += " AND username LIKE ? ESCAPE '!'"
 		args = append(args, "%"+escapeLike(query)+"%")
 	}
 	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM karaoke_users"+where, args...).Scan(&result.Total); err != nil {

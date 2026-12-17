@@ -45,7 +45,7 @@ func TestGlobalDeleteDurablePendingConcurrentRefundAndExactPaths(t *testing.T) {
 			}
 		}
 		for _, id := range []string{row.ID, rel.PeerID} {
-			for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+			for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 				d.Exec("DELETE FROM "+table+" WHERE member_id=?", id)
 			}
 		}

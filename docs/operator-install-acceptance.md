@@ -27,7 +27,7 @@ local CA. No production CLI trust override is introduced. The test network has
 no published service ports, and the CA is started before its trust file is
 mounted into the consumers.
 
-The success cases cover Master SQLite, Master MySQL, Direct Storage and Relay
+The success cases cover Master SQLite, Direct Storage and Relay
 Storage. Each starts from empty native data, requires fresh certificate issuance
 and matching serving bytes, then recreates serving containers and verifies the
 same NodeID, database generation, native vault key and version receipt. Master
@@ -54,7 +54,7 @@ links the verified cases and hashes of their original reports:
 | Acceptance | Recorded evidence |
 | --- | --- |
 | Seven compiled-`fc` protection cases; existing bytes/resources unchanged | The `guards` section of the [third run](audits/2026-10-12-installation-native-third.json) |
-| Master SQLite/MySQL, Direct/Relay, actual pull failure | Five completed cases in the [fifth run](audits/2026-10-12-installation-native-fifth.json) |
+| Master SQLite, Direct/Relay, actual pull failure | Five completed cases in the [fifth run](audits/2026-10-12-installation-native-fifth.json) |
 | Actual CA rejection; prepared receipt/vault key preserved; repeated install refused before pull/up | The [sixth run](audits/2026-10-12-installation-native-sixth.json) |
 | Readiness mismatch, stale observation, pending CA rejection, retained failure state | [Final operator race suite](audits/2026-10-12-installation-readiness-race-final.txt) |
 

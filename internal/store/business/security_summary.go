@@ -50,17 +50,22 @@ func (r *Repository) SecuritySummary(ctx context.Context, f store.SecurityFilter
  SELECT b.*,COUNT(*) OVER (PARTITION BY ip_address) AS ban_count,
  ROW_NUMBER() OVER (PARTITION BY ip_address ORDER BY (status='active' AND expires_at>?) DESC,banned_at DESC,id DESC) AS position
  FROM ip_auto_ban_events b
+), protected_peers AS (
+ SELECT verified_peer_ip AS ip_address,GROUP_CONCAT(peer_endpoint || ' · ' || peer_id, char(10)) AS owners
+ FROM node_relationships WHERE direction='downstream' AND state='active' AND verified_peer_ip<>''
+ GROUP BY verified_peer_ip
 ), known_ips AS (
- SELECT ip_address FROM ranked_bans UNION SELECT ip_address FROM ip_permanent_whitelist UNION SELECT ip_address FROM ip_security_summary
+ SELECT ip_address FROM protected_peers UNION SELECT ip_address FROM ranked_bans UNION SELECT ip_address FROM ip_permanent_whitelist UNION SELECT ip_address FROM ip_security_summary
 ), objects AS (
  SELECT k.ip_address,COALESCE(b.ban_count,0) AS ban_count,COALESCE(a.attack_count,0) AS attack_count,
- a.last_attack_at,b.ban_kind,b.reason,w.note,
- CASE WHEN w.ip_address IS NOT NULL THEN 'whitelisted'
+ a.last_attack_at,b.banned_at,b.ban_kind,b.reason,w.note,p.owners,
+ CASE WHEN p.ip_address IS NOT NULL OR w.ip_address IS NOT NULL THEN 'whitelisted'
  WHEN b.status='active' AND b.expires_at>? AND b.ban_kind='permanent' THEN 'permanent'
  WHEN b.status='active' AND b.expires_at>? THEN 'active'
  WHEN a.last_attack_at>? THEN 'observed'
  WHEN COALESCE(b.ban_count,0)>0 THEN 'history' ELSE NULL END AS status
  FROM known_ips k LEFT JOIN ranked_bans b ON b.ip_address=k.ip_address AND b.position=1
+ LEFT JOIN protected_peers p ON p.ip_address=k.ip_address
  LEFT JOIN ip_permanent_whitelist w ON w.ip_address=k.ip_address
  LEFT JOIN ip_security_summary a ON a.ip_address=k.ip_address
 ) `
@@ -94,7 +99,7 @@ func (r *Repository) SecuritySummary(ctx context.Context, f store.SecurityFilter
 	if err := r.db.QueryRowContext(ctx, cte+"SELECT COALESCE(SUM(status IN ('active','permanent')),0),COALESCE(SUM(status='whitelisted'),0) FROM objects", base...).Scan(&result.ActiveCount, &result.WhitelistCount); err != nil {
 		return result, fuzzyError(f.MatchMode, err)
 	}
-	query := cte + "SELECT ip_address,ban_count,attack_count,last_attack_at,ban_kind,reason,note,status FROM objects" + where + " ORDER BY " + orderSQL + " LIMIT ? OFFSET ?"
+	query := cte + "SELECT ip_address,ban_count,attack_count,last_attack_at,banned_at,ban_kind,reason,note,owners,status FROM objects" + where + " ORDER BY " + orderSQL + " LIMIT ? OFFSET ?"
 	args = append(args, f.PageSize, (f.Page-1)*f.PageSize)
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -103,9 +108,9 @@ func (r *Repository) SecuritySummary(ctx context.Context, f store.SecurityFilter
 	defer rows.Close()
 	for rows.Next() {
 		var item store.SecurityItem
-		var last sqlDate
-		var kind, reason, note sql.NullString
-		if err := rows.Scan(&item.IP, &item.BanCount, &item.AttackCount, &last, &kind, &reason, &note, &item.Status); err != nil {
+		var last, banned sqlDate
+		var kind, reason, note, owners sql.NullString
+		if err := rows.Scan(&item.IP, &item.BanCount, &item.AttackCount, &last, &banned, &kind, &reason, &note, &owners, &item.Status); err != nil {
 			return result, err
 		}
 		if last.Valid {
@@ -113,8 +118,12 @@ func (r *Repository) SecuritySummary(ctx context.Context, f store.SecurityFilter
 			item.LastAttack = &value
 		}
 		if item.Status == "whitelisted" {
-			result.Whitelist = append(result.Whitelist, store.WhitelistItem{IP: item.IP, Note: note.String, AttackCount: item.AttackCount, LastAttack: item.LastAttack})
+			result.Whitelist = append(result.Whitelist, store.WhitelistItem{IP: item.IP, Note: note.String, ProtectedBy: owners.String, AttackCount: item.AttackCount, LastAttack: item.LastAttack})
 			continue
+		}
+		if banned.Valid {
+			value := isoTime(banned.Time, true)
+			item.BannedAt = &value
 		}
 		if kind.Valid {
 			item.Kind = &kind.String

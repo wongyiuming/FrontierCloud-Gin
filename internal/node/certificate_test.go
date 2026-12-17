@@ -175,6 +175,15 @@ func TestSTUNIncludesAllActiveStorageAndSignedCustomPort(t *testing.T) {
 	if e != nil || len(first) != 7 {
 		t.Fatal("storage nodes truncated", first, e)
 	}
+	for _, target := range first[1:] {
+		rel, err := master.ObservationTarget(ctx, target)
+		if err != nil || rel.ID == "" || rel.PeerID == "" || storageSTUNURL(rel) != target {
+			t.Fatalf("missing target %q: %v", target, err)
+		}
+	}
+	if _, err := master.ObservationTarget(ctx, "stun:unpaired.fixture.test:3478"); err == nil {
+		t.Fatal("unpaired target accepted")
+	}
 	again, _ := master.STUNURLs(ctx, "master.fixture.test", 3478)
 	if !reflect.DeepEqual(first, again) {
 		t.Fatal("STUN order random")

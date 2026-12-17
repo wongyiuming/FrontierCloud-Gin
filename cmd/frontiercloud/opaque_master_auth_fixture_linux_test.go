@@ -1,0 +1,239 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/deployment"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/maintenance"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/media"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/node"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
+	sqlitestore "github.com/wongyiuming/FrontierCloud-Gin/internal/store/sqlite"
+)
+
+func TestOpaqueMasterStartupAuthenticatesIndependentSecretsVolume(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	c := config.Config{
+		DataRoot: filepath.Join(base, "data"), SecretsDirectory: filepath.Join(base, "runtime-secrets"),
+		SQLitePath: filepath.Join(base, "data", "db.sqlite"), DatabaseType: config.DatabaseSQLite, DeploymentMode: config.DeploymentBusiness,
+		TLSEnabled: true,
+	}
+	for _, dir := range []string{c.SecretsDirectory, filepath.Join(c.DataRoot, "media", "music"), filepath.Join(c.DataRoot, "recordings")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := deployment.Bind(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlitestore.Open(c.SQLitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(c.SQLitePath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := node.Initialize(ctx, db.Nodes(), c.SecretsDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.RecordNativeRuntime(ctx, c.DataRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Database().ExecContext(ctx, "UPDATE node_identity SET role='Master' WHERE singleton=1"); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{
+		"DB_TYPE": c.DatabaseType, "SQLITE_PATH": c.SQLitePath, "DATA_ROOT": c.DataRoot,
+		"SECRETS_DIR": c.SecretsDirectory, "DEPLOYMENT_MODE": c.DeploymentMode, "TLS_ENABLED": "true",
+		"SERVER_NAME": "master.test", "PUBLIC_ORIGIN": "https://master.test", "ADMIN_ORIGIN": "https://master.test",
+	} {
+		t.Setenv(name, value)
+	}
+	gate, err := maintenance.Open(c.DataRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	var output bytes.Buffer
+	prepare := func() error {
+		output.Reset()
+		return sealedTreePrepareCommand([]string{identity.ID}, &output)
+	}
+	if err = prepare(); err == nil {
+		t.Fatal("preparation accepted a deployment outside maintenance")
+	}
+	if err = gate.Enter(ctx, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err = sealedTreePrepareCommand([]string{strings.Repeat("f", 32)}, &output); err == nil {
+		t.Fatal("preparation accepted an unrelated Master")
+	}
+	legacy := filepath.Join(c.DataRoot, "media", "music", "legacy.mp3")
+	if err = os.WriteFile(legacy, []byte("legacy fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = prepare(); err == nil {
+		t.Fatal("preparation accepted existing media")
+	}
+	if data, err := os.ReadFile(legacy); err != nil || string(data) != "legacy fixture" {
+		t.Fatal("refusal modified the fixture media", err)
+	}
+	keyPath := filepath.Join(c.SecretsDirectory, sealedtree.MasterKeyFile)
+	if _, err = os.Lstat(keyPath); !os.IsNotExist(err) {
+		t.Fatal("refusal created a key", err)
+	}
+	if err = os.Remove(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err = prepare(); err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(key)
+	if err = prepare(); err != nil || output.String() != "{\"prepared\":true}\n" {
+		t.Fatal("retry preparation", err)
+	}
+	again, err := os.ReadFile(keyPath)
+	defer clear(again)
+	if err != nil || !bytes.Equal(key, again) {
+		t.Fatal("retry replaced the tree key", err)
+	}
+	if enabled, err := gate.Enabled(); err != nil || !enabled {
+		t.Fatal("preparation released maintenance", err)
+	}
+	if err = db.Initialize(ctx); err == nil {
+		t.Fatal("unprepared schema initializer accepted live tree tables")
+	}
+	reopened, err := sqlitestore.OpenExisting(ctx, c.SQLitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err = initializeRuntimeSchema(ctx, reopened, c); err != nil {
+		t.Fatal("prepared schema could not reopen", err)
+	}
+	currentIdentity, err := openRuntimeIdentity(ctx, reopened, c)
+	if err != nil || currentIdentity.ID != identity.ID || currentIdentity.Role != "Master" {
+		t.Fatal("prepared runtime did not reopen the original Master identity", err)
+	}
+	mediaRoot := filepath.Join(c.DataRoot, "media")
+	bindingPath := filepath.Join(mediaRoot, ".opaque-aliases", ".owner-control-binding")
+	binding, err := os.ReadFile(bindingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bindingPath, []byte("unauthenticated owner binding"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := openRuntimeOwner(ctx, c, reopened, currentIdentity); err == nil || owner != nil {
+		t.Fatal("prepared runtime accepted a replaced Owner binding", err)
+	}
+	if err := os.WriteFile(bindingPath, binding, 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := openRuntimeOwner(ctx, c, reopened, currentIdentity)
+	if err != nil || owner == nil {
+		t.Fatal("prepared runtime could not authenticate its Owner volume", err)
+	}
+	defer owner.Close()
+	opened, closeTree, err := openOpaqueMasterTree(ctx, reopened, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy, err := media.NewContext(ctx, mediaRoot, reopened.Media(), currentIdentity); err == nil {
+		legacy.Close()
+		t.Fatal("prepared runtime admitted legacy media startup")
+	}
+	volume, err := media.NewSealedContext(ctx, mediaRoot, reopened.Media(), currentIdentity, opened)
+	if err != nil {
+		t.Fatal("prepared runtime could not open the sealed media volume", err)
+	}
+	if err := volume.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(mediaRoot, "lyrics", "default.lrc")); !os.IsNotExist(err) {
+		t.Fatal("sealed media startup created a plaintext default lyric", err)
+	}
+	lease, err := opened.AcquireReadFence(ctx)
+	if err != nil {
+		closeTree()
+		t.Fatal("retained tree handle cannot acquire a lease", err)
+	}
+	lease.Release()
+	if err = closeTree(); err != nil {
+		t.Fatal(err)
+	}
+	check := func() error { return checkOpaqueMasterTreeLayout(ctx, reopened, c) }
+	if err = check(); err != nil {
+		t.Fatal("authentic startup state rejected", err)
+	}
+	for _, name := range append([]string{
+		filepath.Join(c.SecretsDirectory, sealedtree.MasterKeyFile),
+		filepath.Join(c.SecretsDirectory, "node-vault.key"),
+	}, sealedtree.MasterStatePaths()...) {
+		path := name
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(c.DataRoot, filepath.FromSlash(path))
+		}
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				defer clear(original)
+				if err := os.WriteFile(path, original, 0600); err != nil {
+					t.Error(err)
+				}
+			})
+			tampered := append([]byte(nil), original...)
+			tampered[0] ^= 1
+			defer clear(tampered)
+			if err = os.WriteFile(path, tampered, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err = check(); err == nil {
+				t.Fatal("shape-correct but unrelated startup state accepted")
+			}
+		})
+	}
+	if err = check(); err != nil {
+		t.Fatal("original state did not authenticate again", err)
+	}
+	var capacityVerifier string
+	if err = db.Database().QueryRowContext(ctx, `SELECT verifier FROM sealed_tree_capacity_meta WHERE singleton=1`).Scan(&capacityVerifier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Database().ExecContext(ctx, `UPDATE sealed_tree_capacity_meta SET verifier=? WHERE singleton=1`, strings.Repeat("f", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err = check(); err == nil {
+		t.Fatal("changed capacity verifier accepted")
+	}
+	if _, err = db.Database().ExecContext(ctx, `UPDATE sealed_tree_capacity_meta SET verifier=? WHERE singleton=1`, capacityVerifier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Database().ExecContext(ctx, "UPDATE node_identity SET created_at=created_at+1 WHERE singleton=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err = check(); err == nil {
+		t.Fatal("modified Master identity accepted")
+	}
+}

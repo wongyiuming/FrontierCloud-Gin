@@ -30,7 +30,7 @@ func TestKaraokeRegistrationQuotaConcurrencyPasswordAndDurableDeletion(t *testin
 		d.Exec("DELETE FROM karaoke_audit_log WHERE client_ip=?", ip)
 		d.Exec("DELETE FROM karaoke_users WHERE username_key LIKE ?", "native-account-%")
 		d.Exec("DELETE FROM karaoke_registration_daily WHERE client_ip=?", ip)
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			d.Exec("DELETE FROM "+table+" WHERE member_id=?", n.ID)
 		}
 		d.Exec("UPDATE node_identity SET `role`=?,endpoint=? WHERE singleton=1", n.Role, n.Endpoint)

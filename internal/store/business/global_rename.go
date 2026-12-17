@@ -29,7 +29,7 @@ func decodeGlobalRename(id, state string, raw []byte) (op store.GlobalRenameOper
 	}
 	seen := map[string]bool{}
 	for _, v := range op.Media {
-		if seen[v.ID] || !nodeHashPattern.MatchString(v.ID) || !nodeHashPattern.MatchString(v.ObjectID) || !nodeIDPattern.MatchString(v.MemberID) || !strings.HasPrefix(v.Path, op.Old+"/") || !poolPath(store.LocalMedia{MediaObject: store.MediaObject{Path: v.Path, Kind: v.Kind}, Bytes: v.Bytes}) || v.Bytes < 0 || v.Bytes > store.MaxStorageAllocation || len(v.ETag) > 128 || strings.ContainsAny(v.ETag, "\r\n\x00") || v.MemberID != op.MasterID && v.Transport != "S3" && (v.RelationshipID == nil || !nodeIDPattern.MatchString(*v.RelationshipID)) || v.Transport == "S3" && v.RelationshipID != nil {
+		if seen[v.ID] || !nodeHashPattern.MatchString(v.ID) || !nodeHashPattern.MatchString(v.ObjectID) || !nodeIDPattern.MatchString(v.MemberID) || !strings.HasPrefix(v.Path, op.Old+"/") || !poolPath(store.LocalMedia{MediaObject: store.MediaObject{Path: v.Path, Kind: v.Kind}, Bytes: v.Bytes}) || v.Bytes < 0 || v.Bytes > store.MaxStorageAllocation || len(v.ETag) > 128 || strings.ContainsAny(v.ETag, "\r\n\x00") || v.MemberID != op.MasterID && (v.RelationshipID == nil || !nodeIDPattern.MatchString(*v.RelationshipID)) && v.RelationshipID != nil {
 			return op, nodeConflict("invalid rename placement manifest")
 		}
 		seen[v.ID] = true
@@ -127,7 +127,7 @@ func (r *Repository) checkGlobalRenameScopes(ctx context.Context, q queryer, sco
 			}
 		}
 	}
-	return r.checkMigrationScopes(ctx, q, "media", scopes)
+	return nil
 }
 
 func (r *Repository) PrepareGlobalRename(ctx context.Context, old, target string, a store.AdminAudit) (op store.GlobalRenameOperation, err error) {
@@ -138,16 +138,13 @@ func (r *Repository) PrepareGlobalRename(ctx context.Context, old, target string
 	if e != nil {
 		return op, e
 	}
-	err = r.write(ctx, func(q queryer) error {
+	err = r.legacyWrite(ctx, func(q queryer) error {
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
 		}
 		if n.Role != "Master" {
 			return store.ErrNodeState
-		}
-		if err := r.checkMigrationScopes(ctx, q, "media", []store.DeleteItem{{Path: old, Directory: true}, {Path: target, Directory: true}}); err != nil {
-			return err
 		}
 		pending, err := r.pendingGlobalRenames(ctx, q, 0, true)
 		if err != nil {
@@ -204,16 +201,6 @@ func (r *Repository) PrepareGlobalRename(ctx context.Context, old, target string
 			if v.MemberID == n.ID {
 				continue
 			}
-			if v.Transport == "S3" {
-				object, err := r.s3Object(ctx, q, v.ID, r.lock())
-				if err != nil {
-					return err
-				}
-				if object.State != "active" {
-					return nodeConflict("S3 object has pending cleanup")
-				}
-				continue
-			}
 			if v.RelationshipID == nil || v.Health != "online" {
 				return nodeConflict("storage owner is offline")
 			}
@@ -264,7 +251,7 @@ func (r *Repository) PrepareGlobalRename(ctx context.Context, old, target string
 // Catalog paths/state, local metadata, completed sessions and success audit are
 // atomic. Neither local nor remote storage capacity changes on rename.
 func (r *Repository) CompleteGlobalRename(ctx context.Context, id string) error {
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -309,7 +296,7 @@ func (r *Repository) DeferGlobalRename(ctx context.Context, id string) error {
 	if !nodeIDPattern.MatchString(id) {
 		return store.ErrNodeState
 	}
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		_, err := q.ExecContext(ctx, "UPDATE media_delete_operations SET created_at=? WHERE operation_id=? AND state IN ('rename_pending','rename_cleanup')", timestamp(time.Now()), id)
 		return err
 	})
@@ -319,7 +306,7 @@ func (r *Repository) DeferGlobalRename(ctx context.Context, id string) error {
 // (or the operation never had a local placement). This final state releases both
 // namespace fences; a crash before it remains discoverable by background retry.
 func (r *Repository) CompleteGlobalRenameCleanup(ctx context.Context, id string) error {
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err

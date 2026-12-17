@@ -30,7 +30,6 @@ func endpointIdle(ctx context.Context, q queryer) error {
 		"SELECT COUNT(*) FROM karaoke_recordings WHERE state NOT IN ('ready','deleted')",
 		"SELECT COUNT(*) FROM karaoke_users WHERE status NOT IN ('active','banned','deleted')",
 		"SELECT COUNT(*) FROM cluster_storage_members WHERE reserved_bytes<>0",
-		"SELECT COUNT(*) FROM cluster_business_backups WHERE state NOT IN ('ready','failed')",
 		"SELECT COUNT(*) FROM cluster_worker_jobs WHERE state NOT IN ('queued','complete')",
 	} {
 		var count int64
@@ -38,7 +37,7 @@ func endpointIdle(ctx context.Context, q queryer) error {
 			return err
 		}
 		if count != 0 {
-			return store.ErrBackupBusy
+			return store.ErrMaintenanceBusy
 		}
 	}
 	return nil
@@ -48,7 +47,7 @@ func (r *Repository) MoveStorageEndpoint(ctx context.Context, id, previous, next
 	if !nodeIDPattern.MatchString(id) || previous == "" || previous == next || !validStorageEndpoint(next) {
 		return store.ErrNodeState
 	}
-	return r.write(ctx, func(q queryer) error {
+	return r.ingressWrite(ctx, func(q queryer) error {
 		identity, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -75,7 +74,7 @@ func (r *Repository) RebindStorageEndpoint(ctx context.Context, master string, e
 	if !nodeIDPattern.MatchString(master) || !validStorageEndpoint(next) || expected.Endpoint == next {
 		return store.ErrNodeState
 	}
-	return r.withRelation(ctx, expected.ID, func(q queryer, identity store.NodeIdentity, current store.Relationship) error {
+	return r.withRelationWrite(ctx, expected.ID, r.ingressWrite, func(q queryer, identity store.NodeIdentity, current store.Relationship) error {
 		if identity.ID != master || identity.Role != "Master" || current.Direction != "downstream" || current.State != "active" ||
 			current.PeerID != expected.PeerID || current.PublicKey != expected.PublicKey || current.Credential != expected.Credential ||
 			(current.Endpoint != expected.Endpoint && current.Endpoint != next) {

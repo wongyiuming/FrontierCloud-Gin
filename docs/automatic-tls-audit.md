@@ -11,8 +11,7 @@ operations are in [Automatic node TLS](storage-certificate-control.md),
 ## Actual starting implementation
 
 Business `docker-compose.yaml` and `docker-compose.gin.yaml` terminate TLS in
-Nginx. Web is a private HTTP listener on 8000. The MySQL variant extends the
-same business services. The Nginx entrypoint chooses static HTTP or HTTPS
+Nginx. Web is a private HTTP listener on 8000. The Nginx entrypoint chooses static HTTP or HTTPS
 templates; HTTPS requires existing certificate bind mounts. Nginx waits for
 Web health. IP-security rendering already performs a bounded, local `nginx -t`
 and reload; business Web has no Docker socket.

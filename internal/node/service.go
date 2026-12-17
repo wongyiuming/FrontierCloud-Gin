@@ -9,42 +9,56 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/backup"
-	"github.com/wongyiuming/FrontierCloud-Gin/internal/businesstraffic"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certificate"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/filelease"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
 type Service struct {
-	repo                store.NodeRepository
-	identity            *Identity
-	transport           ControlClient
-	pool                store.PoolRepository
-	volume              BusinessVolume
-	recordings          *os.Root
-	backupBuilder       *backup.Builder
-	backups             store.BackupRepository
-	wakeup              chan struct{}
-	certificateClient   certificate.Client
-	certificateStatus   func() certificate.View
-	certificateAudit    store.AdminRepository
-	certificateDispatch sync.Mutex
-	stunPort            atomic.Int64
-	storageTransport    string
-	retirementGate      *retirementRequestGate
-	traffic             *businesstraffic.Monitor
+	opaqueIngressTree       atomic.Pointer[sealedtree.SQLStore]
+	opaqueIngressMu         sync.RWMutex
+	repo                    store.NodeRepository
+	identity                *Identity
+	transport               ControlClient
+	pool                    store.PoolRepository
+	volume                  BusinessVolume
+	recordings              *os.Root
+	wakeup                  chan struct{}
+	certificateClient       certificate.Client
+	certificateStatus       func() certificate.View
+	certificateAudit        store.AdminRepository
+	certificateDispatch     sync.Mutex
+	stunPort                atomic.Int64
+	hostUsage               hostUsageSampler
+	storageTransport        string
+	retirementGate          *retirementRequestGate
+	peerIngressMu           sync.RWMutex
+	peerIngress             peerIngressState
+	masterAdminOrigin       string
+	nativeTransportReady    func(context.Context, store.Relationship, string) error
+	initialNativeTransport  bool
+	plainReadProbe          func(context.Context) error
+	opaqueReadProbe         func(context.Context) error
+	followerResourceOrigin  string
+	followerIngressOrigin   string
+	masterPolicyMu          sync.RWMutex
+	masterPolicy            masterResourceApplication
+	masterResourceOrigin    string
+	masterResourceReady     func(context.Context, store.PublicIngress, string, string) error
+	masterRelayObservation  func(context.Context, store.PublicIngress) error
+	ingressSelectionReady   func(context.Context) (IngressPrerequisiteLease, error)
+	peerIngressSelection    bool
+	opaqueOwnerRequestReady func(context.Context) (IngressPrerequisiteLease, error)
+	masterPublicOrigin      string
 }
-
-// Startup-only: the HTTP process owns one monitor shared by control and data.
-func (s *Service) ConfigureBusinessTraffic(m *businesstraffic.Monitor) { s.traffic = m }
-func (s *Service) BusinessTraffic() businesstraffic.View               { return s.traffic.Snapshot() }
 
 var ErrAuthentication = errors.New("invalid relationship authentication")
 
@@ -108,7 +122,13 @@ func (s *Service) ReceiveRevocation(ctx context.Context, relation store.Relation
 		if relation.Direction != "upstream" || s.volume == nil {
 			return store.ErrNodeState
 		}
-		return s.volume.WithPromotion(ctx, "Follower", func(store.NodePromotion) error { return s.emptyRecordings(ctx, apply) })
+		return s.withOwnerControlExclusive(ctx, func(ctx context.Context) error {
+			return s.volume.WithPromotion(ctx, "Follower", func(store.NodePromotion) error {
+				return s.emptyRecordings(ctx, func() error {
+					return s.repo.RevokeRelationship(ctx, relation.ID, true, store.NodeAudit{Actor: relation.PeerID})
+				})
+			})
+		})
 	}
 	if row.Role != "Master" || relation.Direction != "downstream" {
 		return store.ErrNodeState
@@ -211,20 +231,22 @@ func (s *Service) Promote(ctx context.Context, role, origin string, allocation i
 		return store.NodeIdentity{}, err
 	}
 	var result store.NodeIdentity
-	err = s.volume.WithPromotion(ctx, role, func(p store.NodePromotion) error {
-		p.Endpoint = endpoint
-		p.Allocation = allocation
-		apply := func() error { var err error; result, err = s.repo.PromoteIdentity(ctx, p, a); return err }
-		if role == "Follower" {
-			return s.emptyRecordings(ctx, apply)
-		}
-		return apply()
+	err = s.withOwnerControlExclusive(ctx, func(ctx context.Context) error {
+		return s.volume.WithPromotion(ctx, role, func(p store.NodePromotion) error {
+			p.Endpoint = endpoint
+			p.Allocation = allocation
+			apply := func() error { var err error; result, err = s.repo.PromoteIdentity(ctx, p, a); return err }
+			if role == "Follower" {
+				return s.emptyRecordings(ctx, apply)
+			}
+			return apply()
+		})
 	})
 	return result, err
 }
 
 func resourceWire(c store.ResourceConfiguration) map[string]any {
-	return map[string]any{"storage": map[string]any{"enabled": c.Storage.Enabled, "allocated_bytes": c.Storage.Allocation}, "compute": map[string]any{"enabled": false, "worker_slots": 0}, "backup": map[string]any{"enabled": c.Backup.Enabled}}
+	return map[string]any{"storage": map[string]any{"enabled": c.Storage.Enabled, "allocated_bytes": c.Storage.Allocation}, "compute": map[string]any{"enabled": false, "worker_slots": 0}}
 }
 func resourceValue(raw any) (store.ResourceConfiguration, error) {
 	var c store.ResourceConfiguration
@@ -234,25 +256,23 @@ func resourceValue(raw any) (store.ResourceConfiguration, error) {
 	}
 	storage, ok1 := v["storage"].(map[string]any)
 	compute, ok2 := v["compute"].(map[string]any)
-	backup, ok3 := v["backup"].(map[string]any)
 	enabled, ok4 := storage["enabled"].(bool)
 	allocated, ok5 := intField(storage, "allocated_bytes")
 	_, ok6 := compute["enabled"].(bool)
 	slots, ok7 := intField(compute, "worker_slots")
-	backupEnabled, ok8 := backup["enabled"].(bool)
-	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 || !ok8 || allocated < 0 || allocated > store.MaxStorageAllocation || slots < 0 || slots > 256 {
+	if !ok1 || !ok2 || !ok4 || !ok5 || !ok6 || !ok7 || allocated < 0 || allocated > store.MaxStorageAllocation || slots < 0 || slots > 256 {
 		return c, errors.New("invalid resource configuration")
 	}
 	c.Storage.Enabled = enabled
 	c.Storage.Allocation = allocated
-	c.Backup.Enabled = backupEnabled
 	return c, nil
 }
 
 // ReceiveHeartbeat never changes reachability. Only an outbound, authenticated
 // probe can mark the peer online; inbound probes apply desired configuration.
 func (s *Service) ReceiveHeartbeat(ctx context.Context, relation store.Relationship, value map[string]any) (map[string]any, error) {
-	if _, err := protocol.ReadCapabilities(value); err != nil {
+	capabilities, err := protocol.ReadCapabilities(value)
+	if err != nil {
 		return nil, err
 	}
 	if s.pool == nil || s.volume == nil {
@@ -288,7 +308,11 @@ func (s *Service) ReceiveHeartbeat(ctx context.Context, relation store.Relations
 			return nil, err
 		}
 	}
-	summary := map[string]any{"app_version": AppVersion, "protocol": protocol.Version, "capabilities": protocol.AdvertisedCapabilities()}
+	// A rejected observation does not turn a healthy heartbeat into a failure.
+	if raw, present := value["public_ingress"]; present && relation.Direction == "upstream" {
+		s.observePeerIngress(ctx, relation, raw)
+	}
+	summary := map[string]any{"app_version": AppVersion, "protocol": protocol.Version, "capabilities": s.runtimeCapabilities()}
 	summary["stun_port"] = s.stunPort.Load()
 	if s.storageTransport != "" {
 		summary["storage_transport"] = s.storageTransport
@@ -297,6 +321,12 @@ func (s *Service) ReceiveHeartbeat(ctx context.Context, relation store.Relations
 		summary["certificate"] = s.certificateStatus()
 	}
 	if relation.Direction == "upstream" {
+		if s.followerIngressOrigin != "" {
+			summary["public_ingress_candidate_origin"] = s.followerIngressOrigin
+		}
+		if s.followerResourceOrigin != "" {
+			summary["native_resource_origin"] = s.followerResourceOrigin
+		}
 		total, free, err := s.volume.PhysicalCapacity(ctx)
 		if err != nil {
 			return nil, err
@@ -308,6 +338,12 @@ func (s *Service) ReceiveHeartbeat(ctx context.Context, relation store.Relations
 		for k, v := range local {
 			summary[k] = v
 		}
+		if usage := s.hostUsage.sample(); len(usage) != 0 {
+			summary["host_usage"] = usage
+		}
+	}
+	if raw, present := value["native_transport_request"]; present && relation.Direction == "upstream" && slices.Contains(capabilities, "native-transport-apply-v1") {
+		summary["native_transport_result"] = s.acceptNativeTransportRequest(ctx, relation, raw)
 	}
 	return summary, nil
 }
@@ -330,7 +366,7 @@ func (s *Service) SignedIdentity(ctx context.Context, challenge string) (Envelop
 	if err != nil {
 		return Envelope{}, err
 	}
-	payload := map[string]any{"node_id": row.ID, "role": row.Role, "endpoint": row.Endpoint, "public_key": public, "challenge": challenge, "protocol": protocol.Version, "app_version": AppVersion, "capabilities": protocol.AdvertisedCapabilities()}
+	payload := map[string]any{"node_id": row.ID, "role": row.Role, "endpoint": row.Endpoint, "public_key": public, "challenge": challenge, "protocol": protocol.Version, "app_version": AppVersion, "capabilities": s.runtimeCapabilities()}
 	if s.storageTransport != "" {
 		payload["storage_transport"] = s.storageTransport
 	}
@@ -440,6 +476,10 @@ func (s *Service) ImportPair(ctx context.Context, signed Envelope, a store.NodeA
 	if err != nil {
 		return "", err
 	}
+	if peer.VerifiedAddress.IsGlobalUnicast() { relation.VerifiedPeerIP = peer.VerifiedAddress.String() }
+ if peer.StorageTransport == "direct" {
+		relation.Mode = "Direct"
+	}
 	if err = s.repo.PrepareRelationship(ctx, relation, a); err != nil {
 		return "", err
 	}
@@ -459,11 +499,6 @@ func (s *Service) ImportPair(ctx context.Context, signed Envelope, a store.NodeA
 	}
 	if err = s.repo.ActivateRelationship(ctx, identifier, a); err != nil {
 		return "", err
-	}
-	if peer.StorageTransport == "direct" {
-		if err = s.repo.SetRelationshipMode(ctx, identifier, "Direct", false, a); err != nil {
-			return "", err
-		}
 	}
 	return identifier, nil
 }

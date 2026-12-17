@@ -35,7 +35,7 @@ func TestGlobalRenameDurableScopeFencesConcurrentCommitAndMetadataIdentity(t *te
 		}
 		d.Exec("DELETE FROM media_delete_operations WHERE operation_id=?", opID)
 		d.Exec("DELETE FROM media_visibility WHERE relative_path IN (?,?,?)", old, target, caseSibling)
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			d.Exec("DELETE FROM "+table+" WHERE member_id=?", row.ID)
 		}
 		d.Exec("UPDATE node_identity SET `role`=?,endpoint=? WHERE singleton=1", row.Role, row.Endpoint)
@@ -143,7 +143,7 @@ func TestGlobalRenameDurableScopeFencesConcurrentCommitAndMetadataIdentity(t *te
 	if _, err := db.Pool().ReserveUpload(ctx, target+"/until-cleanup.mp3", "primary", 10, 10*store.GiB, store.AdminAudit{}); !errors.Is(err, store.ErrNodeState) {
 		t.Fatal("namespace released before cleanup", err)
 	}
-	if _, err := db.Maintenance().DrainCompletedRenames(ctx, row.ID, store.NodeAudit{}); !errors.Is(err, store.ErrBackupBusy) {
+	if _, err := db.Maintenance().DrainCompletedRenames(ctx, row.ID, store.NodeAudit{}); !errors.Is(err, store.ErrMaintenanceBusy) {
 		t.Fatal("pending physical cleanup erased", err)
 	}
 	if err := db.Pool().CompleteGlobalRenameCleanup(ctx, opID); err != nil {
@@ -216,10 +216,6 @@ func TestGlobalRenameDurableScopeFencesConcurrentCommitAndMetadataIdentity(t *te
 	}
 	constraint := "native_rename_drain_audit_fail"
 	ddl, drop := "CREATE TRIGGER "+constraint+" BEFORE INSERT ON node_audit WHEN NEW.action='rename-history-drained' BEGIN SELECT RAISE(ABORT,'injected'); END", "DROP TRIGGER "+constraint
-	if db.Backend() == "mysql" {
-		ddl = "ALTER TABLE node_audit ADD CONSTRAINT " + constraint + " CHECK (action <> 'rename-history-drained')"
-		drop = "ALTER TABLE node_audit DROP CHECK " + constraint
-	}
 	if _, err := d.Exec(ddl); err != nil {
 		t.Fatal(err)
 	}

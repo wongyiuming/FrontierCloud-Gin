@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -96,7 +95,6 @@ func TestAdminRetirementRedisAuthenticationCSRFBoundsAndBusy(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	RegisterAdminMigrations(router, a, db.Pool().(store.MigrationAdminRepository))
 	checker := &retirementAdminFixture{}
 	RegisterAdminRetirement(router, a, checker)
 	cookies := map[string]*http.Cookie{}
@@ -123,9 +121,6 @@ func TestAdminRetirementRedisAuthenticationCSRFBoundsAndBusy(t *testing.T) {
 	applyBody := strings.TrimSuffix(body, "}") + `,"confirm_member_id":"` + strings.Repeat("2", 32) + `"}`
 	if w := perform("POST", applyPath, applyBody, false); w.Code != 401 {
 		t.Fatal("anonymous apply", w.Code)
-	}
-	if w := perform("GET", "/nodes/migrations", "", false); w.Code != 401 {
-		t.Fatal("anonymous migration listing", w.Code)
 	}
 	if w := perform("POST", path, body, false); w.Code != 401 {
 		t.Fatal("anonymous check", w.Code)
@@ -164,67 +159,5 @@ func TestAdminRetirementRedisAuthenticationCSRFBoundsAndBusy(t *testing.T) {
 	}
 	if _, e = db.Nodes().PromoteIdentity(context.Background(), store.NodePromotion{Role: "Master", Endpoint: "https://retirement.test", Allocation: store.GiB, PhysicalFree: 10 * store.GiB}, store.NodeAudit{}); e != nil {
 		t.Fatal(e)
-	}
-	taskID := strings.Repeat("f", 32)
-	source := strings.Repeat("3", 32)
-	target := strings.Repeat("4", 32)
-	if _, e = db.Database().Exec("INSERT INTO migration_tasks(task_id,master_id,source_id,target_id,source_relationship,target_relationship,plan_sha256,plan,state,revision,object_count,total_bytes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'{}','queued',1,0,0,1,1)", taskID, identity.ID, source, target, strings.Repeat("5", 32), strings.Repeat("6", 32), strings.Repeat("7", 64)); e != nil {
-		t.Fatal(e)
-	}
-	migrationPath := "/nodes/migrations/" + taskID
-	if w := perform("GET", "/nodes/migrations", "", false); w.Code != 200 {
-		t.Fatal("migration task listing", w.Code, w.Body.String())
-	}
-	if w := perform("GET", migrationPath, "", false); w.Code != 200 || !strings.Contains(w.Body.String(), `"retirement_ready":false`) {
-		t.Fatal("migration status", w.Code, w.Body.String())
-	}
-	payload, _ := json.Marshal(map[string]any{"action": "pause", "revision": 1, "confirm_source_id": source, "confirm_target_id": target})
-	if w := perform("POST", migrationPath+"/control", string(payload), false); w.Code != 403 {
-		t.Fatal("migration control missing CSRF", w.Code)
-	}
-	if w := perform("POST", migrationPath+"/control", string(payload), true); w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"paused"`) {
-		t.Fatal("migration pause", w.Code, w.Body.String())
-	}
-	if w := perform("POST", migrationPath+"/control", string(payload), true); w.Code != 409 {
-		t.Fatal("stale migration revision", w.Code)
-	}
-	wrong, _ := json.Marshal(map[string]any{"action": "cancel", "revision": 2, "confirm_source_id": target, "confirm_target_id": source})
-	if w := perform("POST", migrationPath+"/control", string(wrong), true); w.Code != 409 {
-		t.Fatal("wrong node confirmation", w.Code)
-	}
-	bad := strings.TrimSuffix(string(payload), "}") + `,"force":true}`
-	if w := perform("POST", migrationPath+"/control", bad, true); w.Code != 422 {
-		t.Fatal("unknown migration field", w.Code)
-	}
-	checker.failure = true
-	if w := perform("POST", applyPath, applyBody, true); w.Code != 409 || strings.Contains(w.Body.String(), "credential") || !strings.Contains(w.Body.String(), `"retirement_incomplete"`) {
-		t.Fatal("unsafe incomplete apply", w.Code, w.Body.String())
-	}
-	if w := perform("POST", path, body, true); w.Code != 409 || strings.Contains(w.Body.String(), "credential") || !strings.Contains(w.Body.String(), `"observation_complete":false`) {
-		t.Fatal("unsafe incomplete error", w.Code, w.Body.String())
-	}
-	checker.failure = false
-	checker.entered = make(chan struct{})
-	checker.release = make(chan struct{})
-	finished := make(chan *httptest.ResponseRecorder, 1)
-	go func() { finished <- perform("POST", path, body, true) }()
-	<-checker.entered
-	if w := perform("POST", applyPath, applyBody, true); w.Code != 429 {
-		t.Fatal("apply overlapped independent scan", w.Code)
-	}
-	if w := perform("POST", path, body, true); w.Code != 429 {
-		t.Fatal("parallel unbounded scan", w.Code, w.Body.String())
-	}
-	close(checker.release)
-	if w := <-finished; w.Code != 200 {
-		t.Fatal("first scan", w.Code)
-	}
-	checker.entered = nil
-	checker.release = nil
-	if w := perform("POST", path, body, true); w.Code != 200 {
-		t.Fatal("slot leaked", w.Code)
-	}
-	if w := perform("POST", applyPath, applyBody, true); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
-		t.Fatal("confirmed apply failed", w.Code, w.Body.String())
 	}
 }

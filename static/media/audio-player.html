@@ -275,11 +275,29 @@
                 setCollapsed(!collapsed);
             });
 
+            // Embedded browsers can suspend painting while the document still reports visible.
+            let lastPaint = Date.now();
             const expandOnReturn = () => {
-                if (document.visibilityState === 'visible' && wideLayout) setCollapsed(false);
+                lastPaint = Date.now();
+                if (document.visibilityState === 'hidden') {
+                    clearIdleTimer();
+                    return;
+                }
+                syncLayout();
+                if (wideLayout) setCollapsed(false);
             };
             document.addEventListener('visibilitychange', expandOnReturn);
+            document.addEventListener('resume', expandOnReturn);
+            window.addEventListener('pageshow', expandOnReturn);
             window.addEventListener('focus', expandOnReturn);
+
+            const samplePaint = () => {
+                const now = Date.now();
+                if (now - lastPaint >= 3000 && document.visibilityState !== 'hidden') expandOnReturn();
+                lastPaint = now;
+                window.setTimeout(() => requestAnimationFrame(samplePaint), 1000);
+            };
+            requestAnimationFrame(samplePaint);
 
             document.addEventListener('pointerdown', noteActivity, {capture: true, passive: true});
             document.addEventListener('wheel', noteActivity, {capture: true, passive: true});

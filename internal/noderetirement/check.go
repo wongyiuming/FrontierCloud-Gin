@@ -222,7 +222,7 @@ func (s *Service) Check(ctx context.Context, member, relationship string) (repor
 	}
 	complete := false
 	request["sequence"] = uint64(0)
-	for _, resource := range []string{"media", "recording", "backup", "backup_chunk"} {
+	for _, resource := range []string{"media", "recording"} {
 		request["resource"] = resource
 		after := ""
 		complete = false
@@ -246,9 +246,6 @@ func (s *Service) Check(ctx context.Context, member, relationship string) (repor
 			last := after
 			for i, item := range page.Manifest.Items {
 				cursor := item.ObjectID
-				if item.Cursor != "" {
-					cursor = item.Cursor
-				}
 				if cursor <= last || report.ExpectedItems == math.MaxUint64 {
 					return report, ErrObservation
 				}
@@ -256,7 +253,7 @@ func (s *Service) Check(ctx context.Context, member, relationship string) (repor
 				report.ExpectedItems++
 				observed := page.Presence[i]
 				switch observed.State {
-				case "present", "database_backed_unverified", "pending_backup", "missing", "unsupported", "invalid_path", "changed", "unverified", "length_mismatch":
+				case "present", "missing", "unsupported", "invalid_path", "changed", "unverified", "length_mismatch":
 				default:
 					return report, ErrObservation
 				}
@@ -266,11 +263,6 @@ func (s *Service) Check(ctx context.Context, member, relationship string) (repor
 				}
 				if observed.State != "present" {
 					if e = report.concern("expected_"+observed.State, sample); e != nil {
-						return report, e
-					}
-				}
-				if resource == "backup" || resource == "backup_chunk" {
-					if e = report.concern("backup_retention_required", sample); e != nil {
 						return report, e
 					}
 				}

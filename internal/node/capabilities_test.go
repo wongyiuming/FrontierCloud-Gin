@@ -71,7 +71,7 @@ func TestCapabilitiesLegacyHeartbeatAndInvalidFactsDoNotGrantReadiness(t *testin
 	if _, err = protocol.NegotiateCapabilities(mr.Summary, "release-manifest-v1"); err == nil {
 		t.Fatal("new release feature inferred for legacy peer")
 	}
-	if _, err = protocol.NegotiateCapabilities(mr.Summary, store.MigrationCapability); err == nil {
+	if _, err = protocol.NegotiateCapabilities(mr.Summary, "resource-migration-direct-v1"); err == nil {
 		t.Fatal("migration feature inferred for legacy peer")
 	}
 	fr, err := fd.Nodes().Relationship(ctx, id)

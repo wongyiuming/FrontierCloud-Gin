@@ -29,7 +29,7 @@ func (r *Repository) RecordGlobalPlayback(ctx context.Context, id, session strin
 	if !nodeHashPattern.MatchString(id) {
 		return result, nodeConflict("invalid global media identity")
 	}
-	err = r.write(ctx, func(q queryer) error {
+	err = r.legacyWrite(ctx, func(q queryer) error {
 		path, err := r.globalStatsPath(ctx, q, id)
 		if err != nil {
 			return err
@@ -42,7 +42,7 @@ func (r *Repository) SetGlobalPreference(ctx context.Context, id string, value i
 	if !nodeHashPattern.MatchString(id) || value < store.PriorityMinimum || value > store.PriorityMaximum {
 		return result, nodeConflict("invalid global media preference")
 	}
-	err = r.write(ctx, func(q queryer) error {
+	err = r.legacyWrite(ctx, func(q queryer) error {
 		if _, err := readNode(ctx, q, r.lock()); err != nil {
 			return err
 		}
@@ -53,11 +53,7 @@ func (r *Repository) SetGlobalPreference(ctx context.Context, id string, value i
 		}
 		now := timestamp(time.Now())
 		query := "INSERT INTO media_playback_stats(media_id,media_path,play_score,preference,created_at,updated_at) VALUES (?,?,0,?,?,?)"
-		if r.backend == "sqlite" {
-			query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path,preference=excluded.preference,updated_at=excluded.updated_at"
-		} else {
-			query += " ON DUPLICATE KEY UPDATE media_path=VALUES(media_path),preference=VALUES(preference),updated_at=VALUES(updated_at)"
-		}
+		query += " ON CONFLICT(media_id) DO UPDATE SET media_path=excluded.media_path,preference=excluded.preference,updated_at=excluded.updated_at"
 		if _, err = q.ExecContext(ctx, query, id, path, value, now, now); err != nil {
 			return err
 		}

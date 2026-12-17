@@ -28,7 +28,7 @@ func TestMasterUploadPublicationAtomicIdentityQuotaAndConcurrentReplay(t *testin
 		d.Exec("DELETE FROM media_objects WHERE media_id=?", v.MediaID)
 		d.Exec("DELETE FROM global_media_objects WHERE storage_member_id=?", row.ID)
 		d.Exec("DELETE FROM cluster_upload_sessions WHERE storage_member_id=?", row.ID)
-		for _, table := range []string{"cluster_storage_members", "cluster_compute_members", "cluster_backup_members"} {
+		for _, table := range []string{"cluster_storage_members", "cluster_compute_members"} {
 			d.Exec("DELETE FROM "+table+" WHERE member_id=?", row.ID)
 		}
 		d.Exec("UPDATE node_identity SET `role`=?,endpoint=? WHERE singleton=1", row.Role, row.Endpoint)

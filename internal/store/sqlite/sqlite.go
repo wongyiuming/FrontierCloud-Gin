@@ -135,7 +135,14 @@ func (store *Store) Backend() string {
 }
 
 func (store *Store) Initialize(ctx context.Context) error {
-	return schema.Initialize(ctx, store.database, store.Backend())
+	if err := schema.Initialize(ctx, store.database, store.Backend()); err != nil {
+		return err
+	}
+	return store.repo().PreparePublicIngressLease(ctx)
+}
+
+func (store *Store) VerifyPreparedRuntime(ctx context.Context) error {
+	return schema.VerifyPreparedSQLiteRuntime(ctx, store.database)
 }
 
 func (store *Store) Ping(ctx context.Context) error {
@@ -145,21 +152,7 @@ func (store *Store) Ping(ctx context.Context) error {
 	return nil
 }
 
-func (store *Store) Close() error {
-	var fileErr error
-	if store.repository != nil {
-		fileErr = store.repository.CloseFileBackups()
-	}
-	return errors.Join(fileErr, store.database.Close())
-}
-
-func (s *Store) ConfigureFileBackups(directory string) error {
-	return s.repo().ConfigureFileBackups(directory)
-}
-
-func (s *Store) OpenFileBackupsReadOnly(directory string) error {
-	return s.repo().OpenFileBackupsReadOnly(directory)
-}
+func (store *Store) Close() error { return store.database.Close() }
 
 func (s *Store) repo() *business.Repository {
 	s.repositoryOnce.Do(func() { s.repository = business.New(s.database, s.Backend()) })
@@ -170,7 +163,6 @@ func (s *Store) Nodes() store.NodeRepository           { return s.repo() }
 func (s *Store) Pool() store.PoolRepository            { return s.repo() }
 func (s *Store) Karaoke() store.KaraokeRepository      { return s.repo() }
 func (s *Store) Recordings() store.RecordingRepository { return s.repo() }
-func (s *Store) Backups() store.BackupRepository       { return s.repo() }
 func (s *Store) Maintenance() store.MaintenanceRepository {
 	return s.repo()
 }

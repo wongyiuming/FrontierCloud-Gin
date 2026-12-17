@@ -30,9 +30,11 @@ type SecurityItem struct {
 	Permanent   bool    `json:"permanent"`
 	Whitelisted bool    `json:"whitelisted"`
 	Kind        *string `json:"ban_kind"`
+	BannedAt    *string `json:"banned_at,omitempty"`
 	Reason      *string `json:"reason"`
 }
 type WhitelistItem struct {
+    ProtectedBy string `json:"protected_by,omitempty"`
 	IP          string  `json:"ip"`
 	Note        string  `json:"note"`
 	AttackCount int64   `json:"attack_count"`
@@ -58,4 +60,16 @@ type SecurityRepository interface {
 	EdgeBans(context.Context) ([]EdgeBan, int64, error)
 	AcknowledgeEdge(context.Context, int64) error
 	EdgeProjection(context.Context) (int64, int64, error)
+}
+
+// InvalidPortRepository is used only by an authenticated host sensor after
+// exposure classification and retransmission deduplication.
+type InvalidPortRepository interface {
+	RecordInvalidPort(context.Context, string, uint16, int, AdminAudit) (int, error)
+}
+
+// UnverifiedUDPRepository stores sampled, unauthenticated datagrams as audit
+// observations only. The reporting node must be authenticated by the caller.
+type UnverifiedUDPRepository interface {
+	RecordUnverifiedUDPPort(context.Context, string, uint16, string, AdminAudit) error
 }

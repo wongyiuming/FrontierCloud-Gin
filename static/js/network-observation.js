@@ -5,6 +5,9 @@
         try { config = JSON.parse(embedded.textContent) || {}; } catch (_error) { /* Invalid config is reported as disabled. */ }
     }
     const configuredUrls = embedded ? config.stun_urls : window.frontierCloudStunUrls;
+    // The server reserves slot zero for Master. Filtering an invalid URL
+    // must not transfer that role to the next surviving Storage endpoint.
+    const masterUrl = Array.isArray(configuredUrls) ? configuredUrls[0] : null;
     const urls = Array.isArray(configuredUrls)
         ? [...new Set(configuredUrls.filter(url => typeof url === 'string' && /^stun:(?:[a-z0-9.-]+|\[[0-9a-f:]+\]):\d{1,5}$/i.test(url)))] : [];
     const interval = Math.max(30000, Number(embedded ? config.interval_ms : window.frontierCloudWebrtcIntervalMs) || 30000);
@@ -33,16 +36,19 @@
         finally { clearTimeout(timer); cancelReport = null; }
     }
 
-    function probeOne(url, addresses) {
+    function probeOne(url, addresses, gather) {
         return new Promise(resolve => {
             let peer;
             let timer;
             let finished = false;
             let sawIceError = false;
+            let preparing = false;
+            const controller = new AbortController();
             const finish = failure => {
                 if (finished) return;
                 finished = true;
                 if (timer) clearTimeout(timer);
+                controller.abort();
                 if (peer) peer.close();
                 cancelPeer = null;
                 resolve(failure);
@@ -50,10 +56,11 @@
             cancelPeer = () => finish('cancelled');
             try {
                 // One URL in one live peer: browser ICE cannot fan out across nodes.
-                peer = new RTCPeerConnection({iceServers: [{urls: url}], iceTransportPolicy: 'all'});
+                peer = new RTCPeerConnection({iceServers: gather ? [{urls: url}] : [], iceTransportPolicy: 'all'});
                 peer.createDataChannel('network-observation');
                 peer.addEventListener('icecandidate', event => {
-                    if (!event.candidate) { finish(sawIceError ? 'ice_error' : 'no_srflx'); return; }
+                    if (!event.candidate) { if (!preparing) finish(sawIceError ? 'ice_error' : 'no_srflx'); return; }
+                    if (!gather) return;
                     const candidate = event.candidate;
                     if (candidate.type !== 'srflx' && !/\styp\ssrflx(?:\s|$)/.test(candidate.candidate || '')) return;
                     const parts = String(candidate.candidate || '').split(/\s+/);
@@ -62,11 +69,37 @@
                 });
                 peer.addEventListener('icecandidateerror', () => { sawIceError = true; });
                 peer.addEventListener('icegatheringstatechange', () => {
-                    if (peer.iceGatheringState === 'complete') finish(sawIceError ? 'ice_error' : 'no_srflx');
+                    if (!preparing && peer.iceGatheringState === 'complete') finish(sawIceError ? 'ice_error' : 'no_srflx');
                 });
                 timer = setTimeout(() => finish('timeout'), 3000);
-                peer.createOffer().then(offer => {
-                    if (!finished) return peer.setLocalDescription(offer);
+                peer.createOffer().then(async offer => {
+                    if (finished) return;
+                    const field = name => (offer.sdp || '').split(/\r?\n/).find(line => line.startsWith(name))?.slice(name.length);
+                    const user = field('a=ice-ufrag:'), password = field('a=ice-pwd:'), mid = field('a=mid:');
+                    preparing = !gather && Boolean(user && password && mid);
+                    await peer.setLocalDescription(offer);
+                    if (finished || !preparing) return;
+                    const response = await fetch('/api/v1/media/network-observation', {
+                        method: 'POST', signal: controller.signal, headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({prepare: {target: url, user, password}}),
+                    });
+                    if (finished) return;
+                    if (!response.ok) {
+                        preparing = false;
+                        if (peer.iceGatheringState === 'complete') finish('no_srflx');
+                        return;
+                    }
+                    const remote = await response.json();
+                    if (finished) return;
+                    if (!/^[A-Za-z0-9+/]{4,128}$/.test(remote.user) || !/^[A-Za-z0-9+/]{22,256}$/.test(remote.password)
+                        || !/^\d{1,3}(\.\d{1,3}){3}$/.test(remote.address)) throw Error('invalid probe parameters');
+                    const pin = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2,'0')).join(':');
+                    const port = Number(url.slice(url.lastIndexOf(':')+1));
+                    const lines = ['v=0','o=- 1 1 IN IP4 0.0.0.0','s=-','t=0 0','a=group:BUNDLE '+mid,
+                        'm=application 9 UDP/DTLS/SCTP webrtc-datachannel','c=IN IP4 0.0.0.0','a=mid:'+mid,
+                        'a=ice-ufrag:'+remote.user,'a=ice-pwd:'+remote.password,'a=fingerprint:sha-256 '+pin,
+                        'a=setup:passive','a=sctp-port:5000','a=candidate:1 1 UDP 2130706431 '+remote.address+' '+port+' typ host','a=end-of-candidates',''];
+                    await peer.setRemoteDescription({type:'answer',sdp:lines.join('\r\n')});
                 }).catch(() => finish('ice_error'));
             } catch (_error) { finish('unsupported'); }
         });
@@ -78,13 +111,21 @@
         if (!urls.length) { await report([], 'disabled'); return; }
         if (typeof RTCPeerConnection !== 'function') { await report([], 'unsupported'); return; }
         const addresses = new Set();
-        let failure = 'no_srflx';
+        let failure = urls.includes(masterUrl) ? 'no_srflx' : 'disabled';
         for (const url of urls) {
             if (stopped || document.hidden || epoch !== visibilityEpoch) return;
-            failure = await probeOne(url, addresses);
+            const result = await probeOne(url, addresses, url === masterUrl);
+            // Only the Master gathers a browser STUN result. Storage owns its
+            // signed observation and can have recorded it before our timer closes ICE.
+            if (url === masterUrl) failure = result;
             if (stopped || document.hidden || epoch !== visibilityEpoch) return;
             // Yield between nodes; no simultaneous candidate gathering or rounds.
             if (!stopped) await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        // A separate peer lets Master verify return reachability without
+        // treating its own ICE endpoint as the browser's gathering server.
+        if (urls.includes(masterUrl) && !stopped && !document.hidden && epoch === visibilityEpoch) {
+            await probeOne(masterUrl, addresses, false);
         }
         if (!stopped && !document.hidden && epoch === visibilityEpoch) await report(addresses, addresses.size ? null : failure);
     }

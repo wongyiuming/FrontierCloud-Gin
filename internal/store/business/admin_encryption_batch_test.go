@@ -17,7 +17,7 @@ import (
 )
 
 // Counts service calls while all identity and descriptor queries still use the
-// selected native SQLite/MySQL repository.
+// selected native SQLite repository.
 type adminEncryptionCounter struct {
 	store.MediaRepository
 	store.EncryptionRepository
@@ -41,8 +41,6 @@ func (r *adminEncryptionCounter) EnsureObjects(ctx context.Context, objects []st
 }
 func (r *adminEncryptionCounter) reset() { r.single, r.batches, r.ensures, r.ids = 0, 0, 0, 0 }
 
-// MySQL's business suite shares its database, but this rooted filesystem owns
-// only one path namespace. Its startup must not reconcile another test's delete.
 func (r *adminEncryptionCounter) DeleteOperations(ctx context.Context) ([]store.DeleteOperation, error) {
 	operations, err := r.MediaRepository.DeleteOperations(ctx)
 	if err != nil {
@@ -82,8 +80,7 @@ func TestAdminLocalTreeAndSearchUseNativeEncryptionBatches(t *testing.T) {
 	for i, object := range objects {
 		ids[i] = identities[object.Path]
 	}
-	// Clean only our own rows, including synthetic tombstones, before the shared
-	// MySQL suite's later startup-verifier and backup assertions.
+
 	t.Cleanup(func() {
 		for start := 0; start < len(ids); start += 500 {
 			batch := ids[start:min(start+500, len(ids))]

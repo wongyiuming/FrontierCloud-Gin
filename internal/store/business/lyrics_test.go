@@ -63,9 +63,6 @@ func TestLyricRelationsAtomicReverseAndAutoPreservesExplicit(t *testing.T) {
 	if err != nil || len(relations) != 2 {
 		t.Fatalf("catalog: %v %v", relations, err)
 	}
-	if db.Backend() != "sqlite" {
-		return
-	}
 	sqlDB := db.(interface{ Database() *sql.DB }).Database()
 	if _, err := sqlDB.Exec("CREATE TRIGGER lyric_audit_fault BEFORE INSERT ON admin_audit_log BEGIN SELECT RAISE(FAIL,'audit unavailable'); END"); err != nil {
 		t.Fatal(err)

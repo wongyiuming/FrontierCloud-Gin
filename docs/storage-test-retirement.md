@@ -10,7 +10,7 @@ Current coverage preserves:
   migration, Range and encryption fixtures, without any update-controller image.
 - `internal/operator`: explicit upgrade plans, backup verification, closed-fence
   preparation, interrupted-operation reconciliation and separate opening.
-- `tests/operator_recovery_acceptance.py`: actual SQLite/MySQL backup, restore,
+- `tests/operator_recovery_acceptance.py`: actual SQLite backup, restore,
   upgrade, managed reads and injected preparation failure on isolated Docker.
 - `internal/release`: reviewed exact-source discovery and Web/Nginx image proof.
 - `internal/sitecontrol`: audited manual maintenance, native fence protection,

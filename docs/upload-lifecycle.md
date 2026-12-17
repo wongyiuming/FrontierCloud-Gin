@@ -4,10 +4,6 @@ An upload is a reservation, a byte transfer and a confirmed publication, not
 one database INSERT. Refresh/close can interrupt transfer or lose finalize.
 Browser `finally` is best-effort only; it is not run reliably on page teardown.
 
-The native Local/Direct/Relay lifecycle is detailed below. Optional S3 uses a
-separate durable multipart journal, bounded recovery batches and grant-settlement
-fences; see the [S3 recovery contract](s3-storage.md#object-identity-and-failure-recovery).
-Neither path treats a browser close or elapsed time as proof of provider absence.
 
 ## Recovery rules
 
@@ -171,5 +167,5 @@ Controlled-clock scheduler tests execute the production scheduling function
 with short and long sweeps, proving a full completion-relative cooldown and
 parent cancellation during work, waiting, and before the first sweep. They do
 not sleep for 30 seconds or change the system clock.
-Business repository tests run against both SQLite and MySQL on the bounded
+Business repository tests run against SQLite on the bounded
 development host, not production fixtures or the three-minute hosted test CI.

@@ -31,7 +31,7 @@ func (r *Repository) PrepareGlobalDelete(ctx context.Context, scopes []store.Del
 		clauses = append(clauses, where)
 		args = append(args, values...)
 	}
-	err = r.write(ctx, func(q queryer) error {
+	err = r.legacyWrite(ctx, func(q queryer) error {
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -96,7 +96,7 @@ func (r *Repository) PendingGlobalDeletes(ctx context.Context, limit int) ([]sto
 	if limit < 1 || limit > 500 {
 		limit = 50
 	}
-	rows, err := r.db.QueryContext(ctx, "SELECT "+globalColumns+globalTables+" WHERE g.state='pending_delete' AND s.transport<>'S3' ORDER BY g.updated_at,g.media_id LIMIT ?", limit)
+	rows, err := r.db.QueryContext(ctx, "SELECT "+globalColumns+globalTables+" WHERE g.state='pending_delete' ORDER BY g.updated_at,g.media_id LIMIT ?", limit)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func (r *Repository) DeferGlobalDelete(ctx context.Context, id string) error {
 	if !nodeHashPattern.MatchString(id) {
 		return store.ErrNodeState
 	}
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -156,7 +156,7 @@ func (r *Repository) CompleteGlobalDelete(ctx context.Context, id string, a stor
 	if !nodeHashPattern.MatchString(id) {
 		return nodeConflict("invalid global deletion identity")
 	}
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -179,19 +179,12 @@ func (r *Repository) CompleteGlobalDelete(ctx context.Context, id string, a stor
 	})
 }
 func (r *Repository) completeGlobalDelete(ctx context.Context, q queryer, id string, a store.AdminAudit) error {
-	return r.completeGlobalDeleteProof(ctx, q, id, a, false)
-}
-
-func (r *Repository) completeGlobalDeleteProof(ctx context.Context, q queryer, id string, a store.AdminAudit, s3Proof bool) error {
 	v, err := scanGlobal(q.QueryRowContext(ctx, "SELECT "+globalColumns+globalTables+" WHERE g.media_id=?"+r.lock(), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
-	}
-	if (v.Transport == "S3") != s3Proof {
-		return nodeConflict("S3 deletion requires exact provider absence proof")
 	}
 	if v.State != "pending_delete" {
 		return nodeConflict("global deletion was not prepared")
@@ -240,7 +233,7 @@ func (r *Repository) PrepareMasterDelete(ctx context.Context, op store.DeleteOpe
 	if err != nil {
 		return err
 	}
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err
@@ -268,7 +261,7 @@ func (r *Repository) PrepareMasterDelete(ctx context.Context, op store.DeleteOpe
 	})
 }
 func (r *Repository) CommitMasterDelete(ctx context.Context, id string, a store.AdminAudit) error {
-	return r.write(ctx, func(q queryer) error {
+	return r.legacyWrite(ctx, func(q queryer) error {
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
 			return err

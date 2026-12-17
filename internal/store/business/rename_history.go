@@ -18,7 +18,7 @@ func (r *Repository) DrainCompletedRenames(ctx context.Context, confirmation str
 	if !nodeIDPattern.MatchString(confirmation) {
 		return 0, store.ErrNodeState
 	}
-	err = r.write(ctx, func(q queryer) error {
+	err = r.legacyWrite(ctx, func(q queryer) error {
 		drained = 0
 		n, err := readNode(ctx, q, r.lock())
 		if err != nil {
@@ -32,7 +32,7 @@ func (r *Repository) DrainCompletedRenames(ctx context.Context, confirmation str
 			return err
 		}
 		if pending != 0 {
-			return store.ErrBackupBusy
+			return store.ErrMaintenanceBusy
 		}
 		rows, err := q.QueryContext(ctx, "SELECT operation_id,LENGTH(manifest),SUBSTR(manifest,1,16777217) FROM media_delete_operations WHERE state='rename_done' ORDER BY operation_id LIMIT 1001"+r.lock())
 		if err != nil {
@@ -55,25 +55,23 @@ func (r *Repository) DrainCompletedRenames(ctx context.Context, confirmation str
 			total += int64(len(raw))
 			if length <= 0 || length > 16*1024*1024 || total > 64*1024*1024 || len(entries) >= 1000 {
 				rows.Close()
-				return store.ErrBackupState
+				return store.ErrNodeState
 			}
 			op, err := decodeGlobalRename(id, "rename_done", raw)
 			if err != nil {
 				rows.Close()
 				return err
 			}
-			// MySQL JSON normalizes whitespace/key ordering. Require exact typed
-			// JSON semantics, not its textual layout; reject duplicate/unknown
-			// keys, wrong-case fields, trailing values and lossy numeric types.
+
 			value, err := protocol.ParseStrictJSON(raw, 16*1024*1024)
 			if err != nil {
 				rows.Close()
-				return store.ErrBackupState
+				return store.ErrNodeState
 			}
 			actual, err := protocol.Canonical(value)
 			if err != nil {
 				rows.Close()
-				return store.ErrBackupState
+				return store.ErrNodeState
 			}
 			encoded, err := json.Marshal(op)
 			if err != nil {
@@ -88,12 +86,12 @@ func (r *Repository) DrainCompletedRenames(ctx context.Context, confirmation str
 			expected, err := protocol.Canonical(typed)
 			if err != nil || !bytes.Equal(actual, expected) {
 				rows.Close()
-				return store.ErrBackupState
+				return store.ErrNodeState
 			}
 			for _, v := range op.Media {
 				if v.State != "active" {
 					rows.Close()
-					return store.ErrBackupState
+					return store.ErrNodeState
 				}
 			}
 			hash := sha256.Sum256(raw)

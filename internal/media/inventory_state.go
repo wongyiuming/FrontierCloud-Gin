@@ -9,6 +9,8 @@ import (
 	"os"
 )
 
+func (s *Service) InventoryRoot() *os.Root { return s.root }
+
 // InventoryState only recognizes exact native coordination files and the
 // immutable built-in lyric. Ordinary user files never receive this exception.
 func InventoryState(ctx context.Context, root *os.Root, entry resourceinventory.Entry, fact store.PhysicalInventoryFact) (store.PhysicalInventoryFact, bool) {

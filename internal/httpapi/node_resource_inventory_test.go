@@ -56,7 +56,7 @@ func TestAuthenticatedPhysicalInventoryReadOnlyScopeReplayAndRevocation(t *testi
 		t.Fatal(e)
 	}
 	route := "/internal/v1/resource-inventory"
-	if status := migrationUnsignedStatus(router, route); status != 401 {
+	if status := unsignedNodeStatus(router, route); status != 401 {
 		t.Fatal("unsigned inventory", status)
 	}
 	id := strings.Repeat("1", 32)
@@ -185,15 +185,12 @@ func TestAuthenticatedPhysicalInventoryReadOnlyScopeReplayAndRevocation(t *testi
 			t.Fatal("physical path omitted", name)
 		}
 	}
-	if categories["media/"+managed] != "managed_media" || categories["media/music/hidden/089.mp3"] != "unmanaged_file" || categories[".business-backups/only-recovery.tar"] != "backup_material" {
+	if categories["media/"+managed] != "managed_media" || categories["media/music/hidden/089.mp3"] != "unmanaged_file" || categories[".business-backups/only-recovery.tar"] != "unmanaged_file" {
 		t.Fatal("incorrect native page classification", categories)
 	}
-	var tasks, drains int
-	if e = sdb.Database().QueryRow("SELECT COUNT(*) FROM migration_tasks").Scan(&tasks); e != nil {
-		t.Fatal(e)
-	}
-	if e = sdb.Database().QueryRow("SELECT COUNT(*) FROM migration_drains").Scan(&drains); e != nil || tasks != 0 || drains != 0 {
-		t.Fatal("observation mutated business", tasks, drains, e)
+	var objects, sessions int
+	if e = sdb.Database().QueryRow("SELECT (SELECT COUNT(*) FROM media_objects), (SELECT COUNT(*) FROM cluster_upload_sessions)").Scan(&objects, &sessions); e != nil || objects != 1 || sessions != 0 {
+		t.Fatal("read-only inspection mutated the media or upload ledger", objects, sessions, e)
 	}
 	// Remove one exact fixture file, retaining its managed metadata. The
 	// independent expected manifest must report the missing resource.
@@ -234,29 +231,10 @@ func TestAuthenticatedPhysicalInventoryReadOnlyScopeReplayAndRevocation(t *testi
 	if e != nil || !reflect.DeepEqual(expected, repeated) {
 		t.Fatal("expected page replay", e)
 	}
-	// Legacy SQL-backed generations are reported without inventing a path or
-	// claiming payload integrity from their stored metadata state.
-	owner := session.Binding.MasterID
-	if _, e = sdb.Database().Exec("INSERT INTO cluster_business_backups(master_id,generation,checksum,size_bytes,chunk_count,state,created_at,updated_at) VALUES (?,321,?,7,1,'ready',1,1)", owner, strings.Repeat("7", 64)); e != nil {
-		t.Fatal(e)
-	}
-	req["resource"] = "backup"
-	req["after"] = ""
-	value, e := master.Call(ctx, rel, route, req)
-	if e != nil {
-		t.Fatal(e)
-	}
-	var backupPage struct {
-		Manifest store.ExpectedPhysicalPage   `json:"manifest"`
-		Presence []resourceinventory.Presence `json:"presence"`
-	}
-	if e = decodeInventory(value, &backupPage); e != nil || len(backupPage.Manifest.Items) != 1 || len(backupPage.Presence) != 1 || backupPage.Manifest.Items[0].Backing != "database" || backupPage.Presence[0].State != "database_backed_unverified" {
-		t.Fatal("legacy backup backing", backupPage, e)
-	}
 	req["action"] = "ledger"
 	delete(req, "resource")
 	delete(req, "after")
-	value, e = master.Call(ctx, rel, route, req)
+	value, e := master.Call(ctx, rel, route, req)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -268,7 +246,7 @@ func TestAuthenticatedPhysicalInventoryReadOnlyScopeReplayAndRevocation(t *testi
 	for _, block := range ledger.Blockers {
 		codes[block.Code] = true
 	}
-	if !codes["managed_media"] || !codes["backup_generations"] {
+	if !codes["managed_media"] {
 		t.Fatal("native ledger omitted resources", ledger)
 	}
 	// Authentication is repeated even for a cached terminal page.
@@ -295,4 +273,8 @@ func decodeInventory(value any, out any) error {
 		return e
 	}
 	return json.Unmarshal(raw, out)
+}
+
+func unsignedNodeStatus(router *gin.Engine, path string) int {
+	return request(router, "POST", "https://target.test"+path, `{}`).Code
 }

@@ -17,13 +17,12 @@ import (
 
 const (
 	DatabaseSQLite     = "sqlite"
-	DatabaseMySQL      = "mysql"
 	DeploymentBusiness = "business"
 	DeploymentStorage  = "only_stroge"
 )
 
 // Config is the Go deployment contract. Defaults preserve frontend behavior
-// while selecting SQLite unless DB_TYPE explicitly requests MySQL.
+// with SQLite as the database.
 type Config struct {
 	DeploymentMode         string
 	StorageEndpoint        string
@@ -31,11 +30,6 @@ type Config struct {
 	StoragePort            int
 	DatabaseType           string
 	SQLitePath             string
-	MySQLHost              string
-	MySQLPort              int
-	MySQLDatabase          string
-	MySQLUser              string
-	MySQLPasswordFile      string
 	RedisURL               string
 	MediaCatalogCacheTTL   int
 	HTTPAddress            string
@@ -44,6 +38,10 @@ type Config struct {
 	SecretsDirectory       string
 	ServerName             string
 	PublicOrigin           string
+	AdminOrigin            string
+	MasterResourceOrigin   string
+	FollowerResourceOrigin string
+	FollowerIngressOrigin  string
 	TLSEnabled             bool
 	NginxMedia             bool
 	STUNPort               int
@@ -59,12 +57,17 @@ type Config struct {
 	AdminMaxFilenameLength int
 	AdminUploadInactivity  int
 	TrustedProxyNetworks   []string
-	SecurityExemptNetworks []string
-	SecurityInvalidLimit   int
-	SecurityInvalidWindow  int
-	SecurityContact        string
-	LogLevel               string
-	LogFormat              string
+	// Separate from the general gateway trust: empty means no TLS terminator
+	// may attest HTTPS for the public-ingress peer protocol.
+	PublicIngressTrustedProxyNetworks []string
+	SecurityExemptNetworks            []string
+	SecurityInvalidLimit              int
+	SecurityInvalidWindow             int
+	SecurityContact                   string
+	LogLevel                          string
+	LogFormat                         string
+
+	FreshEncryptedBootstrap bool
 }
 
 // Load reads configuration from the process environment.
@@ -87,27 +90,19 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	if err := validateRetiredPublicPorts(getenv); err != nil {
 		return Config{}, err
 	}
-	port, err := integer(getenv("MYSQL_PORT"), 3306)
-	if err != nil || port < 1 || port > 65535 {
-		return Config{}, errors.New("MYSQL_PORT must be an integer from 1 to 65535")
-	}
+	var err error
 	value := Config{
-		DeploymentMode:    normalized(getenv("DEPLOYMENT_MODE"), DeploymentBusiness),
-		StorageEndpoint:   strings.TrimSpace(getenv("STORAGE_ENDPOINT")),
-		StorageTransport:  normalized(getenv("STORAGE_TRANSPORT"), "direct"),
-		DatabaseType:      normalized(getenv("DB_TYPE"), DatabaseSQLite),
-		SQLitePath:        fallback(getenv("SQLITE_PATH"), "/data/frontiercloud.db"),
-		MySQLHost:         fallback(getenv("MYSQL_HOST"), "mysql"),
-		MySQLPort:         port,
-		MySQLDatabase:     fallback(getenv("MYSQL_DATABASE"), "office_automation"),
-		MySQLUser:         fallback(getenv("MYSQL_USER"), "media_admin"),
-		MySQLPasswordFile: fallback(getenv("MYSQL_PASSWORD_FILE"), "/run/frontiercloud-secrets/mysql_password"),
-		RedisURL:          fallback(getenv("REDIS_URL"), "redis://redis:6379/0"),
-		HTTPAddress:       fallback(getenv("HTTP_ADDR"), ":8000"),
-		DataRoot:          fallback(getenv("DATA_ROOT"), "/app/data"),
-		StaticRoot:        fallback(getenv("STATIC_ROOT"), "/app/static"),
-		SecretsDirectory:  fallback(getenv("SECRETS_DIR"), "/run/frontiercloud-secrets"),
-		ServerName:        strings.ToLower(strings.TrimSpace(fallback(getenv("SERVER_NAME"), "localhost"))),
+		DeploymentMode:   normalized(getenv("DEPLOYMENT_MODE"), DeploymentBusiness),
+		StorageEndpoint:  strings.TrimSpace(getenv("STORAGE_ENDPOINT")),
+		StorageTransport: normalized(getenv("STORAGE_TRANSPORT"), "direct"),
+		DatabaseType:     normalized(getenv("DB_TYPE"), DatabaseSQLite),
+		SQLitePath:       fallback(getenv("SQLITE_PATH"), "/data/frontiercloud.db"),
+		RedisURL:         fallback(getenv("REDIS_URL"), "redis://redis:6379/0"),
+		HTTPAddress:      fallback(getenv("HTTP_ADDR"), ":8000"),
+		DataRoot:         fallback(getenv("DATA_ROOT"), "/app/data"),
+		StaticRoot:       fallback(getenv("STATIC_ROOT"), "/app/static"),
+		SecretsDirectory: fallback(getenv("SECRETS_DIR"), "/run/frontiercloud-secrets"),
+		ServerName:       strings.ToLower(strings.TrimSpace(fallback(getenv("SERVER_NAME"), "localhost"))),
 	}
 	value.SecurityExemptNetworks = strings.Split(fallback(getenv("SECURITY_EXEMPT_NETWORKS"), "127.0.0.0/8,::1/128"), ",")
 	value.SecurityContact = strings.TrimSpace(getenv("SECURITY_CONTACT"))
@@ -117,9 +112,6 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 			!(contact.Scheme == "https" && contact.Hostname() != "" || contact.Scheme == "mailto" && strings.Count(contact.Opaque, "@") == 1 && !strings.HasPrefix(contact.Opaque, "@") && !strings.HasSuffix(contact.Opaque, "@")) {
 			return Config{}, errors.New("SECURITY_CONTACT must be one real HTTPS reporting URL or mailto address")
 		}
-	}
-	if strings.TrimSpace(getenv("RELEASE_MANIFEST_PATH")) != "" {
-		return Config{}, errors.New("whole-cluster release manifests are retired")
 	}
 	value.MediaCatalogCacheTTL, err = integer(getenv("MEDIA_CATALOG_CACHE_TTL"), 300)
 	if err != nil || value.MediaCatalogCacheTTL < 0 || value.MediaCatalogCacheTTL > 86400 {
@@ -147,6 +139,10 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("TLS_ENABLED: %w", err)
 	}
+	value.FreshEncryptedBootstrap, err = boolean(getenv("FRESH_ENCRYPTED_BOOTSTRAP"), false)
+	if err != nil {
+		return Config{}, fmt.Errorf("FRESH_ENCRYPTED_BOOTSTRAP: %w", err)
+	}
 
 	value.NginxMedia, err = boolean(getenv("NGINX_MEDIA_ACCEL"), true)
 	if err != nil {
@@ -170,6 +166,32 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	adminConfig := value
+	adminRaw := strings.TrimSpace(getenv("ADMIN_ORIGIN"))
+	if adminRaw != "" {
+		adminURL, parseErr := url.Parse(adminRaw)
+		if parseErr != nil || adminURL == nil {
+			return Config{}, errors.New("ADMIN_ORIGIN must be a valid origin")
+		}
+		adminConfig.ServerName, err = certificate.NormalizeSubject(adminURL.Hostname())
+		if err != nil {
+			return Config{}, errors.New("ADMIN_ORIGIN must use a valid hostname")
+		}
+	}
+	value.AdminOrigin, err = publicOrigin(adminConfig, func(name string) string {
+		if name == "PUBLIC_ORIGIN" {
+			return getenv("ADMIN_ORIGIN")
+		}
+		return getenv(name)
+	})
+	if err != nil {
+		return Config{}, fmt.Errorf("ADMIN_ORIGIN: %w", err)
+	}
+	// Direct resource addressing is independent of the control endpoint. An
+	// empty value leaves the reader disabled; runtime validates explicit URLs.
+	value.MasterResourceOrigin = strings.TrimSpace(getenv("MASTER_RESOURCE_ORIGIN"))
+	value.FollowerResourceOrigin = strings.TrimSpace(getenv("FOLLOWER_RESOURCE_ORIGIN"))
+	value.FollowerIngressOrigin = strings.TrimSpace(getenv("FOLLOWER_INGRESS_ORIGIN"))
 	if value.SQLitePath == ":memory:" {
 		return Config{}, errors.New("SQLITE_PATH must name a persistent database file")
 	}
@@ -217,6 +239,9 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("invalid ADMIN_UPLOAD_INACTIVITY_TIMEOUT")
 	}
 	value.TrustedProxyNetworks = strings.Split(fallback(getenv("TRUSTED_PROXY_NETWORKS"), "172.16.0.0/12"), ",")
+	if raw := strings.TrimSpace(getenv("PUBLIC_INGRESS_TRUSTED_PROXY_NETWORKS")); raw != "" {
+		value.PublicIngressTrustedProxyNetworks = strings.Split(raw, ",")
+	}
 	for _, p := range []*string{&value.DataRoot, &value.StaticRoot, &value.SecretsDirectory} {
 		absolute, err := filepath.Abs(*p)
 		if err != nil {
@@ -224,8 +249,8 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		}
 		*p = absolute
 	}
-	if value.DatabaseType != DatabaseSQLite && value.DatabaseType != DatabaseMySQL {
-		return Config{}, fmt.Errorf("DB_TYPE must be %q or %q", DatabaseSQLite, DatabaseMySQL)
+	if value.DatabaseType != DatabaseSQLite {
+		return Config{}, fmt.Errorf("DB_TYPE must be %q", DatabaseSQLite)
 	}
 	if value.DatabaseType == DatabaseSQLite && strings.TrimSpace(value.SQLitePath) == "" {
 		return Config{}, errors.New("SQLITE_PATH is required when DB_TYPE=sqlite")

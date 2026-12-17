@@ -115,9 +115,6 @@ func TestDurableIPSecurityConcurrentAccountingPoliciesAndSummary(t *testing.T) {
 
 func TestSecurityAuditFailureRollsBackPolicy(t *testing.T) {
 	db := database(t)
-	if db.Backend() != "sqlite" {
-		t.Skip("SQLite audit trigger failure injection")
-	}
 	repo := db.Security()
 	ctx := context.Background()
 	sqlDB := db.(interface{ Database() *sql.DB }).Database()

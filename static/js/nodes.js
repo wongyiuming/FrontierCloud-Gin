@@ -1,4 +1,4 @@
-/* Admin node operations: Storage, Backup and connection state. */
+/* Admin node operations: ingress, fleet status and node controls. */
 (() => {
     const $ = id => document.getElementById(id);
     const panel = $('nodesPanel');
@@ -6,10 +6,16 @@
 
     let refreshTimer = null;
     let refreshQueue = Promise.resolve();
+    let refreshGeneration = 0;
+    let inventory = [];
+    let retirementInventoryAvailable = false;
     const certificateViews = new Map();
     const retirementViews = new Map();
     const expandedNodes = new Set();
-    const setStatus = text => { $('nodeOperationStatus').textContent = text || ''; };
+    const expandedOperations = new Set();
+    const modulePanels = [panel, $('nodeRoutingPanel')].filter(Boolean);
+    const setStatus = text => { for (const id of ['nodeOperationStatus','nodeRoutingStatus']) if ($(id)) $(id).textContent = text || ''; };
+    $('nodeRoutingContent')?.append(panel.querySelector('.node-ingress-card'));
     const visible = (id, show) => $(id).classList.toggle('hidden', !show);
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const gib = value => `${(Number(value || 0) / 1073741824).toFixed(2)} GiB`;
@@ -21,7 +27,6 @@
         return `${Math.round(bytes)} B`;
     };
     const localTime = stamp => stamp ? new Date(Number(stamp) * 1000).toLocaleString() : '从未';
-    const shortId = value => value ? String(value).slice(0, 12) : '-';
     const post = (path, value = {}) => api(`/api/v1/media/admin/nodes${path}`, {
         method: 'POST', headers: requestHeaders(), body: JSON.stringify(value),
     });
@@ -80,6 +85,63 @@
 
     function pill(text, tone = 'muted') { return make('span', `node-pill ${tone}`, text); }
 
+    function nodeHeading(kind, name, detail, memberId) {
+        const identity = make('div', 'node-card-identity');
+        const icon = make('span', `node-type-icon ${kind}`, {local: '本', follower: '存'}[kind]);
+        icon.setAttribute('aria-hidden', 'true');
+        const title = make('div', 'node-card-title');
+        title.append(make('strong', '', name));
+        if (detail) title.append(make('small', '', detail));
+        if (memberId) title.append(make('small', 'node-member-id', `NodeID ${memberId}`));
+        identity.append(icon, title);
+        return identity;
+    }
+
+    function nodeConnection(relation, observed) {
+        const connection = observed?.connection || {};
+        const status = connection.status || relation?.status;
+        const latency = Number(connection.current_rtt_ms ?? relation?.rtt_ms);
+        const retirement = relation?.state === 'retiring' ? '退役中' : relation?.state === 'revoked' ? (relation.summary?.retirement?.completed_at ? '已退役' : '已撤销') : '';
+        return {
+            category: retirement ? 'attention' : status === 'online' ? 'ready' : status === 'offline' ? 'offline' : 'attention',
+            label: retirement || ({online: '在线', offline: '离线', degraded: '降级', pending: '等待连接'}[status] || '状态待确认'),
+            latency: Number.isFinite(latency) && latency > 0 ? `${latency} ms` : '未测得',
+        };
+    }
+
+    function filterInventory() {
+        const term = ($('nodeInventorySearch').value || '').trim().toLowerCase();
+        const kind = $('nodeInventoryType').value || 'all';
+        const status = $('nodeInventoryStatus').value || 'all';
+        let shown = 0;
+        for (const item of inventory) {
+            item.row.hidden = (kind !== 'all' && item.kind !== kind) ||
+                (status !== 'all' && item.status !== status) || !item.text.includes(term);
+            if (!item.row.hidden) shown++;
+        }
+        const count = $('nodeInventoryCount');
+        const text = `显示 ${shown} / ${inventory.length} 个节点`;
+        if (count.textContent !== text) count.textContent = text;
+        const empty = $('nodeInventoryEmpty');
+        empty.hidden = shown !== 0;
+        if (shown === 0) {
+            empty.textContent = term || kind !== 'all' || status !== 'all' ? '没有符合条件的节点，请调整筛选' : '当前没有节点可显示';
+        }
+    }
+
+    function addInventoryRow(row, kind, status, ...search) {
+        inventory.push({row, kind, status, text: search.filter(Boolean).join(' ').toLowerCase()});
+        $('nodeRelationships').append(row);
+    }
+
+    function renderIngress(node, routing) {
+        const address = routing?.ingress?.public_origin;
+        $('nodeIngressAddress').textContent = address || '—';
+        $('nodeIngressStatus').textContent = address
+            ? (routing.ingress.generation ? `路由版本 ${routing.ingress.generation}` : '入口已登记')
+            : node.role === 'Master' ? '入口状态暂不可用' : node.role === 'Follower' ? '公共入口由主站管理' : '当前为单机模式';
+    }
+
     function kv(items) {
         const grid = make('div', 'node-kv');
         for (const [label, value] of items) grid.append(make('span', '', label), make('span', '', String(value)));
@@ -112,129 +174,27 @@
         const result = make('button', className, label);
         result.type = 'button';
         if (title) result.title = title;
-        result.onclick = () => action(work);
+        result.onclick = async () => {
+            if (result.disabled) return;
+            result.disabled = true;
+            try { await action(work); }
+            finally { result.disabled = false; }
+        };
         return result;
     }
 
     async function loadData() {
         const node = await api('/api/v1/media/admin/nodes');
+        retirementInventoryAvailable = node.retirement_inventory_available === true;
         let observability = {members: [], relationships: []};
         try { observability = await api('/api/v1/media/admin/nodes/observability'); }
         catch (error) { console.warn('node observability unavailable', error); }
-        const s3 = node.role === 'Master' ? await api('/api/v1/media/admin/nodes/s3') : {members: []};
-        return {node, observability, s3: Array.isArray(s3) ? s3 : (s3.members || s3.items || [])};
-    }
-
-    function s3Request(path, method, body) {
-        return api('/api/v1/media/admin/nodes/s3' + path, {
-            method, headers: requestHeaders(), body: JSON.stringify(body),
-        });
-    }
-
-    function s3Form(member = null, recovery = false) {
-        const form = make('form', 'node-s3-form');
-        const fields = {};
-        const field = (name, label, type = 'text', value = '', required = false) => {
-            const wrapper = make('label', 'node-s3-field', label);
-            const input = make('input'); input.type = type; input.value = value;
-            input.required = required; input.autocomplete = 'off';
-            input.setAttribute('aria-label', label);
-            fields[name] = input; wrapper.append(input); form.append(wrapper);
-            return input;
-        };
-        if (!recovery) {
-            field('name', '显示名称', 'text', member?.name || '', true).maxLength = 100;
-            field('endpoint', 'HTTPS 服务地址', 'url', member?.location?.endpoint || '', true);
-            field('bucket', '存储桶', 'text', member?.location?.bucket || '', true);
-            field('region', '区域', 'text', member?.location?.region || '', true);
-            field('prefix', '对象前缀', 'text', member?.location?.prefix || '');
-            const styleLabel = make('label', 'node-s3-field', '寻址方式');
-            const style = make('select'); fields.style = style;
-            for (const [value, label] of [['auto', '自动'], ['path', '路径'], ['virtual', '虚拟主机']]) {
-                const option = make('option', '', label); option.value = value; style.append(option);
-            }
-            style.value = member?.location?.style || 'auto'; styleLabel.append(style); form.append(styleLabel);
-            const capacity = field('capacity', '分配配额（GiB）', 'number', String((member?.allocated_bytes || 1073741824) / 1073741824), true);
-            capacity.min = '1'; capacity.max = '10240'; capacity.step = '0.01';
-            const enabledLabel = make('label', 'node-s3-enabled');
-            const enabled = make('input'); enabled.type = 'checkbox'; enabled.checked = Boolean(member?.storage_enabled);
-            fields.enabled = enabled; enabledLabel.append(enabled, document.createTextNode('允许新上传（需先通过检查）')); form.append(enabledLabel);
+        let routing = null;
+        if (node.role === 'Master') {
+            try { routing = await api('/api/v1/media/admin/nodes/public-routing'); }
+            catch (error) { console.warn('public routing unavailable', error); }
         }
-        field('access_key', member && !recovery ? 'Access Key（留空保留）' : 'Access Key', 'password', '', !member || recovery);
-        field('secret_key', member && !recovery ? 'Secret Key（留空保留）' : 'Secret Key', 'password', '', !member || recovery);
-        field('session_token', '临时会话令牌（可选）', 'password');
-        field('expires_at', '临时凭据到期时间（可选）', 'datetime-local');
-        form.append(make('p', 'node-note', recovery
-            ? '此凭据只用于清理未决对象，不恢复新写入。密钥不会显示或回填。'
-            : '密钥仅提交时发送，不会显示或回填。容量是项目配额；供应商物理容量与外部流量未知。'));
-        const submit = make('button', 'apply', recovery ? '提交清理凭据' : member ? '保存 S3 配置' : '添加 S3 存储');
-        submit.type = 'submit'; form.append(submit);
-        form.onsubmit = event => {
-            event.preventDefault();
-            const credentialsPresent = Boolean(fields.access_key.value || fields.secret_key.value || fields.session_token.value || fields.expires_at.value);
-            if (credentialsPresent && (!fields.access_key.value || !fields.secret_key.value)) {
-                setStatus('请完整填写 Access Key 和 Secret Key'); return;
-            }
-            const credentials = credentialsPresent ? {access_key: fields.access_key.value, secret_key: fields.secret_key.value,
-                session_token: fields.session_token.value, expires_at: fields.expires_at.value ? Math.floor(new Date(fields.expires_at.value).getTime() / 1000) : 0} : null;
-            if (credentials && !Number.isSafeInteger(credentials.expires_at)) {
-                setStatus('凭据到期时间无效'); return;
-            }
-            const payload = recovery ? {revision: member.revision, credentials} : {
-                ...(member ? {revision: member.revision} : {}), name: fields.name.value.trim(),
-                location: {endpoint: fields.endpoint.value.trim(), bucket: fields.bucket.value.trim(), region: fields.region.value.trim(), prefix: fields.prefix.value.trim(), style: fields.style.value},
-                allocated_bytes: Math.round(Number(fields.capacity.value) * 1073741824), enabled: fields.enabled.checked,
-                ...(credentials ? {credentials} : {}),
-            };
-            submit.disabled = true;
-            // Clear the live password inputs immediately. API responses never populate them.
-            for (const name of ['access_key', 'secret_key', 'session_token']) fields[name].value = '';
-            action(async () => {
-                await s3Request(member ? `/${encodeURIComponent(member.member_id)}${recovery ? '/recovery-credentials' : ''}` : '', recovery ? 'POST' : member ? 'PATCH' : 'POST', payload);
-                return recovery ? '清理凭据已提交；未决状态将持续保留至核验完成' : 'S3 配置已保存；新配置需通过连通性检查后启用';
-            }).finally(() => { submit.disabled = false; });
-        };
-        return form;
-    }
-
-    function s3Card(member) {
-        const row = make('tr', 'node-card-row'), cell = make('td'); cell.colSpan = 4;
-        const card = make('article', 'node-card'), header = make('header', 'node-card-header');
-        const title = make('div', 'node-card-title');
-        title.append(make('strong', '', member.name || member.location?.bucket || 'S3 存储'), make('small', '', member.location?.endpoint || '地址不可用'));
-        const badges = make('div', 'node-card-badges');
-        const state = member.cleanup_only ? '仅清理' : member.probe_state === 'ready' ? '检查通过' : member.probe_state === 'running' ? '检查中' : '待检查';
-        badges.append(pill('S3', 'muted'), pill(member.storage_enabled ? '已启用' : '未启用', member.storage_enabled ? 'good' : 'muted'), pill(state, member.cleanup_only ? 'warn' : 'muted'));
-        header.append(title, badges);
-        collapsibleNodeCard(card, header, member.member_id,
-            `已使用 / 已分配 ${gib(member.used_bytes)} / ${gib(member.allocated_bytes)} · 预留 ${gib(member.reserved_bytes)} · 物理容量未知`, () => {
-                const details = make('div', 'node-s3-details');
-                details.append(kv([['存储桶', member.location?.bucket || '-'], ['对象前缀', member.location?.prefix || '/'], ['外部流量', '未知'], ['凭据到期', member.credential_expires_at ? localTime(member.credential_expires_at) : '长期凭据'], ['状态', member.error_code || state]]));
-                const actions = make('div', 'node-card-actions');
-                actions.append(button('检查连接与读写', async () => {
-                    const result = await s3Request(`/${encodeURIComponent(member.member_id)}/test`, 'POST', {revision: member.revision});
-                    return result.cleanup_uncertain ? '检查结果包含未决清理，请保留配置并等待核验' : '连通性检查已完成，请查看最新状态';
-                }, 'apply'), button('移除配置', async () => {
-                    if (!window.confirm('仅在没有对象、上传和未决清理时移除此 S3 配置？')) return '已保留配置';
-                    await s3Request(`/${encodeURIComponent(member.member_id)}`, 'DELETE', {revision: member.revision});
-                    return 'S3 配置已移除';
-                }, 'danger'));
-                details.append(actions);
-                const configure = make('details'); configure.append(make('summary', '', '配置与凭据'), s3Form(member)); details.append(configure);
-                const recovery = make('details'); recovery.append(make('summary', '', '未决清理凭据'), s3Form(member, true)); details.append(recovery);
-                return [details];
-            });
-        cell.append(card); row.append(cell); return row;
-    }
-
-    function s3Creation(master) {
-        let section = $('nodeS3Creation');
-        if (!section) {
-            section = make('details', 'node-pairing-details'); section.id = 'nodeS3Creation';
-            section.append(make('summary', '', '添加 S3 存储'), s3Form());
-            panel.querySelector('.nodes-table-scroll').after(section);
-        }
-        section.hidden = !master;
+        return {node, observability, routing};
     }
 
     function ensureOverview() {
@@ -265,15 +225,14 @@
             return;
         }
         const pool = node.storage_pool || {};
-        const followers = (observed.members || []).filter(item => item.member_kind === 'Follower');
-        const online = followers.filter(item => item.connection?.status === 'online').length;
-        const backupEnabled = followers.filter(item => item.backup?.enabled).length;
-        const backupHealthy = followers.filter(item => item.backup?.health === 'healthy').length;
+        const members = new Map((observed.members || []).map(item => [item.member_id, item]));
+        const relations = new Map((node.relationships || []).map(item => [item.relationship_id, item]));
+        const followers = (pool.members || []).filter(item => item.member_kind === 'Follower');
+        const online = followers.filter(item => nodeConnection(relations.get(item.relationship_id), members.get(item.member_id)).category === 'ready').length;
         const poolFacts = storageFacts(pool);
         overview.append(
-            overviewCard('存储节点', `${online} / ${followers.length}`, online === followers.length ? '全部在线' : '存在离线或降级节点', 'good'),
+            overviewCard('原生存储节点', `${online} / ${followers.length}`, !followers.length ? '尚未配对存储节点' : online === followers.length ? '全部在线' : '存在离线或待确认节点', online === followers.length ? 'good' : 'compute'),
             overviewCard('Storage', physicalStorageText(poolFacts), `${poolFacts.physicalKnown ? '物理 used / all · ' : ''}已使用 / 已分配 ${gib(poolFacts.used)} / ${gib(poolFacts.allocated)}`, 'storage'),
-            overviewCard('Backup', `${backupHealthy} / ${backupEnabled}`, backupEnabled ? '健康 / 已启用备份节点' : '尚未启用备份节点', 'backup'),
         );
     }
 
@@ -294,6 +253,15 @@
             ['连续失败', connection.failures ?? relation?.failures ?? 0],
             ['历史恢复', connection.recoveries ?? relation?.recoveries ?? 0],
         ]));
+        const usage = observed?.observed?.host_usage;
+        if (usage) {
+            const facts = [];
+            if (Number.isInteger(usage.cpu_percent)) facts.push(['整机 CPU', `${usage.cpu_percent}%`]);
+            if (Number.isSafeInteger(usage.memory_used_bytes) && usage.memory_total_bytes > 0) {
+                facts.push(['整机内存（已用 / 总量）', `${gib(usage.memory_used_bytes)} / ${gib(usage.memory_total_bytes)}`]);
+            }
+            if (facts.length) section.append(kv(facts));
+        }
         section.append(make('div', 'node-note', state === 'local' ? 'Master Local 是本机资源。' : 'RTT 是 Master 到该节点 HTTPS 控制面的往返时间。'));
         return section;
     }
@@ -311,27 +279,6 @@
         return section;
     }
 
-    function backupPanel(member, observed) {
-        const backup = observed?.backup || member.backup || {};
-        const health = backup.health || 'disabled';
-        const labels = {healthy: 'Healthy', running: 'Backing up', failed: 'Failed', stale: 'Stale', 'waiting-first-backup': 'Waiting first backup', disabled: 'Disabled'};
-        const tone = health === 'healthy' ? 'good' : (health === 'running' || health === 'waiting-first-backup' ? 'warn' : (health === 'failed' || health === 'stale') ? 'bad' : 'muted');
-        const section = make('section', 'node-resource-panel backup');
-        const heading = make('div', 'node-resource-heading');
-        heading.append(make('strong', '', 'Backup'), pill(labels[health] || backup.raw_state || 'Unknown', tone));
-        section.append(heading, make('div', 'node-metric-primary', backup.last_success ? relativeTime(backup.last_success) : (backup.enabled ? '尚未成功' : '未启用')), kv([
-            ['最近成功', localTime(backup.last_success)],
-            ['距今', backup.last_success ? duration(backup.lag_seconds) : '-'],
-            ['最近大小', backup.last_size_bytes ? dataSize(backup.last_size_bytes) : '-'],
-            ['恢复点', `${backup.recovery_points || 0} 个`],
-            ['最近尝试', backup.last_attempt ? `${localTime(backup.last_attempt)} · ${backup.last_attempt_state || '-'}` : '-'],
-            ['下次计划', backup.next_due ? `${localTime(backup.next_due)} · ${relativeTime(backup.next_due)}` : '-'],
-            ['最近校验', backup.checksum ? `SHA256 ${shortId(backup.checksum)}…` : '-'],
-        ]), syncLine(observed?.sync?.backup || (member.member_kind === 'MasterLocal' ? 'effective' : 'awaiting')),
-        make('div', 'node-note', 'Master 每 24 小时向启用 Backup 的存储节点 写入业务恢复点；失败约 5 分钟后重试。'));
-        return section;
-    }
-
     function configBox(member) {
         const grid = make('div', 'node-config-grid');
         const storageBox = make('div', 'node-config-box');
@@ -346,13 +293,8 @@
         const inputs = make('div', 'node-config-inputs'); inputs.append(capacity, make('span', '', 'GiB 配额'));
         storageBox.append(storageLabel, make('small', '', '关闭后停止新写入；已有数据不会自动迁走。'), inputs);
 
-        const backupBox = make('div', 'node-config-box');
-        const backupEnabled = document.createElement('input');
-        backupEnabled.type = 'checkbox'; backupEnabled.checked = Boolean(member.backup?.enabled);
-        const backupLabel = make('label'); backupLabel.append(backupEnabled, document.createTextNode(' Backup 恢复点'));
-        backupBox.append(backupLabel, make('small', '', 'Master 每 24h 发送业务恢复包；失败后约 5 分钟重试。'));
-        grid.append(storageBox, backupBox);
-        return {grid, storageEnabled, capacity, backupEnabled};
+        grid.append(storageBox);
+        return {grid, storageEnabled, capacity};
     }
 
     async function waitForEffective(memberId, timeoutMs = 75000) {
@@ -362,7 +304,7 @@
             const data = await api('/api/v1/media/admin/nodes/observability');
             const member = (data.members || []).find(item => item.member_id === memberId);
             if (!member) continue;
-            if (member.sync?.storage === 'effective' && member.sync?.backup === 'effective') return `配置已在 存储节点生效 · ${new Date().toLocaleTimeString()}`;
+            if (member.sync?.storage === 'effective') return `配置已在 存储节点生效 · ${new Date().toLocaleTimeString()}`;
             if (member.connection?.status === 'offline') return 'Master 已保存配置，但 存储节点当前离线，尚未生效';
         }
         return 'Master 已保存配置；存储节点尚未在心跳中确认，请检查连接状态';
@@ -376,25 +318,17 @@
                 input.type = 'number'; input.min = '1'; input.max = '10240'; input.style.width = '90px';
                 input.value = String(Math.max(1, Math.ceil(Number(member.allocated_bytes || 0) / 1073741824)));
                 const actions = make('div', 'node-card-actions');
-                actions.append(input, button('更新本机配额', () => post(`/${member.member_id}/resources`, {storage_enabled: true, storage_capacity_gib: Number(input.value), backup_enabled: false}), 'apply'));
+                actions.append(input, button('更新本机配额', () => post(`/${member.member_id}/resources`, {storage_enabled: true, storage_capacity_gib: Number(input.value)}), 'apply'));
                 shell.append(make('div', 'node-note', 'Master Local 是本机固定资源，仅允许调整 Storage 配额。'), actions);
             }
             return shell;
         }
         const config = configBox(member);
         const actions = make('div', 'node-card-actions');
-        const mode = document.createElement('select');
-        mode.setAttribute('aria-label', `${relation.peer_endpoint || '存储节点'} 数据传输模式`);
-        mode.title = 'Relay 由 Master 中转业务数据；Direct 允许数据面直接访问 存储节点。';
-        for (const value of ['Relay', 'Direct']) { const option = document.createElement('option'); option.value = value; option.textContent = value; mode.append(option); }
-        mode.value = relation.mode;
-        if (relation.summary?.storage_transport) { mode.disabled = true; mode.title = '网络部署类型固定：直连使用 443，中继使用通信高端口；切换需要维护期重新部署。'; }
-        mode.onchange = () => action(() => post(`/${relation.relationship_id}/mode`, {mode: mode.value}));
-        actions.append(mode, button('应用资源配置', async () => {
+        actions.append(button('应用资源配置', async () => {
             await post(`/${relation.relationship_id}/resources`, {
                 storage_enabled: config.storageEnabled.checked,
                 storage_capacity_gib: config.storageEnabled.checked ? Number(config.capacity.value) : 0,
-                backup_enabled: config.backupEnabled.checked,
             });
             return await waitForEffective(member.member_id);
         }, 'apply', '只有 存储节点回报的 Observed 配置与 Desired 一致才显示已生效。'));
@@ -405,49 +339,153 @@
     function collapsibleNodeCard(card, header, identity, summary, renderDetails) {
         const details = make('div', 'node-card-details');
         details.id = `node-details-${identity}`;
-        const toggle = make('button', 'node-details-toggle');
-        toggle.type = 'button';
-        toggle.setAttribute('aria-controls', details.id);
+        const toggle = make('span', 'node-details-toggle');
+        toggle.setAttribute('aria-hidden', 'true');
+        header.setAttribute('role', 'button');
+        header.tabIndex = 0;
+        header.setAttribute('aria-controls', details.id);
         let rendered = false;
         const sync = () => {
             const expanded = expandedNodes.has(identity);
-            toggle.textContent = expanded ? '收起' : '展开';
+            toggle.textContent = expanded ? '收起详情' : '查看详情';
             toggle.setAttribute('aria-expanded', String(expanded));
+            header.setAttribute('aria-expanded', String(expanded));
             details.hidden = !expanded;
             if (expanded && !rendered) {
                 details.append(...renderDetails());
                 rendered = true;
             }
         };
-        toggle.onclick = () => {
+        const changeExpanded = () => {
             if (expandedNodes.has(identity)) expandedNodes.delete(identity);
             else expandedNodes.add(identity);
             sync();
         };
-        header.append(toggle);
-        card.append(header, make('p', 'node-card-summary', summary), details);
+        header.onclick = () => {
+            if (window.getSelection()?.toString()) return;
+            changeExpanded();
+        };
+        header.onkeydown = event => {
+            if (event.target !== header || event.repeat || !['Enter', ' '].includes(event.key)) return;
+            event.preventDefault();
+            changeExpanded();
+        };
+        const facts = make('div', 'node-card-summary');
+        for (const [label, value] of summary) {
+            const fact = make('div', 'node-row-fact');
+            fact.append(make('small', '', label), make('strong', '', value));
+            facts.append(fact);
+        }
+        header.append(facts, toggle);
+        card.append(header, details);
         sync();
     }
 
-    function memberCard(member, relation, observed, localCertificate) {
+    function transportPolicyPanel(member, policy, ingress, selectionEnabled = false, targetOrigin = '') {
+        const section = make('section', 'node-resource-panel');
+        const isMaster = member.member_kind === 'MasterLocal';
+        section.append(make('strong', '', '公共资源访问'));
+        const labels = {confirmation_required: '历史设置待确认', retained: '当前入口使用 Local，非入口策略已保留', legacy_confirmed: '历史设置已确认，节点应用尚未验证', blocked: '目标策略待应用或条件未就绪', applied: '节点已确认策略', inactive: '关系未激活'};
+        const applicationLabels = {pending: '等待节点确认', failed: '节点暂不能应用', applied: '节点已确认'};
+        section.append(kv([
+            ['当前入口', ingress?.node_id === member.member_id ? '此节点' : '其他节点'],
+            ['当前有效访问方式', policy.effective_transport || '未知'],
+            ['非入口时的配置策略', policy.configured_transport || '待选择'],
+            ['配置版本', String(policy.revision || 0)],
+            ['节点确认的策略', policy.applied_transport || '尚未验证'],
+            ['节点确认的资源地址', policy.applied_origin || '未适用'],
+            ['节点应用状态', isMaster && policy.state === 'retained' ? (policy.applied_transport ? '本机已确认非入口策略' : '非入口时待确认') : applicationLabels[policy.peer_application_status] || '尚未请求'],
+            ['历史路由模式', policy.legacy_transport || '未适用'],
+            ['状态', labels[policy.state] || '未知'],
+        ]));
+        const mode = make('select');
+        mode.setAttribute('aria-label', '非入口时资源传输策略');
+        if (!policy.configured_transport) {
+            const empty = make('option', '', '请选择'); empty.value = ''; mode.append(empty);
+        }
+        for (const value of ['Direct', 'Relay']) {
+            const option = make('option', '', value); option.value = value; mode.append(option);
+        }
+        mode.value = policy.configured_transport || '';
+        mode.disabled = policy.state === 'inactive';
+        const save = button('保存非入口策略', async () => {
+            if (!mode.value) throw new Error('请选择 Direct 或 Relay');
+            const result = await post(`/public-routing/transport/${encodeURIComponent(member.member_id)}`, {configured_transport: mode.value, revision: policy.revision});
+            if (result.state !== 'blocked') return result.state === 'legacy_confirmed' ? '已确认当前历史策略；节点应用尚未验证' : '策略已保存；请检查当前状态';
+            setStatus('目标策略已保存，等待节点确认');
+            for (let attempt = 0; attempt < 10; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, 2000));
+                const routing = await api('/api/v1/media/admin/nodes/public-routing');
+                const current = (routing.native_transport_policies || []).find(item => item.member_id === member.member_id);
+                if (!current || current.revision !== result.revision) return '策略已变更，请检查当前状态';
+                if (current.state === 'applied') return '节点已确认目标策略';
+                if (current.peer_application_status === 'failed') return '节点暂不能应用目标策略，请检查节点状态';
+            }
+            return '目标策略已保存，节点尚未确认，请检查节点状态';
+        }, 'apply');
+        save.disabled = policy.state === 'inactive';
+        section.append(mode, save, make('p', 'node-note', isMaster
+            ? '保存策略不会更改当前路径或启用其他入口。'
+            : '节点确认表示节点接受了策略；实际访问方式及链路验证仍需分别确认。'));
+        if (!isMaster) {
+            const check = button('检查入口候选', async () => {
+                const result = await post(`/public-routing/candidates/${encodeURIComponent(member.member_id)}/check`, {});
+                return result.selection_enabled
+                    ? `候选 ${result.origin} 的身份和代理链检查通过；可以显式选择公共入口`
+                    : `候选 ${result.origin} 的身份和代理链检查通过；完整能力验证及入口选择尚未开放`;
+            });
+            check.disabled = policy.state === 'inactive';
+            section.append(check);
+        }
+        const selectIngress = make('button', '', '选择为公共入口');
+        selectIngress.type = 'button';
+        selectIngress.disabled = !selectionEnabled || !ingress?.generation || !ingress.public_origin || !targetOrigin || ingress.node_id === member.member_id || policy.state === 'inactive';
+        selectIngress.onclick = async () => {
+            if (selectIngress.disabled || !window.confirm(`确认切换公共入口？\n\n当前入口 ${ingress.public_origin}\n目标入口 ${targetOrigin}`)) return;
+            selectIngress.disabled = true;
+            try {
+                await action(async () => {
+                    const result = await post('/public-routing/select', {member_id: member.member_id, generation: ingress.generation, public_origin: targetOrigin});
+                    return `已选择公共入口 ${result.public_origin}`;
+                });
+            } finally { selectIngress.disabled = false; }
+        };
+        section.append(selectIngress);
+        if (!selectionEnabled) section.append(make('p', 'node-note', '入口选择等待完整能力验证。'));
+        return section;
+    }
+
+    function memberCard(member, relation, observed, localCertificate, ingress) {
         const row = document.createElement('tr'); row.className = 'node-card-row';
-        const cell = document.createElement('td'); cell.colSpan = 4;
+        const cell = document.createElement('td');
         const card = make('article', 'node-card');
         const header = make('header', 'node-card-header');
-        const title = make('div', 'node-card-title');
-        title.append(make('strong', '', member.member_kind === 'MasterLocal' ? 'Master Local' : relation?.peer_endpoint || '存储节点'), make('small', '', member.member_kind === 'MasterLocal' ? '本机资源' : member.transport || relation?.mode || 'Storage'));
-        if (member.member_kind === 'Follower') title.append(make('small', 'node-member-id', `NodeID ${member.member_id || '未知'}`));
+        const local = member.member_kind === 'MasterLocal';
+        const endpoint = relation?.peer_endpoint;
+        const name = member.name || relation?.summary?.servername;
+        const connection = nodeConnection(relation, observed);
+        const transport = member.transport || relation?.mode || 'Local';
+        const transportTone = {direct: 'transport-direct', relay: 'transport-relay'}[transport.toLowerCase()] || 'muted';
         const badges = make('div', 'node-card-badges');
-        badges.append(pill(member.member_kind === 'MasterLocal' ? 'LOCAL' : String(relation?.status || 'UNKNOWN').toUpperCase(), member.member_kind === 'MasterLocal' ? 'info' : relation?.status === 'online' ? 'good' : 'bad'), pill(member.transport || relation?.mode || 'Local', 'muted'));
-        header.append(title, badges);
+        badges.append(pill(local ? '本机' : connection.label, local ? 'info' : connection.category === 'ready' ? 'good' : connection.category === 'offline' ? 'bad' : 'warn'), pill(transport, transportTone));
+        if (ingress?.node_id === member.member_id) badges.append(pill('当前入口', 'info'));
+        header.append(nodeHeading(local ? 'local' : 'follower', local ? 'Master Local' : name || endpoint || '存储节点',
+            local ? '主站本机存储' : name && endpoint ? endpoint : '', local ? '' : member.member_id), badges);
         const facts = storageFacts(observed?.storage || member);
-        collapsibleNodeCard(card, header, member.member_id, `已使用 / 已分配 ${gib(facts.used)} / ${gib(facts.allocated)} · Backup ${member.backup?.enabled ? '已启用' : '未启用'}`, () => {
+        collapsibleNodeCard(card, header, member.member_id, [
+            ['控制面 RTT', local ? '本机' : connection.latency], ['已使用 / 已分配', `${gib(facts.used)} / ${gib(facts.allocated)}`],
+        ], () => {
             const grid = make('div', 'node-card-grid');
-            grid.append(connectionPanel(relation, observed), storagePanel(member, observed), backupPanel(member, observed));
-            if (localCertificate && member.member_kind === 'MasterLocal') grid.append(certificatePanel(localCertificate));
+            grid.append(connectionPanel(relation, observed), storagePanel(member, observed));
+            if (local || relation?.state === 'active') {
+                const settings = make('section', 'node-resource-panel');
+                settings.append(make('strong', '', '资源配置'), controls(member, relation));
+                grid.append(settings);
+            }
+            if (local && localCertificate) grid.append(certificatePanel(localCertificate));
             if (relation?.direction === 'downstream' && relation.state === 'active') grid.append(certificatePanel(relation));
             if (relation?.direction === 'downstream' && ['active', 'retiring', 'revoked'].includes(relation.state)) grid.append(retirementPanel(member, relation));
-            return [grid, controls(member, relation)];
+            return [grid];
         });
         cell.append(card); row.append(cell);
         return row;
@@ -461,7 +499,11 @@
             return section;
         }
         section.append(make('strong', '', '退役检查'));
-        section.append(make('p', 'node-note', '盘点资源、事务与备份。检查完成后仍需最终复核；不会撤销节点或删除磁盘。'));
+        if (!retirementInventoryAvailable) {
+            section.append(make('p', 'node-note', '当前部署尚不支持完整退役盘点，检查与退役暂不可用。请保留节点及数据；未知文件不能作为清理依据。'));
+            return section;
+        }
+        section.append(make('p', 'node-note', '盘点资源和未完成的事务。检查完成后仍需最终复核；不会撤销节点或删除磁盘。'));
         if (relation.state === 'retiring') section.append(make('p', 'node-note', '退役正在对账：持久写入隔离已生效，重启后仍保留。处理阻断项后重试完成退役。'));
         const saved = retirementViews.get(relation.relationship_id);
         if (saved) {
@@ -479,21 +521,12 @@
                 const list = make('ul');
                 const steps = {
                     finish_or_reconcile_worker_jobs: '完成或对账后台任务及其有效执行租约。',
-                    migrate_or_resolve_media: '迁移受管理媒体，或通过业务恢复流程对账。',
-                    migrate_or_resolve_recordings: '迁移录音，或处理未完成录音事务。',
+                    resolve_media: '迁移受管理媒体，或通过业务恢复流程对账。',
+                    resolve_recordings: '迁移录音，或处理未完成录音事务。',
                     finish_or_cancel_uploads: '等待上传安全完成，或取消未完成上传。',
                     reconcile_used_and_reserved_bytes: '核对已用容量、预留容量及对应业务事务。',
-                    finish_or_resolve_migration: '完成迁移，或处理失败、取消和清理待办。',
-                    wait_for_or_resolve_migration_runner: '等待迁移执行租约结束，或通过任务控制完成对账。',
-                    reconcile_terminal_task_unit_and_object_rosters: '核对终态任务、归属单元和对象清单的数量、字节及完成回执。',
-                    reconcile_task_scope_receipts: '核对迁移范围锁与双方完成回执。',
-                    reconcile_task_reservations: '核对迁移预留与清理回执。',
                     wait_for_or_resolve_read_dependencies: '等待有效读取结束，再重新检查。',
-                    retain_or_replace_verified_recovery_points: '保留备份，或验证满足保留要求的替代恢复点。',
-                    reconcile_receiving_or_orphan_backup_material: '核对接收中的备份和残留备份分块。',
                     finish_native_file_recovery: '完成节点文件事务恢复。',
-                    reconcile_peer_task_and_file_receipts: '核对节点任务、文件事务与双方回执。',
-                    verify_replacement_backup_and_stop_delivery: '验证替代备份，并停止向待退役节点继续投递。',
                     restore_connectivity_for_final_reconciliation: '恢复节点连接后执行最终对账。',
                 };
                 const add = (label, count, samples, advice) => {
@@ -507,9 +540,8 @@
                 }
                 for (const concern of (report.concerns || []).slice(0, 64)) {
                     let advice = '核对对象与未完成事务，处理后重新检查。不要直接删除未知文件。';
-                    if (concern.code.includes('backup')) advice = '先验证替代恢复点与保留要求，再处理备份资源。';
-                    else if (concern.code.includes('missing')) advice = '核对挂载和原始数据；缺失文件需要恢复或人工对账。';
-                    else if (concern.code.startsWith('physical_managed_')) advice = '受管理资源需通过迁移或业务事务处理。';
+                    if (concern.code.includes('missing')) advice = '核对挂载和原始数据；缺失文件需要恢复或人工对账。';
+                    else if (concern.code.startsWith('physical_managed_')) advice = '请通过业务操作处理节点上的受管理资源。';
                     add(concern.code, concern.count, concern.samples, advice);
                 }
                 section.append(list);
@@ -618,8 +650,9 @@
         return '已下载此节点的证书及私钥 PEM 文件';
     }
 
-    function renderRows(node, observed, s3) {
+    function renderRows(node, observed, routing) {
         const body = $('nodeRelationships'); body.replaceChildren();
+        inventory = [];
         const localCertificate = node.certificate ? {local: true, relationship_id: node.node_id, summary: {certificate: node.certificate}} : null;
         const relations = new Map();
         for (const relation of node.relationships || []) {
@@ -634,41 +667,74 @@
         const observedMembers = new Map((observed.members || []).map(item => [item.member_id, item]));
         if (node.storage_pool) {
             for (const member of node.storage_pool.members || []) {
-                if (member.member_id === 'auto' || member.member_kind === 'Auto' || member.member_kind === 'S3') continue;
-                body.append(memberCard(member, memberRelation(member), observedMembers.get(member.member_id), localCertificate));
+                if (member.member_id === 'auto' || member.member_kind === 'Auto') continue;
+                const relation = memberRelation(member);
+                const observation = observedMembers.get(member.member_id);
+                const local = member.member_kind === 'MasterLocal';
+                const row = memberCard(member, relation, observation, localCertificate, routing?.ingress);
+                addInventoryRow(row, local ? 'local' : 'follower', local ? 'ready' : nodeConnection(relation, observation).category,
+                    local ? 'Master Local 本机' : member.member_id, member.name, relation?.summary?.servername, relation?.peer_endpoint, local ? node.endpoint : '');
             }
-
         }
-        for (const member of s3) body.append(s3Card(member));
+        renderRoutingCards(node, routing, memberRelation);
         if (localCertificate && !(node.storage_pool?.members || []).some(member => member.member_kind === 'MasterLocal')) {
-            const row = make('tr', 'node-card-row'), cell = make('td'); cell.colSpan = 4;
+            const row = make('tr', 'node-card-row'), cell = make('td');
             const card = make('article', 'node-card');
             const header = make('header', 'node-card-header');
-            const title = make('div', 'node-card-title');
-            title.append(make('strong', '', `${node.role} · ${node.endpoint || '本机证书'}`));
-            if (node.role === 'Follower') title.append(make('small', 'node-member-id', `NodeID ${node.node_id || '未知'}`));
-            header.append(title);
-            collapsibleNodeCard(card, header, node.node_id, '本机证书', () => {
+            header.append(nodeHeading('local', node.endpoint || '当前节点', node.role, node.role === 'Follower' ? node.node_id : ''),
+                make('div', 'node-card-badges'));
+            collapsibleNodeCard(card, header, node.node_id, [['可查看', '本机证书']], () => {
                 const grid = make('div', 'node-card-grid'); grid.append(certificatePanel(localCertificate)); return [grid];
             });
-            cell.append(card); row.append(cell); body.append(row);
+            cell.append(card); row.append(cell);
+            addInventoryRow(row, 'local', 'ready', node.endpoint, node.role, node.role === 'Follower' ? node.node_id : '', '本机');
         }
-
+        filterInventory();
     }
 
+    function renderRoutingCards(node, routing, memberRelation) {
+        $('nodeRoutingCards')?.remove();
+        const list = make('div', 'node-module-list');
+        list.id = 'nodeRoutingCards';
+        $('nodeRoutingContent')?.append(list);
+        const policies = new Map((routing?.native_transport_policies || []).map(item => [item.member_id,item]));
+        function append(member, build) {
+            const box = make('details', 'node-module-card');
+            const summary = make('summary');
+            const relation = memberRelation(member);
+            const name = member.name || relation?.summary?.servername || (member.member_kind === 'MasterLocal' ? '主站本机' : '存储节点');
+            summary.textContent = `${name} · ${relation?.peer_endpoint || routing?.master_public_origin || ''} · ID ${member.member_id}`;
+            box.append(summary);
+            let rendered = false;
+            const stateKey = member.member_id;
+            box.ontoggle = () => {
+                if (box.open) expandedOperations.add(stateKey); else expandedOperations.delete(stateKey);
+                if (box.open && !rendered) { const content=make('div','node-card-grid'); content.append(...build()); box.append(content); rendered=true; }
+            };
+            box.open = expandedOperations.has(stateKey);
+            list.append(box);
+        }
+        for (const member of node.storage_pool?.members || []) {
+            if (member.member_kind === 'Auto' || member.member_id === 'auto') continue;
+            const relation=memberRelation(member), policy=policies.get(member.member_id);
+            if (policy) append(member, () => [transportPolicyPanel(member,policy,routing?.ingress,routing?.selection_enabled,member.member_kind==='MasterLocal'?routing?.master_public_origin:relation?.summary?.public_ingress_candidate_origin)]);
+        }
+    }
     async function refresh() {
+        const generation = ++refreshGeneration;
         const current = refreshQueue.then(async () => {
-            const {node, observability, s3} = await loadData();
+            const {node, observability, routing} = await loadData();
+            if (generation !== refreshGeneration) return;
             $('nodeIdentity').textContent = `${node.role} · ${node.app_version} / v${node.protocol}${node.endpoint ? ' · ' + node.endpoint : ''}`;
             visible('nodePromotion', node.role === 'Standalone'); visible('nodePairing', node.role !== 'Standalone');
-            visible('nodeImportPair', node.role === 'Master'); visible('nodeReinitialize', node.role !== 'Standalone');
+            visible('nodeImportPair', node.role === 'Master'); visible('nodeReinitialize', node.reinitialize_available === true);
             $('nodePairPackage').readOnly = false;
             const role = $('nodeRole'), capacity = $('masterLocalCapacity'); capacity.disabled = role.value !== 'Master'; role.onchange = () => { capacity.disabled = role.value !== 'Master'; };
+            renderIngress(node, routing);
             renderOverview(node, observability);
             const pool = node.storage_pool;
             $('storagePoolSummary').textContent = pool ? `Storage Pool · ${storageText(pool)}` : `${node.role} · 资源策略由 Master 管理`;
-            renderRows(node, observability, s3);
-            s3Creation(node.role === 'Master');
+            renderRows(node, observability, routing);
         });
         refreshQueue = current.catch(() => {}); return current;
     }
@@ -676,13 +742,20 @@
     function startAutoRefresh() {
         if (refreshTimer) return;
         refreshTimer = setInterval(() => {
-            if (panel.classList.contains('expanded') && !panel.contains(document.activeElement)) refresh().catch(error => setStatus(error.message));
+            const active = document.activeElement;
+            const editing = active && (active.matches('input, select, textarea') || active.isContentEditable)
+                && !['nodeInventorySearch', 'nodeInventoryType', 'nodeInventoryStatus'].includes(active.id)
+                && modulePanels.some(item => item.contains(active));
+            if (modulePanels.some(item => item.classList.contains('expanded')) && !editing) refresh().catch(error => setStatus(error.message));
         }, 10000);
     }
     function stopAutoRefresh() { if (refreshTimer) clearInterval(refreshTimer); refreshTimer = null; }
 
     $('nodesRefresh').onclick = () => action(async () => {}, '已刷新');
-    panel.querySelector('.module-heading').addEventListener('click', () => { if (panel.classList.contains('expanded')) { refresh().catch(error => setStatus(error.message)); startAutoRefresh(); } else stopAutoRefresh(); });
+    $('nodeInventorySearch').oninput = filterInventory;
+    $('nodeInventoryType').onchange = filterInventory;
+    $('nodeInventoryStatus').onchange = filterInventory;
+    for (const item of modulePanels) item.querySelector('.module-heading').addEventListener('click', () => { if (item.classList.contains('expanded')) { refresh().catch(error => setStatus(error.message)); startAutoRefresh(); } else if (!modulePanels.some(other => other.classList.contains('expanded'))) stopAutoRefresh(); });
     $('nodePromotion').onsubmit = event => { event.preventDefault(); const role = $('nodeRole').value; action(() => post('/promote', {role, endpoint: $('nodeEndpoint').value, local_capacity_gib: role === 'Master' ? Number($('masterLocalCapacity').value) : null})); };
     $('nodeImportPair').onclick = () => action(() => post('/pair', {package: JSON.parse($('nodePairPackage').value)}));
     $('nodeReinitialize').onsubmit = event => { event.preventDefault(); action(() => post('/reinitialize', {confirmation: $('nodeResetConfirmation').value})); };
