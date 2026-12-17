@@ -229,6 +229,32 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
         upload_id: id, storage_member_id: member, parent_path: folder, filename,
         cipher_sha256: digest, encryption: encrypted.encryption, preparation_token: encrypted.preparation_token,
     };
+    async function waitForConnection() {
+        onStage('上传状态未确认，请保持页面打开，网络恢复后继续');
+        await new Promise(resolve => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = '继续核对原任务';
+            button.onclick = () => {
+                if (window.navigator?.onLine === false) return;
+                button.remove();
+                uploadInterrupted = false;
+                resolve();
+            };
+            $('uploadProgress').append(button);
+        });
+    }
+    async function retainOnDisconnect(operation) {
+        for (;;) {
+            try { return await operation(); }
+            catch (error) {
+                if (!uploadInterrupted && window.navigator?.onLine !== false &&
+                    !['TypeError', 'AbortError', 'TimeoutError'].includes(error.name) &&
+                    error.status !== 408 && !(error.status >= 500)) throw error;
+                await waitForConnection();
+            }
+        }
+    }
     let ticket, uncertain = false;
     for (let retry = 0; ; retry++) {
         if (!uncertain) check();
@@ -249,19 +275,7 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
                     if (ticket?.upload_id) break;
                 } catch (_) { /* Absence and temporary failures both allow an identical replay. */ }
                 if (retry >= 3 || uploadInterrupted) {
-                    onStage('上传预留状态未确认，请保持页面打开，网络恢复后继续');
-                    await new Promise(resolve => {
-                        const button = document.createElement('button');
-                        button.type = 'button';
-                        button.textContent = '继续核对原任务';
-                        button.onclick = () => {
-                            if (window.navigator?.onLine === false) return;
-                            button.remove();
-                            uploadInterrupted = false;
-                            resolve();
-                        };
-                        $('uploadProgress').append(button);
-                    });
+                    await waitForConnection();
                     retry = -1;
                     continue;
                 }
@@ -277,45 +291,47 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
     selectedTicketURL(ticket, id, member, 'bytes');
     if (uncertain && window.navigator?.onLine !== false) uploadInterrupted = false;
     onStage('正在上传，等待存储节点确认');
-    let signed, transientWrite = false;
+    let signed;
     try {
         check();
+        signed = await sendSelectedBytes(ticket, id, member, 'bytes', encrypted.file);
+    } catch (writeError) {
+        const transientWrite = writeError.name === 'TypeError' || [408, 502, 503, 504].includes(writeError.status);
         try {
-            signed = await sendSelectedBytes(ticket, id, member, 'bytes', encrypted.file);
+            signed = await retainOnDisconnect(async () => {
+                const retry = await selectedUploadPost(`${route}/resume`);
+                return sendSelectedBytes(retry, id, member, 'recover');
+            });
+        } catch (recoveryError) {
+            await retainOnDisconnect(async () => {
+                const cleanup = await selectedUploadPost(`${route}/cancel`);
+                const receipt = await sendSelectedBytes(cleanup, id, member, 'cleanup');
+                const finished = await selectedUploadPost(`${route}/cancel/finish`, receipt);
+                if (finished?.state !== 'cancelled') throw new Error('取消状态未确认');
+            });
+            if (transientWrite && !uploadInterrupted && window.navigator?.onLine !== false)
+                throw Object.assign(new Error(recoveryError.message), {retryCleanUpload: true});
+            throw recoveryError;
+        }
+    }
+    await retainOnDisconnect(async () => {
+        try {
+            onStage('正在确认上传结果');
+            await selectedUploadPost(`${route}/complete`, signed);
         } catch (error) {
-            check();
-            transientWrite = error.name === 'TypeError' || [408, 502, 503, 504].includes(error.status);
-            const retry = await selectedUploadPost(`${route}/resume`);
-            signed = await sendSelectedBytes(retry, id, member, 'recover');
-        }
-    } catch (error) {
-        if (window.navigator?.onLine === false) throw new Error('网络中断，上传状态未确认');
-        try {
-            const cleanup = await selectedUploadPost(`${route}/cancel`);
-            const receipt = await sendSelectedBytes(cleanup, id, member, 'cleanup');
-            const finished = await selectedUploadPost(`${route}/cancel/finish`, receipt);
-            if (finished?.state !== 'cancelled') throw new Error('取消状态未确认');
-        } catch (_) { throw new Error('上传状态未确认，请刷新目录后检查'); }
-        if (transientWrite && !uploadInterrupted && window.navigator?.onLine !== false)
-            throw Object.assign(new Error(error.message), {retryCleanUpload: true});
-        throw error;
-    }
-    try {
-        onStage('正在确认上传结果');
-        await selectedUploadPost(`${route}/complete`, signed);
-    } catch (error) {
-        const status = await api(`${route}/status`, {cache: 'no-store'});
-        if (status.state === 'pending' && status.receipt && status.signature) {
-            try {
-                await selectedUploadPost(`${route}/complete`, {receipt: status.receipt, signature: status.signature});
-            } catch (retryError) {
-                const latest = await api(`${route}/status`, {cache: 'no-store'});
-                if (latest.state !== 'completed') throw retryError;
+            const status = await api(`${route}/status`, {cache: 'no-store'});
+            if (status.state === 'pending' && status.receipt && status.signature) {
+                try {
+                    await selectedUploadPost(`${route}/complete`, {receipt: status.receipt, signature: status.signature});
+                } catch (retryError) {
+                    const latest = await api(`${route}/status`, {cache: 'no-store'});
+                    if (latest.state !== 'completed') throw retryError;
+                }
+            } else if (status.state !== 'completed') {
+                throw error;
             }
-        } else if (status.state !== 'completed') {
-            throw error;
         }
-    }
+    });
     onProgress(1);
     return {path: `${folder}/${filename}`};
 }

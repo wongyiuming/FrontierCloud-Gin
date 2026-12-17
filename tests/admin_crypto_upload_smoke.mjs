@@ -41,6 +41,7 @@ let interrupted = false;
 let selectedProtocol = false;
 let selectedTransport = 'Direct';
 let loseOwnerResponse = false;
+let disconnectAfterPut = false;
 let failedWrites = 0, writeStatus = 503, cancellationConfirmed = true;
 let loseCompleteResponse = false;
 let savedOwnerReceipt;
@@ -131,6 +132,10 @@ const context = {
     async uploadRaw(url, file, progress) { transfers.push({url, file}); progress(1); },
     async fetch(url, options) {
         selectedTransfers.push({url: url.href, options});
+        if (disconnectAfterPut && options.method === 'PUT') {
+            disconnected = true;
+            throw new TypeError('offline after PUT');
+        }
         if (failedWrites && options.method === 'PUT') {
             failedWrites--;
             return {ok:false,status:writeStatus};
@@ -302,7 +307,7 @@ assert.equal(results.at(-1)[1], 'ok');
 disconnected = true;
 const beforeDisconnect = requests.length, beforeCleanup = cleanupCalls;
 const pendingUpload = context.runUploadTask([file]);
-for (let i = 0; i < 100 && !node('uploadProgress').children.length; i++)
+for (let i = 0; i < 100 && !node('uploadProgress').children.some(button => !button.removed); i++)
     await new Promise(resolve => setTimeout(resolve, 10));
 const resumeButton = node('uploadProgress').children.at(-1);
 assert.equal(resumeButton?.textContent, '继续核对原任务');
@@ -315,6 +320,24 @@ const replayed = requests.slice(beforeDisconnect).filter(r => r.url.endsWith('/s
 assert.equal(replayed.length, 2);
 assert.deepEqual(replayed[0].body, replayed[1].body);
 assert.equal(cleanupCalls, beforeCleanup + 1);
+assert.equal(results.at(-1)[1], 'ok');
+
+disconnectAfterPut = loseOwnerResponse = true;
+const admittedStart = requests.length, cleanupStart = cleanupCalls;
+const admitted = context.runUploadTask([file]);
+for (let i = 0; i < 100 && !node('uploadProgress').children.some(button => !button.removed); i++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(cleanupCalls, cleanupStart);
+assert.equal(disconnected, true);
+disconnected = disconnectAfterPut = false;
+node('uploadProgress').children.at(-1).onclick();
+await admitted;
+loseOwnerResponse = false;
+const admittedRequests = requests.slice(admittedStart);
+const reservations = admittedRequests.filter(r => r.url.endsWith('/selected/prepare'));
+assert.equal(reservations.length, 1);
+assert(admittedRequests.some(r => r.url.endsWith('/' + reservations[0].body.upload_id + '/complete')));
+assert.equal(cleanupCalls, cleanupStart + 1);
 assert.equal(results.at(-1)[1], 'ok');
 
 selectedTransport = 'Relay';
