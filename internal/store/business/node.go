@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
  "net/netip"
 	"regexp"
 	"time"
@@ -437,10 +438,7 @@ func (r *Repository) UpdateVerifiedPeerIP(ctx context.Context, observed store.Re
 }
 
 func (r *Repository) RecordHeartbeat(ctx context.Context, id string, success bool, rtt int, summary map[string]any, now int64) error {
-	// Heartbeat observations include Direct resource origin and freshness.
-	// Serialize updates with public grant admission so a changed origin or
-	// offline transition cannot overtake an in-progress authorization.
-	return r.withRelationWrite(ctx, id, r.ingressWrite, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
+	apply := func(q queryer, node store.NodeIdentity, v store.Relationship) error {
 		if v.State != "active" {
 			return nil
 		}
@@ -502,7 +500,85 @@ func (r *Repository) RecordHeartbeat(ctx context.Context, id string, success boo
 			return r.nodeAudit(ctx, q, "relationship-status", id, map[string]any{"previous": previous, "current": status}, store.NodeAudit{Actor: "heartbeat"})
 		}
 		return nil
+	}
+	if success {
+		refreshed, err := r.refreshOnlineHeartbeat(ctx, id, now, summary, apply)
+		if refreshed || err != nil {
+			return err
+		}
+	}
+	return r.withRelationWrite(ctx, id, r.ingressWrite, apply)
+}
+
+// A stream holds shared owner control. Refresh a live relationship under the
+// same lease only when the signed policy is unchanged. Unknown fields default
+// to exclusive admission, as do failures, recovery and origin changes.
+func (r *Repository) refreshOnlineHeartbeat(ctx context.Context, id string, now int64, summary map[string]any, apply func(queryer, store.NodeIdentity, store.Relationship) error) (bool, error) {
+	r.ownerControlMu.RLock()
+	fenced := r.ownerControlAcquire != nil
+	r.ownerControlMu.RUnlock()
+	if !fenced {
+		return false, nil
+	}
+	lease, err := r.AcquireOwnerControlShared(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer lease.Release()
+	refreshed := false
+	err = r.withRelationWrite(ctx, id, r.ingressWriteSQL, func(q queryer, node store.NodeIdentity, v store.Relationship) error {
+		refreshed = false
+		if err := r.checkOwnerControlMarker(ctx, q, lease); err != nil {
+			return err
+		}
+		if node.Role != "Master" || v.Direction != "downstream" || v.State != "active" || v.Status != "online" || v.LastHeartbeat <= 0 || now < v.LastHeartbeat || now-v.LastHeartbeat >= 120 {
+			return nil
+		}
+		policy := func(values map[string]any) ([]byte, error) {
+			fields := make(map[string]any, len(values))
+			for k, value := range values {
+				switch k {
+				case "heartbeat", "host_usage", "recovered_at", nativeTransportReceiptKey:
+					continue
+				}
+				if data, ok := value.(map[string]any); ok {
+					data = maps.Clone(data)
+					switch k {
+					case "certificate":
+						delete(data, "remaining_seconds")
+					case "compute":
+						delete(data, "cpu_percent")
+						delete(data, "memory_available_bytes")
+						delete(data, "available_slots")
+					case "storage":
+						for _, field := range []string{"physical_free_bytes", "project_used_bytes", "reserved_bytes", "used_bytes"} {
+							delete(data, field)
+						}
+					}
+					value = data
+				}
+				fields[k] = value
+			}
+			return json.Marshal(fields)
+		}
+		before, err := policy(v.Summary)
+		if err != nil {
+			return err
+		}
+		after, err := policy(summary)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(before, after) {
+			return nil
+		}
+		if err := apply(q, node, v); err != nil {
+			return err
+		}
+		refreshed = true
+		return lease.Check(ctx)
 	})
+	return refreshed, err
 }
 
 const MaxNodeSummaryBytes = 512 * 1024
