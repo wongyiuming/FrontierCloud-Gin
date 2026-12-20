@@ -29,7 +29,8 @@ done
 if [ "$ready" != true ]; then docker logs --tail 20 "$container"; exit 1; fi
 check() {
     local route="$1" expected="$2" response
-    response=$(docker exec "$container" wget -S -O /dev/null "http://127.0.0.1:8080$route" 2>&1 || true)
+    shift 2
+    response=$(docker exec "$container" wget "$@" -S -O /dev/null "http://127.0.0.1:8080$route" 2>&1 || true)
     if ! printf '%s\n' "$response" | grep -q "HTTP/1.1 $expected "; then
         printf 'FAIL: route %s expected %s\n%s\n' "$route" "$expected" "$response"
         exit 1
@@ -41,8 +42,18 @@ docker exec "$container" touch /app/data/.frontiercloud-maintenance
 check /media/stream 503
 check /api/v1/media/admin/status 200
 docker exec "$container" touch /app/data/.frontiercloud-force-open
-check /media/stream 200
+check /media/stream 503
+controls=(heartbeat selected-admin-origin host-ip-policy host-port-observation)
+for route in "${controls[@]}"; do
+    check "/internal/v1/$route" 200 --post-data=x
+    check "/internal/v1/$route" 503
+done
+check /internal/v1/selected-admin-origin/extra 503 --post-data=x
+check /internal/v1/media/sample 503 --post-data=x
 docker exec "$container" touch /app/data/.frontiercloud-native-maintenance
+for route in "${controls[@]}"; do
+    check "/internal/v1/$route" 503 --post-data=x
+done
 for route in /media/stream /api/v1/media/admin/status /internal/v1/cluster-update/status /health/ready /static/file.js; do
     check "$route" 503
 done
