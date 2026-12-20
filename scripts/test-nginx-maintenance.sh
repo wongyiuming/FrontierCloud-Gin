@@ -43,6 +43,10 @@ check /media/stream 503
 check /api/v1/media/admin/status 200
 docker exec "$container" touch /app/data/.frontiercloud-force-open
 check /media/stream 503
+identity='/internal/v1/identity?challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+check "$identity" 200
+check "$identity" 503 --post-data=x
+check /internal/v1/identity/extra 503
 controls=(heartbeat selected-admin-origin host-ip-policy host-port-observation)
 for route in "${controls[@]}"; do
     check "/internal/v1/$route" 200 --post-data=x
@@ -51,6 +55,7 @@ done
 check /internal/v1/selected-admin-origin/extra 503 --post-data=x
 check /internal/v1/media/sample 503 --post-data=x
 docker exec "$container" touch /app/data/.frontiercloud-native-maintenance
+check "$identity" 503
 for route in "${controls[@]}"; do
     check "/internal/v1/$route" 503 --post-data=x
 done
