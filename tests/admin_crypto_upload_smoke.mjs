@@ -42,7 +42,7 @@ let selectedProtocol = false;
 let selectedTransport = 'Direct';
 let loseOwnerResponse = false;
 let disconnectAfterPut = false;
-let failedWrites = 0, writeStatus = 503, cancellationConfirmed = true;
+let recoveryFailure = 409, failedWrites = 0, writeStatus = 503, cancellationConfirmed = true;
 let loseCompleteResponse = false;
 let savedOwnerReceipt;
 let unexpectedTicket = false;
@@ -138,9 +138,13 @@ const context = {
         }
         if (failedWrites && options.method === 'PUT') {
             failedWrites--;
+            if (!writeStatus) throw new TypeError("preflight failed");
             return {ok:false,status:writeStatus};
         }
-        if (url.pathname.endsWith('/recover') && !loseOwnerResponse) return {ok:false,status:409};
+        if (url.pathname.endsWith('/recover') && !loseOwnerResponse) {
+            if (!recoveryFailure) throw new TypeError('CORS response unavailable');
+            return {ok:false,status:recoveryFailure};
+        }
         if (loseOwnerResponse && options.method === 'PUT') throw new Error('Owner response lost');
         return {ok: true, async json() { return {receipt: {blob_id: 'opaque'}, signature: 'fixture-signature'}; }};
     },
@@ -252,10 +256,12 @@ assert.equal(context.activeUploadRequests.size, 0);
 
 loseOwnerResponse = false;
 loseCompleteResponse = false;
-for (const [failures, status, confirmed, puts, expected] of [
+for (const [failures, status, confirmed, puts, expected, recovery = 409] of [
+    [1, 0, true, 2, 'ok', 0], [1, 0, true, 2, 'ok', 503], [1, 0, false, 1, 'error', 0],
     [1, 503, true, 2, 'ok'], [2, 502, true, 2, 'error'],
     [1, 503, false, 1, 'error'], [1, 403, true, 1, 'error'],
 ]) {
+    recoveryFailure = recovery;
     failedWrites = failures;
     writeStatus = status;
     cancellationConfirmed = confirmed;

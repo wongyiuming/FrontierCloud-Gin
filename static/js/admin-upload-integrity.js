@@ -300,7 +300,16 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
         try {
             signed = await retainOnDisconnect(async () => {
                 const retry = await selectedUploadPost(`${route}/resume`);
-                return sendSelectedBytes(retry, id, member, 'recover');
+                try {
+                    return await sendSelectedBytes(retry, id, member, 'recover');
+                } catch (error) {
+                    // A rejected preflight leaves no bytes to recover. Direct owner errors
+                    // can also surface as a CORS TypeError. Require signed cleanup below.
+                    if (retry.transport === 'Direct' && transientWrite && !uploadInterrupted &&
+                        window.navigator?.onLine !== false && (error.name === 'TypeError' || error.status === 503))
+                        throw new Error('直连上传未确认，正在核对取消结果');
+                    throw error;
+                }
             });
         } catch (recoveryError) {
             await retainOnDisconnect(async () => {
