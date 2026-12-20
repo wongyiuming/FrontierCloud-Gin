@@ -600,6 +600,15 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 		_, diagnostic := runtime.PrepareAndIssue(diagnosticCtx, login.Hash, request)
 		t.Fatal("selected prepare", admission.Code, "retry diagnosis", diagnostic)
 	}
+	other := request
+	if _, err = rand.Read(idBytes); err != nil {
+		t.Fatal(err)
+	}
+	other.UploadID = hex.EncodeToString(idBytes)
+	collision := requestAdmin("POST", base+"/upload/selected/prepare", other)
+	if collision.Code != 409 || !strings.Contains(collision.Body.String(), "upload_name_pending") || !strings.Contains(collision.Body.String(), uploadID) {
+		t.Fatalf("pending collision: %d %s", collision.Code, collision.Body.String())
+	}
 	sendOwner := func(method, route, token string, body []byte) *http.Response {
 		t.Helper()
 		if relay || local {

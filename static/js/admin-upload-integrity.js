@@ -214,6 +214,33 @@ async function sendSelectedBytes(ticket, id, member, action, file) {
     } finally { activeUploadRequests.delete(controller); }
 }
 
+async function cancelSelectedUpload(id, member) {
+    const route = `${selectedUploadBase}/${id}`;
+    const cleanup = await selectedUploadPost(`${route}/cancel`);
+    const receipt = await sendSelectedBytes(cleanup, id, member, 'cleanup');
+    const finished = await selectedUploadPost(`${route}/cancel/finish`, receipt);
+    if (finished?.state !== 'cancelled') throw new Error('取消状态未确认');
+}
+
+// Never take over another tab's reservation or count pending bytes as a duplicate.
+async function resolveSelectedConflict(id, member, name) {
+    if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('原上传任务标识无效');
+    const route = `${selectedUploadBase}/${id}`;
+    const status = await api(`${route}/status`, {cache: 'no-store'});
+    if (status.state === 'completed') return 'occupied';
+    if (!['pending', 'cancelling'].includes(status.state)) throw new Error('无法核对原上传任务');
+    if (status.receipt && status.signature) {
+        if (!window.confirm(`${name} 的原任务已有存储回执。确认完成原任务并跳过本次同名文件？`))
+            throw new Error('原上传任务已保留');
+        await selectedUploadPost(`${route}/complete`, {receipt: status.receipt, signature: status.signature});
+        return 'occupied';
+    }
+    if (!window.confirm(`${name} 存在未完成的上传。请先确认其他窗口已停止上传。取消原任务、清理未提交的数据，并重新上传此文件？`))
+        throw new Error('原上传任务已保留');
+    await cancelSelectedUpload(id, member);
+    return 'retry';
+}
+
 async function publishSelectedUpload(encrypted, file, {folder, destination, id}, onProgress, onStage = () => {}) {
     const check = () => {
         if (uploadInterrupted) throw new Error('上传已中断');
@@ -313,10 +340,7 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
             });
         } catch (recoveryError) {
             await retainOnDisconnect(async () => {
-                const cleanup = await selectedUploadPost(`${route}/cancel`);
-                const receipt = await sendSelectedBytes(cleanup, id, member, 'cleanup');
-                const finished = await selectedUploadPost(`${route}/cancel/finish`, receipt);
-                if (finished?.state !== 'cancelled') throw new Error('取消状态未确认');
+                await cancelSelectedUpload(id, member);
             });
             if (transientWrite && !uploadInterrupted && window.navigator?.onLine !== false)
                 throw Object.assign(new Error(recoveryError.message), {retryCleanUpload: true});
@@ -458,7 +482,12 @@ async function runUploadTask(fileList, relativePaths = null, lyricUpload = false
                         }, progress, stage => { $('currentFileLabel').textContent = `当前：${displayName} · ${stage}`; });
                         break;
                     } catch (error) {
-                        if (attempt || !error.retryCleanUpload) throw error;
+                        if (!attempt && selectedUploadID && error.status === 409 && error.responseData?.code === 'upload_name_pending') {
+                            const outcome = await resolveSelectedConflict(error.responseData.upload_id, selectedDestination.member_id, displayName);
+                            if (outcome === 'occupied') throw Object.assign(new Error('同名资源已存在'), {
+                                status: 409, responseData: {code: 'upload_name_occupied'},
+                            });
+                        } else if (attempt || !error.retryCleanUpload) throw error;
                         await encrypted.cleanup();
                         encrypted = null;
                         selectedUploadID = null;
