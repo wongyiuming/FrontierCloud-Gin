@@ -204,6 +204,24 @@ func (s *SQLStore) prepareFileTx(ctx context.Context, tx treeQuery, entry Entry,
 		if occupied {
 			return ErrNameOccupied
 		}
+		if facts != nil && facts.PendingSelectedUpload != nil {
+			var existing string
+			err := tx.QueryRowContext(ctx, "SELECT operation_id FROM sealed_tree_pending_files WHERE parent_index=? AND lookup_tag=?", name.ParentIndex, name.Lookup).Scan(&existing)
+			if err == nil {
+				prev, original, loc, e := s.pending(ctx, tx, existing)
+				if e != nil || prev.facts == nil || original.ParentID != entry.ParentID || original.Name != entry.Name || loc.OwnerID != placement.OwnerID {
+					return ErrConflict
+				}
+				prior, e := s.tree.OpenFacts(*prev.facts)
+				if e != nil || prior.PendingSelectedUpload == nil || !factsCompatiblePending(original, prior) {
+					return ErrConflict
+				}
+				return &PendingNameConflict{UploadID: prior.PendingSelectedUpload.UploadID}
+			}
+			if err != sql.ErrNoRows {
+				return err
+			}
+		}
 	}
 	nameID, err := reserveEncryptionID(ctx, tx, name)
 	if err != nil {
@@ -522,3 +540,9 @@ func (s *SQLStore) finalizePendingTxSelected(ctx context.Context, tx treeQuery, 
 	}
 	return nil
 }
+
+// PendingNameConflict identifies a reservation, never a committed sibling.
+type PendingNameConflict struct{ UploadID string }
+
+func (*PendingNameConflict) Error() string { return "upload name reserved" }
+func (*PendingNameConflict) Unwrap() error { return ErrConflict }

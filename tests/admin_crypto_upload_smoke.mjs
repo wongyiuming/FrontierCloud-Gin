@@ -49,6 +49,8 @@ let unexpectedTicket = false;
 let existingNames = [];
 let heartbeatFailures = 0, lostPrepare = false, disconnected = false;
 let occupiedDuringPrepare = false;
+let reservedDuringPrepare = false;
+const priorID = 'e'.repeat(32);
 const selectedTransfers = [];
 const downloadPlans = [];
 let releaseInitialPool;
@@ -86,7 +88,12 @@ const context = {
         }
         if (url.includes('/upload/selected/')) {
             const last = requests.findLast(request => request.url.endsWith('/selected/prepare'));
-            const id = last.body.upload_id;
+            if (url.endsWith('/prepare') && reservedDuringPrepare) {
+                reservedDuringPrepare = false;
+                throw Object.assign(new Error('reserved'), {status:409, responseData:{code:'upload_name_pending', upload_id:priorID}});
+            }
+            const id = url.includes('/'+priorID+'/') ? priorID : last.body.upload_id;
+            if (url.endsWith('/'+priorID+'/status')) return {state:'pending', ...savedOwnerReceipt};
             if (disconnected) {
                 context.uploadInterrupted = true;
                 throw new TypeError('offline');
@@ -396,4 +403,18 @@ assert.equal(lyricPrepare.filename, 'test.lrc');
 assert.equal(results.at(-1)[1], 'ok');
 assert.equal(transfers.length, noFallbackTransfers, 'sealed lyrics never use the old lyric upload interface');
 
+selectedTransport = 'Direct';
+node('uploadSiteType').value = memberID;
+for (const mode of ['keep', 'published', 'unconfirmed', 'retry']) {
+    const start = requests.length;
+    context.window.confirm = () => mode !== 'keep';
+    reservedDuringPrepare = true;
+    cancellationConfirmed = mode !== 'unconfirmed';
+    savedOwnerReceipt = mode === 'published' ? {receipt:{blob_id:'existing'},signature:'signed'} : undefined;
+    await context.runUploadTask([file]);
+    const actions = requests.slice(start).map(r=>r.url).filter(url=>url.includes('/'+priorID+'/')).map(url=>url.split(priorID)[1]);
+    assert.deepEqual(actions, mode==='keep' ? ['/status'] : mode==='published' ? ['/status','/complete'] : ['/status','/cancel','/cancel/finish']);
+    assert.equal(results.at(-1)[1], mode==='retry' ? 'ok' : mode==='published' ? 'skip' : 'error');
+    assert.equal(requests.slice(start).filter(r=>r.url.endsWith('/selected/prepare')).length, mode==='retry' ? 2 : 1);
+}
 console.log('admin-crypto-upload-smoke-ok');

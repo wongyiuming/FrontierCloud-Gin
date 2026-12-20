@@ -90,6 +90,11 @@ func (a *Admin) selectedPrepareUpload(c *gin.Context) {
 	defer cancel()
 	ticket, err := a.selectedUpload.PrepareAndIssue(ctx, session(c).Hash, body)
 	if err != nil {
+		var prior *sealedtree.PendingNameConflict
+		if errors.As(err, &prior) && prior.UploadID != body.UploadID {
+			c.JSON(http.StatusConflict, gin.H{"code": "upload_name_pending", "upload_id": prior.UploadID, "detail": "同名上传尚未完成"})
+			return
+		}
 		if errors.Is(err, sealedtree.ErrNameOccupied) {
 			c.JSON(http.StatusConflict, gin.H{"code": "upload_name_occupied", "detail": "同名资源已存在"})
 			return
