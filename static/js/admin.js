@@ -1230,7 +1230,7 @@ function changePortRule(operation, rule) {
 }
 function renderPortRules(rules) {
     const list = $('portRuleList');
-    list.replaceChildren();
+    list.innerHTML = '';
     $('portRuleCount').textContent = '(' + rules.length + ')';
     for (const rule of rules) {
         const row = document.createElement('div');
