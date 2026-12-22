@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
  "encoding/json"
  "sync/atomic"
+ "sync"
+ "github.com/wongyiuming/FrontierCloud-Gin/internal/portpolicy"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,6 +31,8 @@ import (
 )
 
 type Service struct {
+ portMu sync.RWMutex
+ ports portpolicy.Rules
 	settings   config.Config
 	repository store.SecurityRepository
 	selfStatusPath string
@@ -50,7 +54,9 @@ func New(settings config.Config, repo store.SecurityRepository) (*Service, error
 	if err != nil {
 		return nil, err
 	}
-	s.root = root
+	s.ports,err=portpolicy.Read(root,portFile)
+ if err!=nil{root.Close();return nil,err}
+ s.root = root
 	return s, nil
 }
 func openPolicyRoot(directory string) (*os.Root, error) {
@@ -101,7 +107,8 @@ func (s *Service) PublishedHostPolicy(ctx context.Context) (string, int64, error
 	if err != nil || after != generation || acknowledged != generation {
 		return "", 0, errors.New("IP policy changed during read")
 	}
-	return string(raw), generation, nil
+	combined,err:=portpolicy.Join(string(raw),s.PortRules())
+ return combined,generation,err
 }
 // Read the host monitor volume, which is mounted read-only in the web service.
 func (s *Service) refreshSelfIPs() bool {
@@ -182,7 +189,7 @@ func (s *Service) InvalidPort(ctx context.Context, raw string, port uint16, audi
 	if err != nil || port == 0 {
 		return 0, store.ErrPolicy
 	}
-	if s.Exempt(ip) {
+	if s.Exempt(ip) || s.portExempt(ip,"tcp",port) {
 		return 0, nil
 	}
 	repo, ok := s.repository.(store.InvalidPortRepository)
@@ -210,7 +217,7 @@ func (s *Service) RecordUDPObservation(ctx context.Context, source netip.Addr, p
 		return store.ErrPolicy
 	}
 	ip := source.Unmap().String()
-	if s.Exempt(ip) {
+	if s.Exempt(ip) || s.portExempt(ip,"udp",port) {
 		return nil
 	}
 	repo, ok := s.repository.(store.UnverifiedUDPRepository)
@@ -340,6 +347,9 @@ func (s *Service) Publish(ctx context.Context, force bool) error {
 }
 
 func writePolicySnapshot(root *os.Root, snapshot string) error {
+ return writePolicyFile(root,".ip-security/active-bans.tsv",snapshot)
+}
+func writePolicyFile(root *os.Root,dest,snapshot string) error {
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
 		return err
@@ -361,7 +371,7 @@ func writePolicySnapshot(root *os.Root, snapshot string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err := root.Rename(name, ".ip-security/active-bans.tsv"); err != nil {
+	if err := root.Rename(name, dest); err != nil {
 		return err
 	}
 	if err := syncEdgeDirectory(root); err != nil {
@@ -382,7 +392,7 @@ func RunPolicyReplica(ctx context.Context, directory string, fetch func(context.
 			var root *os.Root
 			root, err = openPolicyRoot(directory)
 			if err == nil {
-				err = writePolicySnapshot(root, snapshot)
+				err = installReplica(root, snapshot)
 				root.Close()
 			}
 			if err == nil {

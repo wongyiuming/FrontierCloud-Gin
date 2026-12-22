@@ -902,7 +902,6 @@
                 container: '#artplayer',
                 url: next.objectUrl,
                 title: middleEllipsis(media.title, 54),
-                volume: 0.7,
             });
             bindPlayerBusinessEvents();
         }

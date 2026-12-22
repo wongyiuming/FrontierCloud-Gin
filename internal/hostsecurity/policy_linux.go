@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/portpolicy"
 	"io"
 	"log/slog"
 	"os"
@@ -23,6 +24,7 @@ func (f *Firewall) RunEdgePolicy(ctx context.Context, directory *os.Root, interv
 		return err
 	}
 	var previous []byte
+	var lastRules portpolicy.Rules
 	var degraded bool
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -30,12 +32,19 @@ func (f *Firewall) RunEdgePolicy(ctx context.Context, directory *os.Root, interv
 		next, err := readEdgePolicy(directory)
 		now := time.Now()
 		if err == nil {
-			err = f.ReconcileEdgeSnapshot(ctx, bytes.NewReader(next), now)
+			var rules portpolicy.Rules
+			rules, err = portpolicy.Read(directory, portpolicy.File)
+			if err == nil {
+				err = f.reconcileSnapshot(ctx, bytes.NewReader(next), now, rules)
+			}
+			if err == nil {
+				lastRules = rules
+			}
 		}
 		if err == nil {
 			previous = next
 		} else if previous != nil && ctx.Err() == nil {
-			if retryErr := f.ReconcileEdgeSnapshot(ctx, bytes.NewReader(previous), now); retryErr != nil {
+			if retryErr := f.reconcileSnapshot(ctx, bytes.NewReader(previous), now, lastRules); retryErr != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}

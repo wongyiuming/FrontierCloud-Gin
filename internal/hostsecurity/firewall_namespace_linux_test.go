@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/portpolicy"
 )
 
 func TestPolicyExpiryDuringOutageInIsolatedNamespace(t *testing.T) {
@@ -169,6 +171,54 @@ func TestFirewallBlocksBothFamiliesInIsolatedNamespace(t *testing.T) {
 			}
 			if err := dial(); err == nil {
 				t.Fatal("blocked address connected")
+			}
+			anyIP := "::"
+			if address.Is4() {
+				anyIP = "0.0.0.0"
+			}
+			udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(netip.MustParseAddrPort(tc.destination).Addr().String()), Port: 39997})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer udp.Close()
+			probeUDP := func() bool {
+				c, err := net.DialUDP("udp", &net.UDPAddr{IP: net.ParseIP(tc.source)}, udp.LocalAddr().(*net.UDPAddr))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				if _, err = c.Write([]byte("test")); err != nil {
+					t.Fatal(err)
+				}
+				udp.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+				_, _, err = udp.ReadFromUDP(make([]byte, 32))
+				return err == nil
+			}
+			for _, ip := range []string{tc.source, anyIP} {
+				for _, proto := range []string{"tcp", "udp"} {
+					rs := portpolicy.Rules{{IP: ip, Protocol: proto, Port: 39997}}
+					for range 2 {
+						if err := firewall.reconcile(ctx, []netip.Addr{address}, rs); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if (dial() == nil) != (proto == "tcp") || probeUDP() != (proto == "udp") {
+						t.Fatalf("incorrect exception for %v", rs)
+					}
+					rs[0].Port++
+					if err := firewall.reconcile(ctx, []netip.Addr{address}, rs); err != nil {
+						t.Fatal(err)
+					}
+					if dial() == nil || probeUDP() {
+						t.Fatal("wrong port bypassed ban")
+					}
+				}
+			}
+			if err := firewall.Reconcile(ctx, []netip.Addr{address}); err != nil {
+				t.Fatal(err)
+			}
+			if dial() == nil || probeUDP() {
+				t.Fatal("removed rule still active")
 			}
 			if err := firewall.Unblock(ctx, address); err != nil {
 				t.Fatal(err)

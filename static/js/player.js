@@ -129,7 +129,7 @@ class FrontierMediaPlayer {
         this.mask = playerVisibilityState(this.maskElement, 'grid');
         this.controls = playerVisibilityState(this.bottomElement);
 
-        this.video.volume = Number.isFinite(Number(options.volume)) ? Number(options.volume) : 0.7;
+        this.video.volume = Number.isFinite(Number(options.volume)) ? Number(options.volume) : 1;
         this.volumeRange.value = String(this.video.volume);
         this._bindNativeEvents();
         this._bindControls();
@@ -897,7 +897,6 @@ function initPlayer(media, index) {
         container: '#artplayer',
         url: playbackUrl,
         title: middleEllipsis(media.title, 54),
-        volume: 0.7,
     });
     bindPlayerBusinessEvents();
     updateMediaSession(media);
