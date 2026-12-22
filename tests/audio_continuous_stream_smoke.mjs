@@ -4,6 +4,9 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../static/js/audio-continuous-stream.js', import.meta.url), 'utf8');
 new vm.Script(source);
+const playerSource = fs.readFileSync(new URL('../static/js/player.js', import.meta.url), 'utf8');
+assert.match(playerSource, /Number\(options\.volume\) : 1;/);
+assert.doesNotMatch(source + playerSource, /volume:\s*0\.7\b/);
 assert.doesNotMatch(source, /HANDOFF_SECONDS|pre-end-200ms|standby\.play|bridge_active/);
 assert.doesNotMatch(source, /endOfStream\s*\(/);
 assert.doesNotMatch(source, /Math\.max\(this\.activeSegment\.start, this\.bufferedEnd\(\)\)/);
