@@ -91,6 +91,17 @@
                     <input id="whitelistNote" type="text" maxlength="255" autocomplete="off" placeholder="备注（可选）">
                     <button type="submit">永久加白</button>
                 </form>
+                <details class="port-whitelist">
+                    <summary>端口白名单 <span id="portRuleCount"></span></summary>
+                    <p>所有节点生效。0.0.0.0 表示所有 IPv4 来源，:: 表示所有 IPv6 来源。指定端口不计探测，已封禁 IP 也可通过该端口的主机封禁检查。其他端口和应用层封禁不变。</p>
+                    <form id="portRuleForm" class="whitelist-form">
+                        <input id="portRuleIP" aria-label="来源 IP" required maxlength="45" placeholder="来源 IP、0.0.0.0 或 ::" autocomplete="off">
+                        <select id="portRuleProtocol" aria-label="协议"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
+                        <input id="portRulePort" type="number" aria-label="目标端口" placeholder="目标端口" required min="1" max="65535" step="1">
+                        <button type="submit">添加端口规则</button>
+                    </form>
+                    <div id="portRuleList" class="security-list"></div>
+                </details>
                 <form id="permanentBanForm" class="permanent-ban-form">
                     <input id="permanentBanIp" type="text" inputmode="text" autocomplete="off" placeholder="需要永久拉黑的 IPv4 或 IPv6" required>
                     <input id="permanentBanReason" type="text" maxlength="255" autocomplete="off" placeholder="永久拉黑原因（必填）" required>

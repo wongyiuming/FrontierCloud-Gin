@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
  "encoding/json"
+ "net/netip"
+ "github.com/wongyiuming/FrontierCloud-Gin/internal/portpolicy"
  "os"
  "io"
 	"errors"
@@ -126,19 +128,31 @@ func RegisterSecurityAdmin(router *gin.Engine, a *Admin, service *security.Servi
 			}
 		}
 		c.Header("Cache-Control", "private, no-store")
-		c.JSON(200, gin.H{"events": value.Events, "whitelist": value.Whitelist, "active_ban_count": value.ActiveCount, "whitelist_count": value.WhitelistCount, "pagination": gin.H{"page": f.Page, "page_size": f.PageSize, "total": value.Total, "pages": max(1, (value.Total+f.PageSize-1)/f.PageSize), "ip_order": f.IPOrder, "sort_order": sortOrder, "match_mode": f.MatchMode}, "threshold": a.settings.SecurityInvalidLimit, "window_seconds": a.settings.SecurityInvalidWindow, "ban_seconds": 86400, "second_offense_permanent": true, "legal_api_count": legal})
+		c.JSON(200, gin.H{"events": value.Events, "whitelist": value.Whitelist, "port_whitelist":service.PortRules(), "active_ban_count": value.ActiveCount, "whitelist_count": value.WhitelistCount, "pagination": gin.H{"page": f.Page, "page_size": f.PageSize, "total": value.Total, "pages": max(1, (value.Total+f.PageSize-1)/f.PageSize), "ip_order": f.IPOrder, "sort_order": sortOrder, "match_mode": f.MatchMode}, "threshold": a.settings.SecurityInvalidLimit, "window_seconds": a.settings.SecurityInvalidWindow, "ban_seconds": 86400, "second_offense_permanent": true, "legal_api_count": legal})
 	})
+	for _, operation := range []string{"add", "remove"} {
+		group.POST("/port-whitelist/"+operation, func(c *gin.Context) {
+			var rule portpolicy.Rule
+			if !decodeAdmin(c, &rule) {return}
+			err := service.SetPortRule(c.Request.Context(),rule,operation=="remove",a.mutationAudit(c,"port_whitelist_"+operation,nil))
+			if err != nil {securityError(c,err);return}
+			c.JSON(200, gin.H{"status":"ok"})
+		})
+	}
 	for path, action := range map[string]string{"unban": "unban", "reban": "reban", "permanent-ban": "permanent_ban", "whitelist": "whitelist", "whitelist/remove": "whitelist_remove"} {
 		group.POST("/"+path, func(c *gin.Context) {
 			var body struct {
 				IP     string `json:"ip"`
+                Port json.RawMessage `json:"port"`
+                Protocol json.RawMessage `json:"protocol"`
 				Reason string `json:"reason"`
 				Note   string `json:"note"`
 			}
 			if !decodeAdmin(c, &body) {
 				return
 			}
-			if _, err := network.Normalize(body.IP); err != nil {
+			address, _ := netip.ParseAddr(strings.TrimSpace(body.IP))
+            if _, err := network.Normalize(body.IP); err != nil || body.Port!=nil || body.Protocol!=nil || (action=="whitelist" && address.Unmap().IsUnspecified()) {
 				detail(c, 400, "IP 地址无效")
 				return
 			}

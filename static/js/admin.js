@@ -1063,6 +1063,7 @@ function renderSecurityList(data) {
         banList.appendChild(row);
     }
 
+    renderPortRules(data.port_whitelist || []);
     const whitelistList = $('whitelistList');
     whitelistList.innerHTML = '';
     if (!data.whitelist?.length) {
@@ -1221,6 +1222,36 @@ $('securityNext').onclick = () => {
         securityPage += 1;
         loadSecurityStatus(true);
     }
+};
+function changePortRule(operation, rule) {
+    return api('/api/v1/media/admin/security/port-whitelist/' + operation, {
+        method: 'POST', headers: requestHeaders(), body: JSON.stringify(rule),
+    });
+}
+function renderPortRules(rules) {
+    const list = $('portRuleList');
+    list.replaceChildren();
+    $('portRuleCount').textContent = '(' + rules.length + ')';
+    for (const rule of rules) {
+        const row = document.createElement('div');
+        row.className = 'security-row whitelisted';
+        const label = document.createElement('span');
+        const scope = rule.ip === '::' ? '所有 IPv6' : rule.ip === '0.0.0.0' ? '所有 IPv4' : rule.ip;
+        label.textContent = scope + ' → ' + rule.protocol.toUpperCase() + ' / ' + rule.port;
+        row.append(label, securityButton('移出', 'danger', () => changePortRule('remove', rule)));
+        list.appendChild(row);
+    }
+}
+$('portRuleForm').onsubmit = async event => {
+    event.preventDefault();
+    const rule = {ip: $('portRuleIP').value.trim(), protocol: $('portRuleProtocol').value, port: $('portRulePort').valueAsNumber};
+    if (!rule.ip || !Number.isInteger(rule.port) || rule.port < 1 || rule.port > 65535) return;
+    if (!confirm('确认在所有节点添加来源 ' + rule.ip + ' → ' + rule.protocol.toUpperCase() + ' / ' + rule.port + '？已封禁 IP 也可通过对应的主机端口检查。')) return;
+    try {
+        await changePortRule('add', rule);
+        $('portRuleForm').reset();
+        await loadSecurityStatus(true);
+    } catch (error) { alert(error.message); }
 };
 $('whitelistForm').onsubmit = async event => {
     event.preventDefault();

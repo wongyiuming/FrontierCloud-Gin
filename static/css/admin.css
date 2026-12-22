@@ -597,3 +597,11 @@ select { color-scheme: dark; }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .001ms !important; animation-duration: .001ms !important; }
 }
+
+.port-whitelist { margin: 10px 0; grid-column: 1 / -1; }
+.port-whitelist summary { cursor: pointer; color: #a9efcb; }
+.port-whitelist p { line-height: 1.6; font-size: .9rem; }
+.port-whitelist select { color: inherit; background: #12271f; border: 1px solid #34664f; border-radius: 6px; padding: 7px; }
+@media (min-width: 760px) {
+    .port-whitelist .whitelist-form { grid-template-columns: minmax(0, 2fr) auto minmax(0, 1fr) auto; }
+}

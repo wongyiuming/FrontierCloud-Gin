@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/portpolicy"
 	"io"
 	"net/netip"
 	"os/exec"
@@ -128,7 +129,11 @@ func (f *Firewall) change(ctx context.Context, address netip.Addr, block bool) e
 	}
 	operation := []string{"-D", firewallChain}
 	if block {
-		operation = []string{"-I", firewallChain, "1"}
+		var ports portpolicy.Rules
+		if _, err := readChain(ctx, family, &ports); err != nil {
+			return err
+		}
+		operation = []string{"-I", firewallChain, strconv.Itoa(1 + len(ports))}
 	}
 	ok, err := firewallCommand(ctx, family, append(operation, rule...)...)
 	if err != nil || !ok {
@@ -157,6 +162,9 @@ func (b *boundedFirewallOutput) Write(p []byte) (int, error) {
 // verifyOwnedFirewallChain refuses to replace a chain containing a rule that
 // is not one of this agent's exact host-address drops or its terminal marker.
 func readOwnedFirewallChain(ctx context.Context, family string) ([]netip.Addr, error) {
+	return readChain(ctx, family, nil)
+}
+func readChain(ctx context.Context, family string, ports *portpolicy.Rules) ([]netip.Addr, error) {
 	cmd := exec.CommandContext(ctx, family, "-w", "2", "-t", "raw", "-S", firewallChain)
 	output := &boundedFirewallOutput{}
 	cmd.Stdout = output
@@ -173,6 +181,14 @@ func readOwnedFirewallChain(ctx context.Context, family string) ([]netip.Addr, e
 	}
 	var addresses []netip.Addr
 	for _, line := range lines[1 : len(lines)-1] {
+		if strings.HasSuffix(line, " -j RETURN") && len(addresses) == 0 && ports != nil {
+			rule, ok := parseReturn(line, family == "iptables")
+			if !ok || len(*ports) >= portpolicy.Limit {
+				return nil, errors.New("unowned host exception")
+			}
+			*ports = append(*ports, rule)
+			continue
+		}
 		parts := strings.Fields(line)
 		if len(parts) != 10 || parts[0] != "-A" || parts[1] != firewallChain || parts[2] != "-s" || parts[4] != "-m" || parts[5] != "comment" || parts[6] != "--comment" || strings.Trim(parts[7], `"`) != firewallMarker || parts[8] != "-j" || parts[9] != "DROP" {
 			return nil, errors.New("host firewall chain has an unowned rule")
@@ -190,6 +206,9 @@ func readOwnedFirewallChain(ctx context.Context, family string) ([]netip.Addr, e
 // active-bans.tsv. The caller supplies a trusted local file or authenticated
 // node response. Re-reading the same snapshot also releases expired bans.
 func (f *Firewall) ReconcileEdgeSnapshot(ctx context.Context, input io.Reader, now time.Time) error {
+	return f.reconcileSnapshot(ctx, input, now, nil)
+}
+func (f *Firewall) reconcileSnapshot(ctx context.Context, input io.Reader, now time.Time, ports portpolicy.Rules) error {
 	if input == nil || now.IsZero() {
 		return errors.New("invalid edge policy source")
 	}
@@ -223,12 +242,15 @@ func (f *Firewall) ReconcileEdgeSnapshot(ctx context.Context, input io.Reader, n
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return f.Reconcile(ctx, active)
+	return f.reconcile(ctx, active, ports)
 }
 
-func restoreFirewallFamily(ctx context.Context, binary string, addresses []netip.Addr) error {
+func restoreFirewallFamily(ctx context.Context, binary string, addresses []netip.Addr, ports portpolicy.Rules) error {
 	var body strings.Builder
 	body.WriteString("*raw\n-F " + firewallChain + "\n")
+	for _, r := range ports {
+		body.WriteString(returnLine(r) + "\n")
+	}
 	for _, address := range addresses {
 		body.WriteString("-A " + firewallChain + " -s " + address.String() + " -m comment --comment " + firewallMarker + " -j DROP\n")
 	}
@@ -245,6 +267,20 @@ func restoreFirewallFamily(ctx context.Context, binary string, addresses []netip
 // current authoritative ban snapshot. Callers must authenticate the snapshot
 // and reject expired or replayed generations before calling this function.
 func (f *Firewall) Reconcile(ctx context.Context, addresses []netip.Addr) error {
+	return f.reconcile(ctx, addresses, nil)
+}
+func (f *Firewall) reconcile(ctx context.Context, addresses []netip.Addr, ports portpolicy.Rules) error {
+	if !ports.Valid() {
+		return portpolicy.ErrInvalid
+	}
+	var rules4, rules6, prev4, prev6 portpolicy.Rules
+	for _, r := range ports {
+		if netip.MustParseAddr(r.IP).Is4() {
+			rules4 = append(rules4, r)
+		} else {
+			rules6 = append(rules6, r)
+		}
+	}
 	if f == nil || ctx == nil || len(addresses) > 10000 {
 		return errors.New("invalid host firewall snapshot")
 	}
@@ -275,32 +311,32 @@ func (f *Firewall) Reconcile(ctx context.Context, addresses []netip.Addr) error 
 	}
 	slices.SortFunc(ipv4, func(a, b netip.Addr) int { return a.Compare(b) })
 	slices.SortFunc(ipv6, func(a, b netip.Addr) int { return a.Compare(b) })
-	previousIPv4, err := readOwnedFirewallChain(ctx, "iptables")
+	previousIPv4, err := readChain(ctx, "iptables", &prev4)
 	if err != nil {
 		return err
 	}
-	previousIPv6, err := readOwnedFirewallChain(ctx, "ip6tables")
+	previousIPv6, err := readChain(ctx, "ip6tables", &prev6)
 	if err != nil {
 		return err
 	}
-	changeIPv4 := !slices.Equal(previousIPv4, ipv4)
+	changeIPv4 := !slices.Equal(previousIPv4, ipv4) || !slices.Equal(prev4, rules4)
 	if changeIPv4 {
-		if err := restoreFirewallFamily(ctx, "iptables-restore", ipv4); err != nil {
+		if err := restoreFirewallFamily(ctx, "iptables-restore", ipv4, rules4); err != nil {
 			f.ready = false
 			return err
 		}
 	}
-	if slices.Equal(previousIPv6, ipv6) {
+	if slices.Equal(previousIPv6, ipv6) && slices.Equal(prev6, rules6) {
 		return nil
 	}
-	if err := restoreFirewallFamily(ctx, "ip6tables-restore", ipv6); err != nil {
+	if err := restoreFirewallFamily(ctx, "ip6tables-restore", ipv6, rules6); err != nil {
 		f.ready = false
 		if !changeIPv4 {
 			return err
 		}
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		if rollbackErr := restoreFirewallFamily(rollback, "iptables-restore", previousIPv4); rollbackErr != nil {
+		if rollbackErr := restoreFirewallFamily(rollback, "iptables-restore", previousIPv4, prev4); rollbackErr != nil {
 			return errors.Join(err, fmt.Errorf("restore prior IPv4 projection: %w", rollbackErr))
 		}
 		return err
