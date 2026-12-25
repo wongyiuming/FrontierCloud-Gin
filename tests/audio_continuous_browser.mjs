@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
@@ -30,13 +31,30 @@ let interrupted = false;
 let outageUntil = 0;
 const baseline = process.argv.includes('--baseline');
 const tracks = (manual ? ['08','07'] : ['07','08']).map(id => ({type:'audio',title:id,media_id:id,resource_id:id,media_path:`music/test/${id}.mp3`,url:`/api/v1/media/stream?id=${id}`,cover:'',has_lyrics:false}));
+const sealed = process.argv.includes('--sealed');
+const soak = process.argv.includes('--soak');
+if (soak) assert(sealed && !rapid, 'The endurance run requires --silent --sealed');
+if (sealed) assert(silent && !manual && !stall && !disconnect && !baseline, 'Use --silent --sealed without other fault modes');
+const fixture = sealed ? await (await import('./audio_sealed_fixture.mjs')).sealedFixture(tracks, silence, option('--openssl') || 'openssl') : null;
 let html = fs.readFileSync(root+'/static/media/audio-player.html','utf8');
+if (sealed) html = html.replace('<script src="{{PLAYER_JS_URL}}">',
+    '<script src="/static/js/media-crypto-common.js"></script><script src="/static/js/media-crypto.js"></script><script src="{{PLAYER_JS_URL}}">');
 const values = {MEDIA_JSON:JSON.stringify(tracks),PLAYBACK_SESSION_ID:'"isolated-audio-probe"',PLAYER_CATALOG_CONFIG_JSON:'null',STUN_URLS_JSON:'[]',WEBRTC_INTERVAL_MS:'60000',PAGE_TITLE:'Isolated audio probe',PLAYER_JS_URL:'/static/js/player.js',PLAYER_CSS_URL:'/static/css/player.css',MEDIA_BROWSER_JS_URL:'/static/js/media-browser.js',NETWORK_OBSERVATION_JS_URL:'/static/js/network-observation.js'};
 for (const [key,value] of Object.entries(values)) html = html.replaceAll('{{'+key+'}}',value);
 html = html.replace('</body>','<script src="/static/js/player-directory-label.js"></script></body>');
 const requests = [];
-const server = http.createServer((req,res) => {
+const server = sealed ? https.createServer(fixture.tls) : http.createServer();
+server.on('request', (req,res) => {
     const url = new URL(req.url,'http://localhost');
+    if (sealed && url.pathname.startsWith('/api/v1/media/crypto/')) {
+        fixture.api(req, res).catch(error => { console.error(error.message); res.destroy(); });
+        return;
+    }
+    if (sealed && ['/media-crypto-sw.js', '/static/js/media-crypto.js', '/static/js/media-crypto-common.js'].includes(url.pathname)) {
+        res.setHeader('Content-Type','application/javascript');
+        res.end(fs.readFileSync(path.join(root, 'static/js/compiled', path.basename(url.pathname))));
+        return;
+    }
     if (url.pathname === '/api/v1/media/stream') {
         const id = url.searchParams.get('id');
         if (!['07','08'].includes(id)) {res.writeHead(404);res.end();return;}
@@ -81,15 +99,21 @@ const server = http.createServer((req,res) => {
     res.setHeader('Content-Type','text/html');res.end(html);
 });
 await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
-const browser = await chromium.launch({executablePath:option('--browser') || undefined,headless:true,args:['--autoplay-policy=no-user-gesture-required']});
+const browser = await chromium.launch({executablePath:option('--browser') || undefined,headless:true,
+    args:['--autoplay-policy=no-user-gesture-required', ...(sealed ? ['--ignore-certificate-errors-spki-list=' + fixture.pin] : [])]});
 try {
     const page = await browser.newPage();
     const errors = [];
     page.on('crash', () => errors.push('renderer crashed'));
     page.on('console',message => {if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text());});
     page.on('pageerror',error => errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.address().port}/`,{waitUntil:'domcontentloaded'});
-    await page.waitForFunction(() => typeof art !== 'undefined' && art?.video?.currentTime > 0.05,{timeout:30000});
+    await page.goto(`${sealed ? 'https' : 'http'}://127.0.0.1:${server.address().port}/`,{waitUntil:'domcontentloaded'});
+    try {
+        await page.waitForFunction(() => typeof art !== 'undefined' && art?.video?.currentTime > 0.05, null, {timeout:30000});
+    } catch (error) {
+        console.error(errors, fixture?.stats, await page.locator('#mediaList').innerText());
+        throw error;
+    }
     if (rapid) {
         await page.evaluate(() => {
             for (let i = 1; i <= 30; i++) selectMedia(i % 2);
@@ -97,49 +121,89 @@ try {
         await page.waitForFunction(() => currentIndex === 0 && art.video.currentTime > 0.05 && !art.video.paused);
     }
     await page.evaluate(() => { window.initialVideo = art.video; window.initialSource = art.video.currentSrc; });
-    let state;
-    const hold = [];
-    for (let i=0;i<(stall ? 220 : 100);i++) {
-        await page.waitForTimeout(250);
-        state = await page.evaluate(() => {
-            const video = art.video;
-            const status = window.frontierCloudContinuousAudio.status();
-            if (video.buffered.length && video.buffered.end(video.buffered.length-1) > video.currentTime+4) video.currentTime = video.buffered.end(video.buffered.length-1)-2;
-            return {index:currentIndex,time:video.currentTime,state:status,ready:video.readyState,
-                sameSource: video === window.initialVideo && video.currentSrc === window.initialSource,
-                error:video.error?.message,warnings:currentMediaList.map(v=>v.continuous_stream_skip_reason),retry:window.frontierCloudContinuousFetchRetry?.status()};
-        });
-        if ((disconnect || stall) && interrupted && Date.now() < outageUntil && state.index === 1) {
-            hold.push({index:state.index,end:state.state.active_segment?.end,warnings:state.warnings,ready:state.ready});
+    if (soak) {
+        // Let the decoder drive real track transitions across the cache TTL.
+        await page.evaluate(() => { art.video.playbackRate = 4; });
+        const started = Date.now();
+        let previous = 0, transitions = 0, last = 0, progress = started;
+        while (Date.now() - started < 315000) {
+            await page.waitForTimeout(1000);
+            const sample = await page.evaluate(() => ({
+                time: art.video.currentTime, index: currentIndex, stable: art.video === window.initialVideo
+                    && art.video.currentSrc === window.initialSource && !art.video.error
+                    && !window.frontierCloudContinuousAudio.status().pipeline_error,
+            }));
+            assert(sample.stable);
+            if (sample.index !== previous) transitions++;
+            if (sample.time > last) progress = Date.now();
+            assert(Date.now() - progress < 10000, 'decoder stopped advancing');
+            previous = sample.index;
+            last = sample.time;
         }
-        if (state.index === (manual ? 0 : 1) && (state.warnings.some(Boolean) || state.state.active_segment?.end !== null)) break;
-    }
-    const result = {mode:{baseline,noPrune,manual,disconnect,stall,rapid,silent},state,hold,errors,requests};
-    if (baseline && !noPrune && !manual) {
-        assert(state.warnings.some(Boolean), 'Baseline must reproduce the truncated-track warning');
-        assert(errors.some(v => v.includes('InvalidStateError')), 'Baseline must expose the append/remove conflict');
-    } else {
-        assert.equal(state.state.active_segment.partial,false);
-        assert.equal(state.sameSource, true, 'automatic continuation must retain the same MSE session');
-        assert.equal(state.index, manual ? 0 : 1);
-        assert(!state.state.pipeline_error && !state.error);
-        assert(Math.abs(state.state.active_segment.duration-242.136)<1, 'Second fixture must contain the complete track');
-        assert(state.warnings.every(v=>!v), 'No runtime warning or skip is allowed');
-        const unexpected = disconnect || stall
-            ? errors.filter(v=>!/^Failed to load resource:.*(?:503|net::ERR_)/.test(v))
-            : errors;
-        assert.deepEqual(unexpected,[], 'No unexpected browser/pipeline errors allowed');
-        if (disconnect || stall) {
-            assert(hold.length>0, 'Observe the active track during the outage');
-            if (stall) assert(hold.some(v => v.ready <= 2), 'the browser must run out of buffered audio');
-            assert(hold.every(v=>v.index===1 && v.end===null && v.warnings.every(x=>!x)), 'Outage must hold the unfinished track');
-            assert(requests.some(v=>v.id==='08' && v.start===131072), 'Resume at the exact delivered offset');
-            assert(state.retry.resume_count>0, 'The network failure must actually be recovered');
+        assert(transitions >= 6 && last > 950 && fixture.stats.reads > fixture.stats.chunks);
+        assert.deepEqual(errors, []);
+        console.log(JSON.stringify({elapsed:Date.now()-started, transitions, last, owner:fixture.stats}));
+    } else await verifyPlayback();
+
+    async function verifyPlayback() {
+        if (sealed) {
+            for (let i=0; i<120 && !fixture.ready(); i++) await page.waitForTimeout(100);
+            assert(fixture.ready(), 'both songs must be prefetched before advancing the playback clock');
+            assert(await page.evaluate(() => currentIndex === 0 && currentMediaList.every(track =>
+                decodeURIComponent(track.url).includes('/@sealed/') && !decodeURIComponent(track.url).includes(track.media_path))));
+            fixture.stats.offline = true;
+            fixture.stats.grantsBeforeOffline = fixture.stats.grants;
         }
+        let state;
+        const hold = [];
+        for (let i=0;i<(stall ? 220 : 100);i++) {
+            await page.waitForTimeout(250);
+            state = await page.evaluate(() => {
+                const video = art.video;
+                const status = window.frontierCloudContinuousAudio.status();
+                if (video.buffered.length && video.buffered.end(video.buffered.length-1) > video.currentTime+4) video.currentTime = video.buffered.end(video.buffered.length-1)-2;
+                return {index:currentIndex,time:video.currentTime,state:status,ready:video.readyState,
+                    sameSource: video === window.initialVideo && video.currentSrc === window.initialSource,
+                    error:video.error?.message,warnings:currentMediaList.map(v=>v.continuous_stream_skip_reason),retry:window.frontierCloudContinuousFetchRetry?.status()};
+            });
+            if ((disconnect || stall) && interrupted && Date.now() < outageUntil && state.index === 1) {
+                hold.push({index:state.index,end:state.state.active_segment?.end,warnings:state.warnings,ready:state.ready});
+            }
+            if (state.index === (manual ? 0 : 1) && (state.warnings.some(Boolean) || state.state.active_segment?.end !== null)) break;
+        }
+        const result = {mode:{baseline,noPrune,manual,disconnect,stall,rapid,silent,sealed},state,hold,errors,requests,owner:fixture?.stats};
+        if (sealed) {
+            assert.equal(requests.length, 0, 'sealed audio cannot fall back to legacy reads');
+            assert.equal(fixture.stats.misses, 0, 'no owner reads during warm playback');
+            assert(fixture.stats.grants > fixture.stats.grantsBeforeOffline, 'cached playback still renews authorization');
+        }
+        if (baseline && !noPrune && !manual) {
+            assert(state.warnings.some(Boolean), 'Baseline must reproduce the truncated-track warning');
+            assert(errors.some(v => v.includes('InvalidStateError')), 'Baseline must expose the append/remove conflict');
+        } else {
+            assert.equal(state.state.active_segment.partial,false);
+            assert.equal(state.sameSource, true, 'automatic continuation must retain the same MSE session');
+            assert.equal(state.index, manual ? 0 : 1);
+            assert(!state.state.pipeline_error && !state.error);
+            assert(Math.abs(state.state.active_segment.duration-242.136)<1, 'Second fixture must contain the complete track');
+            assert(state.warnings.every(v=>!v), 'No runtime warning or skip is allowed');
+            const unexpected = disconnect || stall
+                ? errors.filter(v=>!/^Failed to load resource:.*(?:503|net::ERR_)/.test(v))
+                : errors;
+            assert.deepEqual(unexpected,[], 'No unexpected browser/pipeline errors allowed');
+            if (disconnect || stall) {
+                assert(hold.length>0, 'Observe the active track during the outage');
+                if (stall) assert(hold.some(v => v.ready <= 2), 'the browser must run out of buffered audio');
+                assert(hold.every(v=>v.index===1 && v.end===null && v.warnings.every(x=>!x)), 'Outage must hold the unfinished track');
+                assert(requests.some(v=>v.id==='08' && v.start===131072), 'Resume at the exact delivered offset');
+                assert(state.retry.resume_count>0, 'The network failure must actually be recovered');
+            }
+        }
+        fs.writeFileSync(path.join(fixtures, `browser-${baseline ? 'baseline' : 'fixed'}${noPrune ? '-no-prune' : ''}${manual ? '-manual' : ''}${disconnect ? '-disconnect' : ''}${stall ? '-stall' : ''}${rapid ? '-rapid' : ''}${sealed ? '-sealed' : ''}.json`),JSON.stringify(result,null,2));
+        console.log(JSON.stringify(result));
     }
-    fs.writeFileSync(path.join(fixtures, `browser-${baseline ? 'baseline' : 'fixed'}${noPrune ? '-no-prune' : ''}${manual ? '-manual' : ''}${disconnect ? '-disconnect' : ''}${stall ? '-stall' : ''}${rapid ? '-rapid' : ''}.json`),JSON.stringify(result,null,2));
-    console.log(JSON.stringify(result));
 } finally {
+    fixture?.close();
     await browser.close();
     server.closeAllConnections();
     server.close();
