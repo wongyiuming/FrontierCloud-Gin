@@ -145,6 +145,15 @@ decision with the expected file ID. Hidden, deleted and replaced sources fail
 closed even while their earlier envelope is still live. Pages without the
 revalidation acknowledgement fall back to normal authenticated source reads.
 
+For sealed MP3 playback, the first successful append starts a sequential
+background read. The current song has priority. The next compatible song
+can use the remaining byte budget, including authentication tags. When the
+current ciphertext alone exceeds 32 MiB the ordinary rolling reader takes
+over. Hits update eviction order without extending the five-minute lifetime
+of a chunk. Switching tracks, invalidating a descriptor or leaving the page
+cancels outstanding prefetch. Loss of the worker or expiry can require new
+source reads. Offline owner playback still needs a reachable Master.
+
 In the sealed catalog, Admin directory hiding commits the visibility rule
 before success and closes new public key and source authorization for its
 descendants. Previously issued Direct bearer grants expire on their
@@ -213,9 +222,8 @@ business backup must restore and prove the original premaster before starting
 its browser key service. An existing Standalone promoted to Master continues
 using its existing verified premaster.
 
-Encryption descriptors were introduced by schema generation 3; the current
-runtime is generation 7. This historical introduction does not grant a current
-2/3-to-7 operator upgrade. See [schema history](../migrations/README.md),
+The database must already match the release snapshot, or be empty on
+first activation. See [schema requirements](../migrations/README.md),
 [Compose rebuild](compose-rebuild.md) and [abandoned-upload recovery](upload-lifecycle.md).
 First activation still requires independent backups and stopped database/file
 writers. Production upgrades remain explicit host-side operator actions.

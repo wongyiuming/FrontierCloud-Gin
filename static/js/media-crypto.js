@@ -414,6 +414,17 @@
         if (fileId) query.set('object', fileId);
         return `/__fc_media/${token}/${encodeURIComponent(workerPath(filePath))}${query.size ? '?' + query : ''}`;
     }
+    function preloadAudio(current, next) {
+        const items = [];
+        for (const media of [current, next]) {
+            const path = media?.media_path || media?.path;
+            if (!media?.encryption || sources.get(path)?.source_identity_version !== 1) break;
+            const file_path = workerPath(path);
+            if (items[0]?.file_path === file_path) break;
+            items.push({file_path, file_id: media.encryption.file_id});
+        }
+        navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-preload', token, items});
+    }
     async function prepareCatalog(entries) {
         for (const media of entries || []) {
             const path = media.media_path || media.path;
@@ -875,6 +886,6 @@
     window.FrontierMediaCrypto = {prepareCatalog, ensureWorker, encryptFile, encryptUploadFile, textFor, lyricTextFor, plainTextFor,
         encryptRecordingAudio, encryptRecordingLyrics, decryptRecordingLyrics,
         recordingPlayback, forgetRecordingPlayback, withRecordingSession,
-        virtualUrl, failureFor, resetFault, downloadPlan, parseLyrics: common?.parseLyrics, crcUpdate};
+        virtualUrl, preloadAudio, failureFor, resetFault, downloadPlan, parseLyrics: common?.parseLyrics, crcUpdate};
     void cleanAbandonedTemporaryFiles().catch(() => {});
 })();

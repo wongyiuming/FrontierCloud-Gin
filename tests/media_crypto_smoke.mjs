@@ -64,9 +64,11 @@ const opfs = {
 const client = {id: 'browser-tab', postMessage(data, ports = []) {
     pageMessage({data, source: controller, ports});
 }};
+let backgroundRead;
 const controller = {postMessage(data, ports = []) {
     controllerMessages.push(data.type);
-    for (const listener of workerListeners.get('message') || []) listener({data, ports, source: client});
+    for (const listener of workerListeners.get('message') || []) listener({data, ports, source: client,
+        waitUntil(task) { if (data.type === 'fc-crypto-preload') backgroundRead = task; }});
 }};
 async function workerFetch(input, init = {}, clientID = client.id) {
     const request = new Request(new URL(String(input), 'https://cloud.example'), init);
@@ -1628,6 +1630,51 @@ assert.equal(vm.runInContext("cipherChunks.has('bounded-1') && !cipherChunks.has
 advance(300001);
 assert.equal(vm.runInContext("cachedCipherChunk('bounded-1')", worker), null, 'expired ciphertext must be fetched again');
 assert.equal(vm.runInContext('cipherBytes', worker), 0);
+
+{
+    const playlist = [];
+    for (const [i, digit] of ['2', '3'].entries()) {
+        const alias = digit.repeat(64);
+        const media_path = 'private/album-' + digit + '.mp3';
+        const data = new Uint8Array((2 - i) * common.CHUNK_SIZE + 3).fill(i + 1);
+        const record = await prepare(data, media_path, 'https://owner.example/internal/v1/opaque-media/' + alias);
+        record.sourceHeaders = {'X-Media-Capability': 'payload.signature'};
+        record.sourceTransport = 'Direct';
+        record.sourceOrigin = 'https://owner.example';
+        record.opaqueMedia = {resource_id: plainResource, object_id: plainObject, alias};
+        playlist.push({media_path, native_source: true, source_identity_version: 1, resource_id: plainResource,
+            object_id: plainObject, size_bytes: record.meta.ciphertext_size, encryption: record.meta});
+    }
+    await page.FrontierMediaCrypto.prepareCatalog(playlist);
+    const before = cipherRequests.length;
+    page.FrontierMediaCrypto.preloadAudio(...playlist);
+    assert(backgroundRead);
+    await backgroundRead;
+    assert.deepEqual(cipherRequests.slice(before).map(r => r.url.at(-1)), ['2', '2', '2', '3', '3']);
+    assert.equal(vm.runInContext('cipherBytes', worker), playlist[0].size_bytes + playlist[1].size_bytes);
+    advance(240000);
+    for (const [i, song] of playlist.entries()) {
+        const result = new Uint8Array(await (await workerFetch(song.url)).arrayBuffer());
+        assert.equal(result.length, song.encryption.plaintext_size);
+        assert(result.every(byte => byte === i + 1));
+    }
+    assert.equal(cipherRequests.length, before + 5, 'both songs play from authenticated ciphertext');
+    advance(60001);
+    const originalFetch = worker.fetch;
+    let started;
+    const waiting = new Promise(resolve => { started = resolve; });
+    worker.fetch = (url, init) => new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('cancelled')), {once: true});
+        started(init.signal);
+    });
+    page.FrontierMediaCrypto.preloadAudio(...playlist);
+    const signal = await waiting;
+    assert.equal(vm.runInContext('cipherBytes', worker), 0, 'cache hits do not renew the five-minute lifetime');
+    page.FrontierMediaCrypto.preloadAudio();
+    await backgroundRead;
+    assert(signal.aborted, 'stopping a session aborts its outstanding background fetch');
+    worker.fetch = originalFetch;
+}
 
 // A v5 owner can return a bounded encrypted range without hashing the entire
 // object first. The browser must still authenticate before releasing a byte.

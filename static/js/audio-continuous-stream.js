@@ -547,6 +547,13 @@
             throw new Error('stale session');
         }
 
+        preloadActive() {
+            if (this.closed || session !== this || !this.activeSegment) return;
+            const index = this.activeSegment.index;
+            const next = nextCompatibleIndex(index, 1);
+            window.FrontierMediaCrypto?.preloadAudio?.(currentMediaList[index], currentMediaList[next]);
+        }
+
         nextAppendIndex() {
             if (!this.order.length) return null;
             const index = this.order[this.orderPosition % this.order.length];
@@ -639,6 +646,7 @@
                     }
                 }
                 await this.appendBytes(merged);
+                if (firstAppend && segment === this.activeSegment) this.preloadActive();
                 const nextEnd = this.bufferedEnd();
                 undecodedBytes = nextEnd > decodedEnd ? 0 : undecodedBytes + merged.byteLength;
                 decodedEnd = nextEnd;
@@ -792,6 +800,7 @@
                 const previousIndex = this.activeSegment?.index ?? currentIndex;
                 this.activeSegment = candidate;
                 activateBusinessTrack(candidate.index, skippedBetween(previousIndex, candidate.index));
+                this.preloadActive();
                 void this.ensureLookahead().catch(error => this.fail(error));
             }
             void this.pruneBeforeActive();
@@ -810,6 +819,7 @@
             if (this.closed || session !== this) return;
             const media = currentMediaList?.[currentIndex];
             if (media?.encryption || (this.sourceBuffer && this.segments.length)) {
+                window.FrontierMediaCrypto?.preloadAudio?.();
                 // Keep the current media session and unfinished business track.
                 // Decoder/state errors are not transport retries or auto-next.
                 this.blockedError = {name: error?.name || 'Error', message: String(error?.message || error)};
@@ -832,7 +842,10 @@
             this.closed = true;
             this.fetchController.abort();
             window.clearTimeout(this.seekTimer);
-            if (session === this) session = null;
+            if (session === this) {
+                window.FrontierMediaCrypto?.preloadAudio?.();
+                session = null;
+            }
             if (activeObjectUrl === this.objectUrl) activeObjectUrl = null;
             try { URL.revokeObjectURL(this.objectUrl); } catch (_error) { /* already released */ }
         }

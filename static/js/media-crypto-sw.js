@@ -57,6 +57,7 @@ function rememberCipherChunk(key, bytes) {
 }
 
 function revokeCapability(token) {
+    capabilities.get(token)?.preload?.abort();
     capabilities.delete(token);
     grantEpochs.delete(token);
     for (const key of grants.keys()) if (key.startsWith(token + ':')) grants.delete(key);
@@ -109,8 +110,21 @@ self.addEventListener('message', event => {
             event.ports[0]?.postMessage({error: '加密播放会话检查失败，请重试'});
         });
         event.waitUntil?.(registration);
+    } else if (data.type === 'fc-crypto-preload'
+        && capabilities.get(data.token)?.clientId === event.source.id && Array.isArray(data.items)) {
+        const owner = capabilities.get(data.token);
+        owner.preload?.abort();
+        if (!data.items.length) return;
+        const task = new AbortController();
+        owner.preload = task;
+        // Background reads never advance the player or decide its error state.
+        event.waitUntil(preloadAudio(data.token, data.items.slice(0, 2), task)
+            .catch(() => {}).finally(() => {
+                if (owner.preload === task) delete owner.preload;
+            }));
     } else if (data.type === 'fc-crypto-invalidate'
         && capabilities.get(data.token)?.clientId === event.source.id && typeof data.file_path === 'string') {
+        capabilities.get(data.token).preload?.abort();
         let epochs = grantEpochs.get(data.token);
         if (!epochs) { epochs = new Map(); grantEpochs.set(data.token, epochs); }
         epochs.set(data.file_path, (epochs.get(data.file_path) || 0) + 1);
@@ -333,6 +347,34 @@ async function getGrant(token, filePath, expectedFileId = '', fallbackClientId =
     return pending;
 }
 
+async function preloadAudio(token, items, task) {
+    let remaining = CIPHER_CACHE_BYTES;
+    for (const [position, item] of items.entries()) {
+        if (task.signal.aborted || !remaining || !/^@sealed\/[a-f0-9]{32}$/.test(item.file_path)) return;
+        const authorize = (fresh = false) => getGrant(token, item.file_path, item.file_id, '', fresh);
+        const grant = await authorize();
+        if (task.signal.aborted || grant.source_identity_version !== 1 || !grant.encryption
+            || grant.kind !== 'media' || grant.download_snapshot !== undefined) return;
+        const metadata = grant.encryption;
+        // Large tracks use the ordinary rolling reader. A next-track prefix
+        // may consume only space left after accounting for the entire current track.
+        if (!position && metadata.ciphertext_size > remaining) return;
+        for (let i = 0; i * common.CHUNK_SIZE < metadata.plaintext_size; i++) {
+            remaining -= common.cipherRange(metadata, i).size;
+            if (remaining < 0 || task.signal.aborted) return;
+            if (grant.deadline <= common.monotonicNow() + 10000) {
+                const fresh = await authorize();
+                if (task.signal.aborted || !sameResourceIdentity(grant, fresh)) return;
+                Object.assign(grant, fresh);
+            }
+            if (cachedCipherChunk(cipherChunkKey(metadata, i))) continue;
+            const timer = setTimeout(() => task.abort(), 30000);
+            try { await readChunk(grant, i, task.signal, () => authorize(true)); }
+            finally { clearTimeout(timer); }
+        }
+    }
+}
+
 async function readChunk(grant, index, signal, revalidate) {
     const expected = common.cipherRange(grant.encryption, index);
     if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
@@ -358,7 +400,8 @@ async function readChunk(grant, index, signal, revalidate) {
             }
         } catch (error) { forgetCipherChunk(cacheKey); throw error; }
     }
-    if (!ciphertext) {
+    const fetched = !ciphertext;
+    if (fetched) {
         const localRecording = recording && grant.source_transport !== 'Direct';
         const capabilitySource = !localRecording && grant.source_headers;
         const response = await fetch(grant.source_url, {
@@ -397,7 +440,7 @@ async function readChunk(grant, index, signal, revalidate) {
     try {
         const plaintext = new Uint8Array(await crypto.subtle.decrypt(
             common.parameters(grant.encryption, index), grant.key, ciphertext));
-        if (!recording && !adminDownload && !signal?.aborted) rememberCipherChunk(cacheKey, ciphertext);
+        if (fetched && !recording && !adminDownload && !signal?.aborted) rememberCipherChunk(cacheKey, ciphertext);
         return plaintext;
     } catch (error) {
         forgetCipherChunk(cacheKey);
