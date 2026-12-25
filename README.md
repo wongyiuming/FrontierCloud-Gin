@@ -1,142 +1,149 @@
-# FrontierCloud
+# FrontierCloud-Gin
 
-FrontierCloud is a self-hosted media browsing, continuous-audio playback, karaoke, cluster storage and administration system. Go (Gin) provides the default business/control plane with SQLite, the sole supported database. Python is used only for test and operational scripts; the retired application and display references have been removed. Browser JavaScript, Nginx, Redis and coturn retain their existing roles.
+FrontierCloud is self-hosted media software with a web catalog, continuous MP3
+playback, lyrics, karaoke, personal recordings and storage nodes. One Master
+owns business state. Each managed object has one storage owner. The application
+runs on Go (Gin) and SQLite with a native HTML, CSS and JavaScript client.
 
-The core product model is deliberately small: one business Master owns business truth, storage nodes provide storage capacity, and every managed media object has one complete physical owner.
+## Fresh installation of [v1.0.0](https://github.com/wongyiuming/FrontierCloud-Gin/releases/tag/v1.0.0)
 
-This independent repository is `FrontierCloud-Gin`, with Go-only `dev` and
-`main` branches inherited from the old native reconstruction. Deploy an exact published image revision. Releases require exact-source proof.
+Use **one fresh Linux amd64 host per role** with a local, rootful Docker Engine,
+the Docker Compose plugin, Bash, curl, grep, timeout, sha256sum and a working CA trust
+store. The commands below use [Compose image locking](https://docs.docker.com/reference/cli/docker/compose/config/).
+The development check used Docker 29.1.3 and Compose 2.40.3.
+The host needs access to raw.githubusercontent.com and GHCR. The site also
+pulls Redis and coturn from Docker Hub. No source checkout or local build is needed.
 
-## Current capabilities
+| Choose | What starts | Inbound ports |
+| --- | --- | --- |
+| `site` (default) | Master with Nginx, Web, Redis and coturn. A fresh HTTPS site starts with 1 GiB of local allocation. | TCP 80, 443 and 3478, UDP 3478 |
+| `direct` | Storage serving authorized browser reads over HTTPS | TCP 80 during certificate validation, TCP 443, UDP 3478 |
+| `relay` | Storage reached through the Master | TCP 80 during certificate validation, TCP 8443 from the Master, UDP 3478 |
 
-- Music and video catalogs backed by managed media storage.
-- MP3 continuous playback through one browser `MediaSource` / `SourceBuffer` session.
-- Bounded playback-clock buffering, silent interrupted-read recovery, and HTTP Range repositioning for seeks beyond the current buffer.
-- Bounded catalog caching with SQL-commit and managed-file mutation invalidation.
-- Synchronized/fullscreen lyrics, explicit lyric relations, and non-destructive same-name auto-link.
-- Karaoke entry from media playback, guest preview, account recordings, and storage quota.
-- Master/storage storage placement using Local, Direct or Relay transport.
-- Transactional upload, visibility, priority, same-parent folder rename, and recovery-aware deletion.
-- [Browser media encryption](docs/browser-media-encryption.md), explicit per-selection
-  storage modes, session-scoped key envelopes and authenticated streaming decryption.
-- [Abandoned-upload recovery](docs/upload-lifecycle.md): expiry triggers physical
-  reconciliation, never blind deletion; live streams and complete files are protected.
-- Node health, certificate and retirement controls.
+**Before pasting** use a public IPv4 address or a DNS name pointing at this host.
+The block uses IPv4 bindings. The host must be able to reach its advertised
+HTTPS endpoint. Reserve port 80 for HTTP-01, including future renewals.
+See [IPv6 and certificate configuration](docs/storage-certificate-control.md)
+for other network layouts.
 
-## Quick start
+The host security service runs with host networking and `NET_ADMIN`. It reads
+Docker's IPv4 and IPv6 NAT rules and applies IP blocking on the host. Check
+[host firewall requirements](protocol/v2/native-deployment.md#host-requirements) before installing.
+Use a dedicated host with no existing FrontierCloud project, volumes or data.
+For an existing installation follow [rebuild and rollback](docs/compose-rebuild.md).
 
-For a fresh HTTPS node, point public DNS at this host or use the host's public IP.
-Set the image revision and hostname in `.env`:
+### Paste this whole block into an interactive Bash session
 
-```dotenv
-FRONTIERCLOUD_REVISION=<published-full-SHA>
-TLS_ENABLED=true
-SERVER_NAME=cloud.example.com
-```
-
-`SERVER_NAME` also accepts a bare public IPv4 or IPv6 address. IP certificates
-use Let’s Encrypt's 160-hour `shortlived` profile and renew automatically;
-the existing DNS certificate policy is unchanged. See the
-[automatic TLS contract](docs/storage-certificate-control.md) for identity,
-port ownership and renewal behavior.
-
-```bash
-docker compose up -d --wait
-```
-
-Defaults include SQLite, `./data`, generated persistent secrets and ports
-80/443/3478. Use the [Compose rebuild procedure](docs/compose-rebuild.md)
-to change releases. Compiled images are available in
-[public Packages](https://github.com/wongyiuming/FrontierCloud-Gin/packages).
-See [image delivery](docs/public-image-delivery.md) for immutable digest checks,
-local development builds and release gates. The default stack has no build
-instructions; failed image pulls stop startup. The initializer creates
-`data/media` and persistent runtime secrets automatically.
-
-For first Admin access, read the existing key from the running deployment:
+Start in a writable directory with access to the local Docker daemon and no
+exported Compose or FrontierCloud settings. Select the role and enter the
+public name when prompted. The block downloads the matching Compose file
+from the published Git commit, checks it, locks image digests and pulls the
+images before starting services. Each role uses its own directory.
 
 ```bash
-# Run in this deployment's Compose directory.
-docker compose exec -T web cat /run/frontiercloud-secrets/admin_key
+(
+  set -euo pipefail
+  umask 077
+  read -rp 'Role (site / direct / relay) [site]: ' role </dev/tty
+  role=${role:-site}
+  read -rp 'Public DNS name or IPv4 address (no scheme or port): ' host </dev/tty
+  [[ $host =~ ^[a-zA-Z0-9.-]+$ ]] || { echo 'Enter a hostname or IPv4 address.' >&2; exit 1; }
+
+  rev=b404ad47aaa6a0b582945643a7169aa3344f936b
+  base="https://raw.githubusercontent.com/wongyiuming/FrontierCloud-Gin/$rev"
+  case "$role" in
+    site)
+      file=docker-compose.yaml
+      checksum=81a43e22abd261a0ec951b7b1afe795e5274002a235ebb25cd2e543fed88f5da
+      ;;
+    direct|relay)
+      file=docker-compose.storage.yaml
+      checksum=ae341541178066a874a0ec3a2e1851161a732e335eed09bb87ad748dc5ebde71
+      ;;
+    *) echo 'Choose site, direct or relay.' >&2; exit 1 ;;
+  esac
+
+  mkdir "frontiercloud-$role"
+  cd "frontiercloud-$role"
+  curl -fsSL "$base/$file" -o compose.yaml
+  printf '%s  compose.yaml\n' "$checksum" | sha256sum -c -
+  printf 'FRONTIERCLOUD_REVISION=%s\nTLS_ENABLED=true\nSERVER_NAME=%s\n' "$rev" "$host" >.env
+  case "$role" in
+    direct) printf 'STORAGE_TRANSPORT=direct\nSTORAGE_PORT=443\nSTORAGE_ENDPOINT=https://%s\n' "$host" >>.env ;;
+    relay)  printf 'STORAGE_TRANSPORT=relay\nSTORAGE_PORT=8443\nSTORAGE_ENDPOINT=https://%s:8443\n' "$host" >>.env ;;
+  esac
+
+  docker compose config --lock-image-digests -o compose.override.yaml
+  images=$(docker compose config --images)
+  grep -Fx "ghcr.io/wongyiuming/frontiercloud-gin-web:$rev@sha256:1e8bbc3c57dbf94037e8ee453bb4da44c835b2376f84392acf7a5f3b2efa4070" <<<"$images"
+  if [[ $role == site ]]; then
+    grep -Fx "ghcr.io/wongyiuming/frontiercloud-gin-nginx:$rev@sha256:b04b9a98c2d7856a7278b5c4155fe58e09b1b6bdd806318aad58c1d21cf987c4" <<<"$images"
+  fi
+  docker compose pull
+  docker compose up -d --no-build --pull never --wait --wait-timeout 600
+  timeout 120 bash -c 'until docker compose exec -T web /app/frontiercloud certificate-ready </dev/null 2>/dev/null; do sleep 3; done' || {
+    docker compose exec -T web /app/frontiercloud certificate-status </dev/null
+    echo 'HTTPS verification pending. Check the certificate and service logs.' >&2
+    exit 1
+  }
+  docker compose ps
+)
 ```
 
-Use this deployment's own Compose directory and persistent secrets.
+### First access
 
-[Native deployment](protocol/v2/native-deployment.md) documents the supported
-SQLite deployment. Historical Python cluster
-volumes remain fenced until a separately verified offline adoption/migration;
-do not apply this quick start to an existing cluster.
+The block runs in a subshell. From the original directory, enter the project
+you just created. Keep `compose.yaml`, `compose.override.yaml`, `.env`, the data
+directory and Docker volumes together. Compose reads both YAML files by default.
+Using `-f compose.yaml` alone skips the image lock.
 
-Preserving an existing storage identity and media requires the separate
-[offline storage handover](docs/storage-appliance.md), not
-reinitialization or re-pairing.
+**Site** — open `https://YOUR_HOST/` and verify the catalog loads. Sign in at
+`/api/v1/media/admin/login` with the key shown by the following command.
+Run it in a private terminal. Never paste the key into a ticket or public log.
 
-TLS_ENABLED=true always enables automatic certificate management. Nginx
-remains the business HTTPS entry; Storage uses Go HTTPS directly. Failed first
-issuance exposes no plaintext business. Admin shows certificate lifecycle facts
-and offers authenticated, audited downloads of each node's certificate/key pair;
-there are no upload, path, manual renewal or automatic-renewal toggle controls.
-Storage exports are encrypted to a fresh browser key before crossing the Master.
+```bash
+cd frontiercloud-site
+docker compose exec -T web cat /run/frontiercloud-secrets/admin_key </dev/null
+```
 
-Fresh storage deployments use `.env.storage.example` and
-`docker-compose.storage.yaml` alone. After preparing that deployment's `.env`,
-run `docker compose -f docker-compose.storage.yaml up -d --wait`.
-STORAGE_TRANSPORT=direct` uses public HTTPS 443. Relay deployments explicitly set
-`STORAGE_TRANSPORT=relay`, `STORAGE_PORT=8443` and the corresponding HTTPS endpoint;
-8443 carries authenticated Master communication without idle listeners on 80/443.
-Both storage types temporarily bind 80 for HTTP-01 and release it after validation.
-The fresh pairing package is generated only after verified HTTPS is ready.
-Storage STUN uses UDP 3478 by default; browser probes visit all paired storage
-nodes serially. See [storage appliance operations](docs/storage-appliance.md)
-before touching an existing owned disk.
+**Storage** — enter `frontiercloud-direct` or `frontiercloud-relay`. A storage
+node has no Admin site. On a fresh, unpaired node run the following command
+after HTTPS is ready. Use the five-minute pairing package in the Master's
+Admin interface, then enable storage and assign capacity.
 
-Detailed configuration, generated-secret recovery, first Admin access, role initialization, and persistent-volume guidance live in [Deployment and Configuration](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Deployment-and-Configuration).
+```bash
+docker compose exec -T web /app/frontiercloud storage-pair </dev/null
+```
 
-The [public security baseline](docs/public-security-baseline.md) documents
-nonce-based CSP, TLS/HTTP/2, crawler privacy, real reporting contacts and
-manual DNS/no-mail hardening. Its real browser/TLS checks run on the development
-host, not in the three-minute GitHub CI.
+Verify an actual upload to the selected owner, guest playback and a seek.
+See [storage operations](docs/storage-appliance.md) for pairing and diagnostics.
 
-## Documentation map
+### If startup stops
 
-The three top-level documents have separate jobs:
+- **No configuration file** — enter the new project directory. Verify that
+  `compose.yaml` exists and the download and checksum completed.
+- **Missing revision or failed pull** — check `.env`, registry access,
+  local Docker permissions and the [published image contract](docs/public-image-delivery.md).
+  `FRONTIERCLOUD_REVISION` is the full published commit, not the release name.
+  Keep the lock file. Never substitute a local build for a failed pull.
+- **Readiness timeout** — inspect `docker compose ps -a` and
+  `docker compose logs --tail=80 certificate-agent host-port-monitor web`.
+  For the site also check `docker compose logs --tail=80 nginx`. Check DNS,
+  ports, the serving certificate and host firewall status before retrying.
+  Storage logs can include a live pairing package. Keep them private.
+  Keep the initialized data and secrets. Do not run `down -v`.
 
-- **README.md** — product entry point, capability summary, shortest startup path, and navigation.
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** — authority, storage, mutation, playback, security, and release invariants that implementation must preserve.
-- **[CONTRIBUTING.md](CONTRIBUTING.md)** — repository topology, change discipline, required checks, and promotion procedure.
+For a stopped deployment at the same revision, use `docker compose up -d --no-build --pull never --wait --wait-timeout 600`
+from its project directory. To change versions use a separate, freshly prepared project.
 
-Start with the [current capability and boundary overview](docs/current-capabilities.md).
-Operational and subsystem detail belongs in the separate GitHub Wiki (not tracked in this repository):
+## Documentation
 
-- [Wiki home](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Home)
-- [Deployment and configuration](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Deployment-and-Configuration)
-- [Operations and troubleshooting](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Operations-and-Troubleshooting)
-- [Cluster and resource model](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Cluster-and-Resource-Model)
-- [Media and storage](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Media-and-Storage)
-- [Playback continuity](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Playback-Continuity)
-- [Engineering and CI](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Engineering-and-CI)
-- [Release and database migrations](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Release-and-Database-Migrations)
-- [Command reference](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Command-Reference)
-- [Audit and validation](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Audit-and-Validation)
+- [Current capabilities](docs/current-capabilities.md) · [Deployment](protocol/v2/native-deployment.md) · [Storage](docs/storage-appliance.md)
+- [Public ingress](docs/public-ingress.md) · [Security](docs/public-security-baseline.md) · [Certificates](docs/storage-certificate-control.md)
+- [Continuous audio](docs/audio-continuous-stream.md) · [Browser media encryption](docs/browser-media-encryption.md) · [Upload recovery](docs/upload-lifecycle.md)
+- [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Candidate checks](docs/staging-cd.md) · [Validation](docs/validation-and-promotion.md)
+- [Wiki](https://github.com/wongyiuming/FrontierCloud-Gin/wiki) · [Playback continuity](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Playback-Continuity)
 
-The published GitHub Wiki is available at [github.com/wongyiuming/FrontierCloud-Gin/wiki](https://github.com/wongyiuming/FrontierCloud-Gin/wiki).
-
-Development-host acceptance uses five Go nodes (one Master, two Direct, two Relay) using SQLite. Hosted test CI stays within three minutes. A separate, success-gated image compilation workflow has ten-minute parallel component jobs; neither workflow runs fleet, database or browser acceptance.
-
-## Repository delivery
-
-Use reviewed same-repository PRs in order, `dev -> pre-release -> main`.
-Require exact push CI and identical source and target trees at both steps.
-Only Go artifacts are deployable.
-
-Read [ARCHITECTURE.md](ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before changing cross-cutting behavior.
-
-Maintainers use the separate [image delivery](docs/public-image-delivery.md)
-and [candidate acceptance](docs/staging-cd.md) guides for publication
-permissions and release gates. All regression and deployment tests run on
-the development host. Production deployment requires separate authorization.
-
-See [validation scopes and promotion](docs/validation-and-promotion.md) for the
-distinction between source CI, executable regression and production deployment.
-The [2026-10-08 repair audit](docs/audits/2026-10-08-native-repairs.md) records
-security/cache fixes, actual verification and remaining release gates.
+The release path is `dev -> pre-release -> main`. Use the frozen candidate for
+review and run full acceptance on isolated development hosts. Publishing a
+release does not deploy it.

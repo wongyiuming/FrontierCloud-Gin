@@ -1,45 +1,34 @@
 # Automatic TLS first migration and recovery
 
-Pin `FRONTIERCLOUD_REVISION` to a published main commit. New Business and
-Direct Storage installations use `TLS_ENABLED=true` and
-`SERVER_NAME=cloud.example.com` (substitute the node's DNS name or bare public IPv4/IPv6).
-An IP identity does not require a DNS record. Do not include brackets, an IPv6
-zone, a port or a URL in SERVER_NAME. Storage also retains its
-existing endpoint, pairing, revision and identity configuration. Relay Storage
-uses `STORAGE_TRANSPORT=relay`, `STORAGE_PORT=8443` and an HTTPS endpoint on 8443.
-No installation requires a prepared certificate, Certbot or host service.
-Public HTTP-01 needs reachable TCP 80; Direct HTTPS uses TCP 443. Relay releases
-80 after each bounded challenge and never opens 443.
-Business `compose --wait` includes a trusted local Nginx TLS handshake and
-managed-fingerprint check; a running HTTP bootstrap cannot count as ready.
-The controller waits for its private Challenge route before contacting the CA,
-without treating that check as proof of public reachability.
-Serving verification then uses the configured DNS or IP HTTPS entrance with normal
-chain, hostname and fingerprint checks. An inaccessible entrance or a proxy
-serving another certificate remains unconfirmed/degraded; local TLS success
-cannot conceal it. The node must be able to reach its own advertised entrance.
+Use the [Master or storage Compose configuration](../protocol/v2/native-deployment.md)
+for the published revision. Set `TLS_ENABLED=true` and supply the node's DNS name
+or bare public IP in `SERVER_NAME`. Omit the scheme, port, IPv6 brackets and zone.
+[Storage](storage-appliance.md#fresh-installation) also requires an HTTPS endpoint
+and a port matching its transport.
+
+HTTP-01 needs public TCP 80 for initial issuance and future renewals. Master
+Nginx keeps 80/443 published and forwards challenges to its private controller.
+Direct and Relay only bind host 80 during validation. The controller verifies
+the advertised HTTPS endpoint, so the node must be able to reach that address.
+On a Master, [startup with the image lock](compose-rebuild.md#image-selection)
+checks the Nginx TLS handshake and managed leaf fingerprint at both loopback
+and the advertised address. Check
+DNS, NAT loopback and any intermediate TLS proxy if local HTTPS works but
+serving verification fails. See [TLS diagnostics](storage-certificate-control.md#diagnostics).
 
 ## Existing deployment boundary
 
-Image replacement cannot create the new certificate services and private,
-published and control volumes. Online upgrade/rollback controls are retired.
-The first conversion and later updates are operator-maintained Compose
-operations; preserve both certificate services and verify the actual serving
-certificate before reopening traffic. Across an old topology or database
-generation, recovery requires the independent old Compose/database copy. See
-[operator-managed releases](compose-rebuild.md).
+Changing releases requires a [separate deployment and restore](compose-rebuild.md).
+Before changing topology, drain uploads, streams and mutations, stop writers and
+take a cold backup of databases, media, runtime secrets, node identities,
+relationships, Compose files, `.env`, image digests and certificate volumes.
+The `maintenance` command covers only native processes sharing the data root.
+Account separately for remote writes. Keep the old deployment intact and avoid
+`docker compose down -v`.
 
-Before changing topology, retain an independent cold recovery copy of database,
-media, runtime secrets, node identity, pairing relationships, original Compose
-files, `.env`, image digests and certificate/account volumes. Drain active
-uploads, streams and mutations through the existing maintenance commands. A
-certificate backup alone is not a business-data recovery backup. Do not use
-`docker compose down -v`, remove identity files or recreate database volumes.
-
-Use the certificate volumes created by the current Compose project. When
-rebuilding a deployment, restore certificate data only when it was prepared
-for the target release, or let the certificate controller obtain a new
-certificate. See [Compose rebuild](compose-rebuild.md).
+Restore certificate state only when prepared for the target release, or let
+the new controller obtain a certificate. Run one controller per deployment.
+Verify the served identity before reopening traffic.
 
 ## Restore and relocation
 
@@ -48,30 +37,18 @@ data with restrictive permissions. Restore them before starting one controller.
 Same-identity, still-valid cached certificates resume without reissuance after
 container recreation. A new DNS name or IP requires new authorization. Moving
 machines requires the identity's validation and serving traffic to reach the
-new machine; DNS changes apply only to DNS identities. The CA makes the final
-decision. Expired, wrong-identity, corrupt or mismatched material never becomes healthy.
+new machine. Update DNS for DNS identities. The CA makes the final decision.
+Expired, wrong-identity, corrupt or mismatched material fails verification.
 Damaged published material is restored from a verified private cache without
 reissuing the identity. A corrupt lifecycle record is preserved under a private
-recovery name and replaced with a five-minute conservative cooldown; the
-controller stays diagnostic. Explicit TLS-disabled Business mode leaves old TLS
-state untouched. A new fingerprint cannot inherit an old affirmative serving
-proof while its real TLS handshake is still pending.
+recovery name and replaced with a five-minute cooldown. A new fingerprint
+requires a fresh handshake before serving verification can succeed.
 Keep recovery data outside cache/temporary cleanup paths. Protect archives as
 private keys. Physical host reboot and a real production-CA migration remain
 separate operational checks from local mock-CA tests.
 
-Public IP certificates use automatic `shortlived` issuance and renewal; they
-cannot inherit another project's certificate or an unrelated DNS certificate.
-Keep account/cache/published volumes private to this deployment. Preserve the
-old endpoint and relationship until the new IP SAN and actual HTTPS entrance
-are verified through the existing fenced endpoint/rebind procedure. An IP
-certificate does not authorize endpoint, identity or role changes by itself.
-
-Reserve HTTP-01 ingress for FrontierCloud. A cohosted application can keep
-an independent HTTPS entrance on a separate port with its own static certificate
-and key, with manual renewal owned by its operator. Removing its HTTP listener
-does not provide automatic renewal. Back up that separate pair and validate its
-independent HTTPS entrance when the operator changes it.
-Future HTTP-01 renewal needs an explicitly coordinated maintenance window,
-never an automatic background takeover of 80 or a shared certificate.
-See [shared-host responsibilities](storage-certificate-control.md#public-ip-identities-and-shared-hosts).
+Public IP certificates use the automatic `shortlived` profile. Keep the old
+endpoint and relationship until the new IP SAN and actual HTTPS entrance
+are verified through the [storage handover](storage-appliance.md#existing-data-do-not-use-fresh-installation-as-migration).
+A certificate alone cannot change the endpoint, identity or role.
+See [port ownership](storage-certificate-control.md#public-ip-identities-and-shared-hosts).
