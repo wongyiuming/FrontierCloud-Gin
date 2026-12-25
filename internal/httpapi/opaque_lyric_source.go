@@ -97,14 +97,14 @@ func (p *Public) issueOpaqueLyricSource(ctx context.Context, binding, sessionID,
 // opaqueLyricMetadata returns only the already-public association. The
 // subsequent source request separately requires the live browser session.
 func (p *Public) opaqueLyricMetadata(c *gin.Context, page bool) {
-	trackID, requestedPath := c.Query("resource_id"), c.Query("track")
-	if !masterDirectObject.MatchString(trackID) || requestedPath == "" {
+	trackID, err := p.media.OpaqueTrackID(c.Query("track"))
+	if err != nil || !masterDirectObject.MatchString(trackID) || trackID != c.Query("resource_id") {
 		detail(c, http.StatusServiceUnavailable, "歌词资源路径不可用")
 		return
 	}
-	trackPath, lyric, err := p.media.DescribeOpaqueLinkedLyric(c.Request.Context(), p.opaqueTree, trackID)
-	if err != nil || trackPath != requestedPath {
-		entries, fallback, e := p.media.OpaqueTrackBuiltinFallback(c.Request.Context(), p.opaqueTree, trackID, requestedPath)
+	_, lyric, err := p.media.DescribeOpaqueLinkedLyric(c.Request.Context(), p.opaqueTree, trackID)
+	if err != nil {
+		entries, fallback, e := p.media.OpaqueTrackBuiltinFallback(c.Request.Context(), p.opaqueTree, trackID)
 		if e == nil && fallback {
 			noStore(c)
 			if page {

@@ -1261,24 +1261,38 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 			masterRouter.ServeHTTP(w, r)
 			return w
 		}
-		defaultResponse := lyricMetadata("music/category/private-song.mp3", trackID)
+		trackHandle, e := masterIdentity.KaraokeHandle(trackID, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		otherHandle, e := masterIdentity.KaraokeHandle(lyricID, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if response := lyricMetadata("music/category/private-song.mp3", trackID); response.Code == http.StatusOK {
+			t.Fatal("plaintext path accepted as a sealed track handle")
+		}
+		defaultResponse := lyricMetadata(trackHandle, trackID)
 		if defaultResponse.Code != http.StatusOK || !strings.Contains(defaultResponse.Body.String(), `"entries"`) {
 			t.Fatal("fresh sealed default lyric", defaultResponse.Code, defaultResponse.Body.String())
 		}
-		if response := lyricMetadata("music/category/not-the-track.mp3", trackID); response.Code == http.StatusOK {
-			t.Fatal("mismatched track path admitted")
+		if response := lyricMetadata(otherHandle, trackID); response.Code == http.StatusOK {
+			t.Fatal("mismatched track handle admitted")
 		}
-		if response := lyricMetadata("music/category/private-song.mp3", strings.Repeat("0", 64)); response.Code == http.StatusOK {
+		if response := lyricMetadata(trackHandle, strings.Repeat("0", 64)); response.Code == http.StatusOK {
 			t.Fatal("mismatched track ID admitted")
 		}
-		if _, _, e = masterPublic.media.OpaqueTrackBuiltinFallback(ctx, tree, trackID, "music/category/private-song.mp3"); e == nil {
+		if _, _, e = masterPublic.media.OpaqueTrackBuiltinFallback(ctx, tree, trackID); e == nil {
 			t.Fatal("default lyric admitted without ingress authority")
 		}
 		if _, e = masterDB.Database().ExecContext(ctx, `UPDATE cluster_storage_members SET health='offline' WHERE member_id=?`, masterID.ID); e != nil {
-			t.Fatal("disable owner", e)
+			t.Fatal("mark owner offline", e)
 		}
-		if response := lyricMetadata("music/category/private-song.mp3", trackID); response.Code == http.StatusOK {
-			t.Fatal("offline owner admitted")
+		if response := lyricMetadata(trackHandle, trackID); response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), defaultResponse.Body.Bytes()) {
+			t.Fatal("owner heartbeat changed the authorized Master lyric response", response.Code)
+		}
+		if response := lyricMetadata(otherHandle, trackID); response.Code == http.StatusOK {
+			t.Fatal("offline owner admitted a mismatched track")
 		}
 		if _, e = masterDB.Database().ExecContext(ctx, `UPDATE cluster_storage_members SET health='online' WHERE member_id=?`, masterID.ID); e != nil {
 			t.Fatal("restore owner", e)
@@ -1291,7 +1305,7 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 		if binding.Code != 200 || !strings.Contains(binding.Body.String(), `"relations":1`) {
 			t.Fatal("new-tree Admin lyric binding", binding.Code, binding.Body.String())
 		}
-		explicitResponse := lyricMetadata("music/category/private-song.mp3", trackID)
+		explicitResponse := lyricMetadata(trackHandle, trackID)
 		if explicitResponse.Code != http.StatusOK || !strings.Contains(explicitResponse.Body.String(), `"resource_id":"`+lyricID+`"`) || !strings.Contains(explicitResponse.Body.String(), `"native_source":true`) {
 			t.Fatal("fresh sealed explicit lyric", explicitResponse.Code, explicitResponse.Body.String())
 		}
@@ -1327,7 +1341,7 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 			if !found {
 				t.Fatal("sealed Admin visibility differs from its committed rule", treeResponse.Body.String())
 			}
-			publicLyric := lyricMetadata("music/category/private-song.mp3", trackID)
+			publicLyric := lyricMetadata(trackHandle, trackID)
 			if publicLyric.Code != http.StatusOK || !strings.Contains(publicLyric.Body.String(), `"resource_id":"`+lyricID+`"`) {
 				t.Fatal("sealed exact public lyric lost its link after a visibility change", hidden, publicLyric.Code)
 			}
@@ -1397,13 +1411,13 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 		if response := requestAdmin(http.MethodPost, base+"/lyrics/auto-relate", gin.H{"manual": true, "track_path": "vido"}); response.Code != http.StatusBadRequest {
 			t.Fatal("invalid automatic lyric scope accepted", response.Code, response.Body.String())
 		}
-		if response := lyricMetadata(track, trackID); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"entries"`) {
+		if response := lyricMetadata(trackHandle, trackID); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"entries"`) {
 			t.Fatal("refused automatic action changed the fallback", response.Code, response.Body.String())
 		}
 		if response := requestAdmin(http.MethodPost, base+"/lyrics/auto-relate", gin.H{"manual": true, "track_path": "music/category", "lyric_path": "lyrics/artist"}); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"linked":1`) {
 			t.Fatal("new-tree automatic lyric link", response.Code, response.Body.String())
 		}
-		if response := lyricMetadata(track, trackID); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"resource_id":"`+lyricID+`"`) {
+		if response := lyricMetadata(trackHandle, trackID); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"resource_id":"`+lyricID+`"`) {
 			t.Fatal("automatically linked lyric did not reach the player", response.Code, response.Body.String())
 		}
 		if response := requestAdmin(http.MethodPost, base+"/lyrics/auto-relate", gin.H{"manual": true}); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"preserved":1`) || !strings.Contains(response.Body.String(), `"linked":0`) {

@@ -145,6 +145,15 @@ Premaster recovery is independent of the Compose deployment lifecycle. See the
 
 Heartbeats report node health and applied storage configuration.
 
+For public encrypted-tree playback, the Master issues the key envelope and
+short-lived read capability locally. Reader probes belong to policy application
+and ingress selection. A lost heartbeat or unavailable reader must not prevent
+reauthorization of cached ciphertext. The active relationship, exact policy
+revision, confirmed Direct origin, ingress, browser session and authenticated
+placement still bind the grant. A changed origin or unacknowledged policy
+cannot inherit a grant. An uncached read waits for its original transport.
+Upload admission and Admin download authorization have separate requirements.
+
 ## 5. Managed media mutation
 
 Managed filesystem paths and database metadata form one business object lifecycle. Direct filesystem changes are not a supported substitute for FrontierCloud mutations.
@@ -315,15 +324,14 @@ The old repository is not renamed or rewritten. Only Gin artifacts deploy.
 
 Absolute repository policy:
 
-- Promote via a reviewed same-repository PR, including `dev -> main` and `preproduction -> main`.
+- Promote in order through reviewed same-repository PRs, `dev -> pre-release -> main`.
 - Verify exact push CI on the PR source branch and exact tree equality after merge.
 - After promotion, fast-forward the source branch when safe.
 - never force-rewrite a canonical branch. Database selection does not change the release profile.
 
-The runtime is deployed using standard Docker Compose. A reviewed release keeps
-the existing Compose project and mounted data; the validated schema transition
-removes retired feature tables transactionally under SQLite. Use the
-[Compose rebuild procedure](docs/compose-rebuild.md) for data restoration.
+Use standard Docker Compose. Recreating containers at the same revision keeps
+the project and volumes. A different revision requires the
+[Compose rebuild procedure](docs/compose-rebuild.md) and matching data.
 
 ## 12. Supported runtime and validation
 
@@ -391,14 +399,11 @@ Historical release evidence remains dated under docs/audits.
 Delivery dependencies are allowed only in these isolated publication workflows;
 hosted test job chains and their three-minute limit remain unchanged.
 
-The owner retired RN preproduction and its external CD on 2026-10-11.
-There is no staging notification or update receiver. On 2026-10-15 the owner
-reauthorized an isolated, manually started RN staging project; it must normally
-remain stopped and release port 80 for production Relay certificate validation.
-Do not infer live staging proof from that authorization or retained files.
-Exact-source development-host acceptance, successful source CI, automatic review
-and owner authorization remain required; document the missing staging gate.
-The exception does not by itself authorize a merge or production upgrade.
+The pre-release branch freezes the reviewed development tree. Repeat the
+source, dependency, security, deployment and regression checks on an isolated
+development host. There is no public staging deployment or CD receiver.
+Production promotion requires owner confirmation after candidate acceptance.
+Production deployment requires its own authorization.
 Production storage retains its own state, identity, secrets and media.
 Native immutable image builds are bounded to one CPU and 1 GiB with no extra
 swap allowance. Production migration artifacts are built on the development
@@ -512,25 +517,30 @@ independent business deployment or another business authority. Do not globally
 rewrite persisted roles or reinitialize an owned disk to rename the product.
 See [storage appliance operations](docs/storage-appliance.md).
 
-RN's old preproduction and external CD were decommissioned on 2026-10-11.
-The separately authorized temporary RN staging project must use independent
-state and normally remain stopped. Production storage retains its own identity
-and high-port HTTPS. See [staging constraints](docs/staging-cd.md).
+See [candidate acceptance](docs/staging-cd.md) for development isolation,
+required evidence and public-network limits.
 
 ## Fresh-start configuration baseline
 
-A fresh HTTPS business deployment requires only `TLS_ENABLED` and `SERVER_NAME`.
-Certificate paths and ACME webroot are not operator configuration. Every other operator setting
-has a usable default. Plain `docker compose up -d` pulls public GHCR `latest`
-Web/Nginx images; it must not require a user-supplied source SHA or run
-local builds. Its default graph starts only product services and their initializers.
-Empty optional values retain their defaults. HTTP without `.env`
-also remains supported. A valid DNS or public-IP identity and reachable standard
+Compose requires FRONTIERCLOUD_REVISION, the full 40-character commit SHA
+of the published Web and Nginx images. For HTTPS also set TLS_ENABLED=true
+and SERVER_NAME. The default graph pulls pinned images and starts product
+services and initializers. HTTP startup still requires the image revision.
+Certificate paths and the ACME webroot are managed by the application. A valid DNS or public-IP identity and reachable standard
 validation/listening ports are prerequisites; DNS resolution is required only
 for DNS identities. Fresh installations never require prepared certificates.
 Go obtains, validates and renews certificates; bootstrap exposes no plaintext
 business while waiting for issuance. Published HTTPS must be verified before
 reporting TLS ready or generating a five-minute storage pairing package.
+
+In the business Compose project only Nginx and Web share the `web_edge`
+volume. Web serves HTTP on `/run/frontiercloud-edge/web.sock`. Nginx mounts
+the volume read-only and terminates public TLS. Only requests received on
+that listener can use the built-in edge's trust. They still require a valid
+client IP and a single HTTPS forwarding assertion for secure operations.
+External TCP proxies require their own explicit ingress CIDRs. A private
+address or the general client-IP trust list does not confer this authority.
+Standalone TCP listeners and storage TLS remain separate.
 
 Master public HTTP(S) is IPv4 by default. The opt-in dual-stack deployment
 publishes TCP 80 and 443 through the same Nginx edge and a separate IPv6-capable
@@ -540,7 +550,7 @@ control endpoints. Storage appliances and STUN retain their own bindings
 and routing. Both families serve the same TLS identity and ACME lifecycle.
 
 Only immutable-main workflow code, after successful current-main source CI and
-all verified exact-SHA publication jobs (including the retained legacy tool artifact), may advance `latest`. Candidate
+both verified exact-SHA publication jobs, may advance `latest`. Candidate
 dev code cannot advance it. Alias promotion executes no candidate code and uses
 one repository-wide serialization lock with current-head/attempt checks before
 each write. Registry tags are not atomic across components: installs overlapping

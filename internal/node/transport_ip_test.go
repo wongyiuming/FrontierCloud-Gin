@@ -24,7 +24,7 @@ func TestEndpointIPv6PreservesPrivateLANAndRejectsLocalTargets(t *testing.T) {
 		"https://[2606:4700:4700:0:0:0:0:1111]:443/": "https://[2606:4700:4700::1111]",
 		"https://[2606:4700:4700::1111]:8443":        "https://[2606:4700:4700::1111]:8443",
 		"https://[fd12:3456::1]:8443":                "https://[fd12:3456::1]:8443",
-		"https://192.168.6.201:14443":                "https://192.168.6.201:14443",
+		"https://10.23.45.67:14443":                  "https://10.23.45.67:14443",
 		"https://[::ffff:124.220.156.46]":            "https://124.220.156.46",
 	} {
 		got, err := Endpoint(raw)

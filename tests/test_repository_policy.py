@@ -32,11 +32,15 @@ class RepositoryPolicyRegressionTests(unittest.TestCase):
         ci = (ROOT / ".github/workflows/docker.yml").read_text()
         self.assertNotIn("branch-creation-policy:", topology)
         self.assertIn('"$HEAD_REPO" != "$BASE_REPO"', topology)
+        self.assertIn('branches: ["pre-release", "main"]', topology)
+        self.assertIn('"dev->pre-release"|"pre-release->main") ;;', topology)
+        self.assertIn("base === 'main' ? 'pre-release' : 'dev'", ci)
+        self.assertIn('pr?.base?.ref === base && pr?.head?.ref === expected', ci)
         self.assertIn("branch: sourceBranch", ci)
         self.assertIn("run?.head_branch === sourceBranch", ci)
         self.assertIn("reviewed.data.commit.tree.sha !== commit.data.commit.tree.sha", ci)
         for name in ("ARCHITECTURE.md", "CONTRIBUTING.md"):
-            self.assertIn("preproduction -> main", (ROOT / name).read_text(encoding="utf-8"))
+            self.assertIn("dev -> pre-release -> main", (ROOT / name).read_text(encoding="utf-8"))
 
     def test_retired_compute_and_managed_rename_are_documented(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

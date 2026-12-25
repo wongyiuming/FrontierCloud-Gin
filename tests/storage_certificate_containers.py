@@ -17,6 +17,26 @@ ROOT = Path(__file__).resolve().parents[1]
 IP_AUDIT = None
 
 
+def refresh_test_status(case):
+    """Provide the startup observation inside the fixture without host firewall access."""
+    directory = case / 'monitor'
+    directory.mkdir(exist_ok=True)
+    temporary = directory / 'status.tmp'
+    temporary.write_text(json.dumps({
+        'checked_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        'state': 'healthy', 'self_ips': ['192.0.2.35'],
+    }))
+    temporary.replace(directory / 'status.json')
+
+
+def check_isolation(rendered):
+    for service in rendered['services'].values():
+        assert not service.get('ports') and not service.get('privileged')
+        assert service.get('network_mode') != 'host'
+        assert 'NET_ADMIN' not in service.get('cap_add', [])
+    assert all(network.get('internal') for network in rendered['networks'].values())
+
+
 def audit_command(args, started, output, code):
     if IP_AUDIT is not None:
         path, record = IP_AUDIT
@@ -83,7 +103,8 @@ def run(work, project, revision):
         case = work / profile
         case.mkdir(mode=0o755)
         domain = ("business" if profile == "business" else "storage") + ".fixture.test"
-        environment = dict(os.environ, COMPOSE_PROJECT_NAME=project + "-" + profile,
+        environment = dict({k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")},
+                           COMPOSE_PROJECT_NAME=project + "-" + profile,
                            FRONTIERCLOUD_REVISION=revision, TLS_ENABLED="true",
                            SERVER_NAME=domain, STORAGE_TRANSPORT=profile,
                            STORAGE_PORT="8443" if profile == "relay" else "443",
@@ -92,7 +113,10 @@ def run(work, project, revision):
         base = ROOT / ("docker-compose.yaml" if profile == "business" else "docker-compose.storage.yaml")
         native = os.environ.get('FC_CERTIFICATE_TEST_WEB_IMAGE', 'frontiercloud-go-web:' + revision)
         edge = os.environ.get('FC_CERTIFICATE_TEST_EDGE_IMAGE', 'frontiercloud-go-nginx:' + revision)
+        refresh_test_status(case)
         agent_override = f"""services:
+  host-port-monitor:
+    profiles: [disabled-host-monitor]
   certificate-init:
     image: {native}
   secrets-init:
@@ -122,6 +146,7 @@ def run(work, project, revision):
         aliases: [{"business-web.fixture.test" if profile == "business" else "storage.fixture.test"}]
     volumes:
       - {case / 'ca.pem'}:/etc/ssl/certs/ca-certificates.crt:ro
+      - {case / 'monitor'}:/run/frontiercloud-host-security:ro
 """
         if profile == "business":
             agent_override += f"""  nginx:
@@ -135,12 +160,15 @@ def run(work, project, revision):
   stun:
     ports: !reset []
 """
+        agent_override += "networks:\n  default: {internal: true}\n"
+        if profile == "business":
+            agent_override += "  master-public-edge: {internal: true}\n"
         overlay = case / "fixture.yaml"
         overlay.write_text(agent_override)
         def compose(*args):
             return call(["docker", "compose", "--project-directory", str(ROOT), "-f", str(base), "-f", str(overlay), *args], env=environment)
         rendered = json.loads(compose("config", "--format", "json"))
-        assert not any(service.get("ports") for service in rendered["services"].values())
+        check_isolation(rendered)
         names = {name: rendered["name"] + "-" + name + "-1" for name in rendered["services"]}
         resources["containers"] += [names["web"], *[name for key, name in names.items() if key != "web"]]
         resources["volumes"] += [value["name"] for value in rendered["volumes"].values()]
@@ -158,12 +186,13 @@ def run(work, project, revision):
             raise AssertionError("certificate fixture timed out: " + name)
         wait_file("ca-ready")
         targets = ["web", "nginx"] if profile == "business" else ["web"]
+        refresh_test_status(case)
         compose("up", "-d", "--no-build", "--pull", "never", *targets)
         (case / "serving-started").write_text("ready")
         wait_file("active")
         # Exercise the shipping CLI and real socket with the same cgroup split
         # used by Web status reads; the certificate agent owns TLS.
-        assert inspect(names["certificate-agent"])["HostConfig"]["NanoCpus"] == 50_000_000
+        assert inspect(names["certificate-agent"])["HostConfig"]["NanoCpus"] == 200_000_000
         def concurrent_status(stage):
             agent = names["certificate-agent"]
             inputs = [["docker", "exec", names["web"], "/app/frontiercloud", "certificate-status"] for _ in range(3)]
@@ -183,7 +212,7 @@ def run(work, project, revision):
                     if round_number:
                         time.sleep(4)
                     results.append(list(pool.map(check, inputs)))
-            print(json.dumps({"profile": profile, "stage": stage, "agent_cpus": 0.05,
+            print(json.dumps({"profile": profile, "stage": stage, "agent_cpus": 0.20,
                               "concurrent_inputs": results}), flush=True)
         concurrent_status("issued")
         call(["docker", "exec", names["web"], "/app/frontiercloud", "healthcheck"])
@@ -194,6 +223,7 @@ def run(work, project, revision):
             assert pair["storage_transport"] == profile
             assert time.time() + 280 < pair["expires_at"] <= time.time() + 301
         before = {name: inspect(names[name])["Id"] for name in targets}
+        refresh_test_status(case)
         compose("up", "-d", "--no-build", "--pull", "never", "--force-recreate", "--no-deps", *targets)
         assert all(inspect(names[name])["Id"] != before[name] for name in targets)
         (case / "serving-recreated").write_text("ready")
@@ -270,6 +300,7 @@ def run_ip(work, project, revision):
             base = ROOT / ('docker-compose.yaml' if profile == 'business' else 'docker-compose.storage.yaml')
             cfg = json.loads(call(['docker', 'compose', '--project-directory', str(ROOT), '-f', str(base),
                                    'config', '--format', 'json'], env=environment))
+            cfg['services'].pop('host-port-monitor')
             for service, spec in cfg['services'].items():
                 spec.pop('ports', None)
                 if 'frontiercloud-gin-web' in spec['image']:
@@ -288,6 +319,10 @@ def run_ip(work, project, revision):
             web.update(cpus=1, mem_limit='512m', memswap_limit='512m')
             trust = {'type': 'bind', 'source': str(case / 'ca.pem'), 'target': '/etc/ssl/certs/ca-certificates.crt', 'read_only': True}
             web['volumes'].append(trust)
+            refresh_test_status(case)
+            web['volumes'] = [v for v in web['volumes'] if v['target'] != '/run/frontiercloud-host-security']
+            web['volumes'].append({'type': 'bind', 'source': str(case / 'monitor'),
+                                   'target': '/run/frontiercloud-host-security', 'read_only': True})
             ipv4 = '93.184.216.10'
             fixed = {'ipv4_address': ipv4}
             identity_network = {'name': project + '-' + name + '_ip_identity', 'internal': True,
@@ -323,8 +358,7 @@ def run_ip(work, project, revision):
                 return call(['docker', 'compose', '--project-directory', str(case), '-f', str(fixture), *args], env=environment)
 
             rendered = json.loads(compose('config', '--format', 'json'))
-            assert not any(spec.get('ports') for spec in rendered['services'].values())
-            assert all(network.get('internal') for network in rendered['networks'].values())
+            check_isolation(rendered)
             names = {key: rendered['name'] + '-' + key + '-1' for key in rendered['services']}
             resources['containers'] += [names['web'], *[value for key, value in names.items() if key != 'web']]
             resources['volumes'] += [value['name'] for value in rendered['volumes'].values()]
@@ -351,12 +385,14 @@ def run_ip(work, project, revision):
 
             wait_file('ca-ready')
             targets = ['web', 'nginx'] if profile == 'business' else ['web']
+            refresh_test_status(case)
             compose('up', '-d', '--no-build', '--pull', 'never', *targets)
             wait_file('active')
             before = status('ACTIVE')
             assert inspect(names['web'])['HostConfig']['NanoCpus'] == 1_000_000_000
-            assert inspect(names['certificate-agent'])['HostConfig']['NanoCpus'] == 50_000_000
+            assert inspect(names['certificate-agent'])['HostConfig']['NanoCpus'] == 200_000_000
             ids = {key: inspect(names[key])['Id'] for key in targets}
+            refresh_test_status(case)
             compose('up', '-d', '--no-build', '--pull', 'never', '--force-recreate', '--no-deps', *targets)
             assert all(inspect(names[key])['Id'] != ids[key] for key in targets)
             (case / 'serving-recreated').write_text('ready')

@@ -11,15 +11,24 @@ cleanup() {
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-for mode in http tls empty pinned dual legacy-ipv6; do
+for mode in missing blank; do
+  : > "$work/$mode.env"
+  if [[ "$mode" == blank ]]; then printf 'FRONTIERCLOUD_REVISION=\n' > "$work/$mode.env"; fi
+  if env -i PATH="$PATH" HOME="$HOME" docker compose --project-directory "$work" --env-file "$work/$mode.env" -f "$PWD/docker-compose.yaml" config --quiet 2>"$work/$mode.log"; then
+    echo "Unpinned Compose startup was accepted" >&2
+    exit 1
+  fi
+  grep -q FRONTIERCLOUD_REVISION "$work/$mode.log"
+done
+for mode in http tls empty dual legacy-ipv6; do
   : > "$work/$mode.env"
   if [[ "$mode" != http ]]; then
     printf '%s\n' 'TLS_ENABLED=true' 'SERVER_NAME=business.fixture.test' > "$work/$mode.env"
   fi
   if [[ "$mode" == empty ]]; then
-    printf '%s\n' 'FRONTIERCLOUD_REVISION=' 'DB_TYPE=' 'COMPOSE_PROJECT_NAME=' 'WEBRTC_STUN_PORT=' 'DATA_DIRECTORY=' 'MASTER_PUBLIC_IPV6=' 'MASTER_PUBLIC_IPV6_BIND_ADDRESS=' >> "$work/$mode.env"
+    printf '%s\n' 'DB_TYPE=' 'COMPOSE_PROJECT_NAME=' 'WEBRTC_STUN_PORT=' 'DATA_DIRECTORY=' 'MASTER_PUBLIC_IPV6=' 'MASTER_PUBLIC_IPV6_BIND_ADDRESS=' >> "$work/$mode.env"
   fi
-  if [[ "$mode" == pinned ]]; then printf 'FRONTIERCLOUD_REVISION=%s\n' "$revision" >> "$work/$mode.env"; fi
+  printf 'FRONTIERCLOUD_REVISION=%s\n' "$revision" >> "$work/$mode.env"
   if [[ "$mode" == dual ]]; then printf '%s\n' 'MASTER_PUBLIC_IPV6=true' 'MASTER_PUBLIC_IPV6_BIND_ADDRESS=::' >> "$work/$mode.env"; fi
   if [[ "$mode" == legacy-ipv6 ]]; then printf '%s\n' 'PUBLIC_BIND_ADDRESS=::' >> "$work/$mode.env"; fi
   env -i PATH="$PATH" HOME="$HOME" docker compose --project-directory "$work" --env-file "$work/$mode.env" -f "$PWD/docker-compose.yaml" config --format json > "$work/$mode.json"
@@ -27,16 +36,15 @@ done
 python3 - "$work" "$revision" <<'PY'
 import json, pathlib, sys
 root=pathlib.Path(sys.argv[1])
-for mode in ('http','tls','empty','pinned','dual','legacy-ipv6'):
+for mode in ('http','tls','empty','dual','legacy-ipv6'):
     config=json.loads((root/(mode+'.json')).read_text())
     assert config['name']=='frontiercloud-gin'
     services=config['services']
     assert 'mysql' not in services
     assert all('build' not in service for service in services.values())
-    for name in ('web','secrets-init','media-init','certificate-init','certificate-agent','nginx'):
-        component='web' if name.endswith('-init') or name=='certificate-agent' else name
-        tag=sys.argv[2] if mode=='pinned' else 'latest'
-        assert services[name]['image']=='ghcr.io/wongyiuming/frontiercloud-gin-'+component+':'+tag
+    for name in ('web','host-port-monitor','secrets-init','media-init','certificate-init','certificate-agent','nginx'):
+        component='nginx' if name=='nginx' else 'web'
+        assert services[name]['image']=='ghcr.io/wongyiuming/frontiercloud-gin-'+component+':'+sys.argv[2]
     web=services['web']['environment']
     assert web['DB_TYPE']=='sqlite' and web['SQLITE_PATH']=='/app/data/frontiercloud.db'
     assert not {'RELEASE_BRANCH','RELEASE_SOURCE_BRANCH','GITHUB_API_TOKEN','STAGING_CD'} & web.keys()
@@ -46,7 +54,8 @@ for mode in ('http','tls','empty','pinned','dual','legacy-ipv6'):
     addresses = [primary, '::'] if mode == 'dual' else [primary]
     ports = [(p['target'], p['published'], p['protocol'], p['host_ip']) for p in services['nginx']['ports']]
     assert sorted(ports) == sorted((port, str(port), 'tcp', address) for port in (80, 443) for address in addresses)
-    assert {(p['published'], p['protocol'], p['host_ip']) for p in services['stun']['ports']} == {('3478', 'tcp', primary), ('3478', 'udp', primary)}
+    for service, protocol in [('stun', 'tcp'), ('web', 'udp')]:
+        assert [(p['published'], p['protocol'], p['host_ip']) for p in services[service]['ports']] == [('3478', protocol, primary)]
     networks = config['networks']
     assert networks['master-public-edge'].get('enable_ipv6', False) == (mode == 'dual')
     assert not networks['default'].get('enable_ipv6', False)

@@ -291,7 +291,10 @@ performs a fresh check and explicit selection. Returning public ingress to the
 Master clears the binding. Its runtime gate
 continues to reject non-Master activation until the remaining storage, resource
 and public paths are complete.
-TLS termination on either side requires an explicitly configured
+The built-in business Nginx reaches Web over the project-private Unix socket.
+The accepting socket establishes the peer identity independently of Docker IP
+allocation. Forwarded identity and HTTPS headers are still mandatory.
+TLS termination by an external TCP proxy requires an explicitly configured
 `PUBLIC_INGRESS_TRUSTED_PROXY_NETWORKS` CIDR for that trusted edge. The default
 is empty and rejects forwarded HTTPS assertions. The general proxy trust list
 does not grant this separate authority. Direct TLS needs no forwarded assertion.
@@ -328,7 +331,7 @@ secrets exist only in bounded process memory, and failed proxy admission
 discards them. The public proxy and browser integration must explicitly enable
 only that authorization endpoint before this is a usable cross-origin flow;
 the management API itself is not proxied. No long-lived credential is put in
-a URL. A TLS-terminating management edge must be covered by the separate
+a URL. An external TCP management edge must be covered by the separate
 `PUBLIC_INGRESS_TRUSTED_PROXY_NETWORKS` setting; general proxy trust alone does
 not authorize the handoff. If public origin changes, cookies, browser
 workers and crypto sessions follow the new origin and may require a fresh

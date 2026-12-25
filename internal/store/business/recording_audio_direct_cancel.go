@@ -37,7 +37,7 @@ func (s *SelectedUploadRuntime) CancelRecordingAudioDirect(ctx context.Context, 
 	var origin, capability string
 	_, _, err = s.repo.bindRecordingAudioScopeChecked(ctx, tree, s.key, user.ID, recordingID, true, func(c context.Context, q queryer, intent recordingAudioIntent) error {
 		var e error
-		owner, e = s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease)
+		owner, e = s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease, recordingAudioMutation)
 		return e
 	}, func(c context.Context, q queryer, intent recordingAudioIntent, scope OpaqueCapacityScope) error {
 		if intent.State == "pending" {
@@ -113,7 +113,7 @@ func (s *SelectedUploadRuntime) settleRecordingAudioDirectCancel(ctx context.Con
 		if scope.CleanupSignature != "" || receipt != want || signature == "" {
 			return store.ErrRecordingState
 		}
-		if _, err = s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease); err != nil {
+		if _, err = s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease, recordingAudioMutation); err != nil {
 			return err
 		}
 		// The Owner receipt proves cleanup, and this check independently

@@ -526,7 +526,7 @@ func serve() error {
 		listener = ingressBootstrap.listener
 		errorsChannel = ingressBootstrap.errors
 	} else {
-		listener, err = net.Listen("tcp", settings.HTTPAddress)
+		listener, err = listenHTTP(settings.HTTPAddress)
 		if err != nil {
 			return err
 		}
@@ -625,20 +625,7 @@ func healthcheck() error {
 	if err != nil {
 		return err
 	}
-	address, err := healthAddress(settings.HTTPAddress)
-	if err != nil {
-		return err
-	}
-	client := &http.Client{Timeout: 3 * time.Second}
-	scheme := "http"
-	if settings.DeploymentMode == config.DeploymentStorage {
-		client, err = storageHealthClient(settings)
-		if err != nil {
-			return err
-		}
-		scheme = "https"
-	}
-	response, err := client.Get(scheme + "://" + address + "/health/ready")
+	response, err := healthResponse(settings)
 	if err != nil {
 		return err
 	}
@@ -647,6 +634,26 @@ func healthcheck() error {
 		return fmt.Errorf("health endpoint returned %d", response.StatusCode)
 	}
 	return nil
+}
+
+func healthResponse(settings config.Config) (*http.Response, error) {
+	client := &http.Client{Timeout: 3 * time.Second}
+	if settings.HTTPAddress == builtinEdgeAddress && settings.DeploymentMode == config.DeploymentBusiness {
+		return edgeHealthResponse(client, network.BuiltinEdgeSocket)
+	}
+	address, err := healthAddress(settings.HTTPAddress)
+	if err != nil {
+		return nil, err
+	}
+	scheme := "http"
+	if settings.DeploymentMode == config.DeploymentStorage {
+		client, err = storageHealthClient(settings)
+		if err != nil {
+			return nil, err
+		}
+		scheme = "https"
+	}
+	return client.Get(scheme + "://" + address + "/health/ready")
 }
 
 func healthAddress(address string) (string, error) {

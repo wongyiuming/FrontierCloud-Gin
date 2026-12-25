@@ -19,6 +19,6 @@ docker exec "$redis" redis-cli FLUSHALL >/dev/null
 docker run --rm --cpus=2 --memory=3g --memory-swap=3g --network host \
   -e GOMAXPROCS=2 -e GOMEMLIMIT=800MiB -e CGO_ENABLED=1 -e FRONTIERCLOUD_TEST_REDIS_URL \
   -v "$PWD:/src:ro" -v "$(go env GOPATH)/pkg/mod:/go/pkg/mod" \
-  -v "$(go env GOCACHE):/root/.cache/go-build" -w /src golang:1.26.8-bookworm \
+  -v "$(go env GOCACHE):/root/.cache/go-build" -w /src golang:1.26.12-bookworm \
   go test -race -p=1 ./internal/store/business ./internal/media ./internal/httpapi
 printf '%s\n' 'PASS: SQLite priority transactions, Redis auth API, SQLite race suite'

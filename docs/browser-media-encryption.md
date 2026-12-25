@@ -99,12 +99,27 @@ received bytes and this feature provides no DRM guarantee.
 
 ## Playback, downloads and durable lifecycle
 
-A same-origin service-worker URL represents plaintext. It maps plaintext HTTP
+A same-origin service-worker URL represents plaintext. For sealed catalog
+entries, a random page-local handle replaces the logical path in that URL.
+The owning page resolves it for Master authorization. It is neither the disk
+locator nor an authorization credential. Logical names remain visible to
+the authorized catalog and the Master. Sealed inline and standalone lyric
+URLs use the existing opaque catalog handle and resource ID. The Master
+matches both before resolving the current association. The worker maps plaintext HTTP
 Range requests to whole ciphertext chunks, authenticates before exposing each
 chunk, trims the requested range and returns plaintext-sized headers. Native
 video and the existing continuous MP3 MediaSource path use the same adapter.
 Interrupted network reads retry from the delivered offset. Local, Direct and
 Relay storage still transport opaque ciphertext through existing capabilities.
+
+Public encrypted-tree grants use the Master's authenticated placement and
+the acknowledged transport revision. Both the wrapped key and the read
+capability remain available when an otherwise paired storage owner is
+offline. Direct uses only the confirmed HTTPS origin. A new advertisement,
+revocation or policy change invalidates the old binding. Policy application
+still verifies the reader. Reissuing a playback grant sends no probe to the
+owner. Only a cache miss needs an actual ciphertext read. This behavior does
+not promise access when the Master or the active public ingress is down.
 
 Single-file downloads decrypt in the browser. Mixed folders use a bounded
 download plan and browser-streamed ZIP64 with CRC32, including plaintext and
@@ -128,14 +143,25 @@ reused from a worker-memory cache bounded to 32 MiB and five minutes, with LRU
 eviction. This cache contains no keys, plaintext, credentials or signed URLs.
 It does not bypass page capabilities, current grants or per-read AES-GCM
 verification. Before every cached chunk, the page requests a fresh server key
-decision with the expected file ID. Hidden, deleted and replaced sources fail
-closed even while their earlier envelope is still live. Pages without the
+decision with the expected file ID. Deleted, replaced and unauthorized sources
+fail closed even while their earlier envelope is still live. Pages without the
 revalidation acknowledgement fall back to normal authenticated source reads.
 
-In the sealed catalog, Admin directory hiding commits the visibility rule
-before success and closes new public key and source authorization for its
-descendants. Previously issued Direct bearer grants expire on their
-original deadlines. Transfers already admitted may continue. Restoring a
+For sealed MP3 playback, the first successful append starts a sequential
+background read. The current song has priority. The next compatible song
+can use the remaining byte budget, including authentication tags. When the
+current ciphertext alone exceeds 32 MiB the ordinary rolling reader takes
+over. Hits update eviction order without extending the five-minute lifetime
+of a chunk. Switching tracks, invalidating a descriptor or leaving the page
+cancels outstanding prefetch. Loss of the worker or expiry can require new
+source reads. Offline owner playback still needs a reachable Master.
+
+In the sealed catalog, Admin directory hiding commits the discovery rule
+before success. The default listing omits hidden descendants. An exact media
+address still requires a valid session, current placement and fresh key
+decision. Hiding a directory is not access revocation. Lyrics and recordings
+retain their separate authorization rules. Previously issued Direct bearer
+grants expire on their original deadlines. Restoring a
 directory clears its explicit rule and supported descendant directory rules
 while keeping any rule above it and preserving placements and ciphertext.
 
@@ -177,6 +203,10 @@ Cancel and delete retain consumed IDs as tombstones.
 
 History replay obtains the snapshot key only for the current authenticated
 recording owner, reusing the existing fixed-lifetime browser authorization.
+For a sealed personal recording download the authorized tab fetches the
+worker response itself, checks the full length, and saves a temporary Blob.
+This keeps the worker's client check in effect. Saving requires browser
+space for the complete file. The object URL is revoked after handoff.
 It remains available after the original lyric is renamed or deleted. Guest
 recordings keep encrypted-source lyric entries only in browser memory until
 account save; their audio preview and download do not embed plaintext lyrics.
@@ -200,9 +230,8 @@ business backup must restore and prove the original premaster before starting
 its browser key service. An existing Standalone promoted to Master continues
 using its existing verified premaster.
 
-Encryption descriptors were introduced by schema generation 3; the current
-runtime is generation 7. This historical introduction does not grant a current
-2/3-to-7 operator upgrade. See [schema history](../migrations/README.md),
+The database must already match the release snapshot, or be empty on
+first activation. See [schema requirements](../migrations/README.md),
 [Compose rebuild](compose-rebuild.md) and [abandoned-upload recovery](upload-lifecycle.md).
 First activation still requires independent backups and stopped database/file
 writers. Production upgrades remain explicit host-side operator actions.

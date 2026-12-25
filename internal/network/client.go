@@ -1,4 +1,4 @@
-// Package network resolves client identity only from configured trusted peers.
+// Package network resolves client identity from the built-in edge and configured trusted peers.
 package network
 
 import (
@@ -8,6 +8,9 @@ import (
 	"net/netip"
 	"strings"
 )
+
+// BuiltinEdgeSocket is the private HTTP listener shared by Web and Nginx.
+const BuiltinEdgeSocket = "/run/frontiercloud-edge/web.sock"
 
 type Resolver struct{ networks []netip.Prefix }
 type Identity struct {
@@ -52,28 +55,37 @@ func Normalize(raw string) (string, error) {
 	}
 	return value, nil
 }
-func (r *Resolver) Resolve(request *http.Request) Identity {
+
+func (r *Resolver) proxyPeer(request *http.Request) (string, bool) {
+	// net/http records the accepting socket in the connection context. A
+	// Unix client's own address is a name, never a trusted IP or loopback.
+	if local, ok := request.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); ok {
+		return "0.0.0.0", local != nil && local.Net == "unix" && local.Name == BuiltinEdgeSocket
+	}
 	peer, _, err := net.SplitHostPort(request.RemoteAddr)
 	if err != nil {
 		peer = request.RemoteAddr
 	}
 	peer = canonical(peer)
 	if peer == "" {
-		peer = "0.0.0.0"
+		return "0.0.0.0", false
 	}
+	address, _ := netip.ParseAddr(peer)
+	for _, prefix := range r.networks {
+		if prefix.Contains(address) {
+			return peer, true
+		}
+	}
+	return peer, false
+}
+
+func (r *Resolver) Resolve(request *http.Request) Identity {
+	peer, trusted := r.proxyPeer(request)
 	result := Identity{IP: peer, PeerIP: peer}
 	if ingress, ok := AuthenticatedIngressFromContext(request.Context()); ok {
 		result.IP = ingress.ClientIP
 		result.FromAuthenticatedIngress = true
 		return result
-	}
-	address, _ := netip.ParseAddr(peer)
-	trusted := false
-	for _, prefix := range r.networks {
-		if prefix.Contains(address) {
-			trusted = true
-			break
-		}
 	}
 	if !trusted {
 		return result

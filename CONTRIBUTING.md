@@ -2,10 +2,10 @@
 
 ## Repository topology
 
-Promotion uses a reviewed same-repository PR to `main`. Both `dev -> main` and
-`preproduction -> main` are supported. Other same-repository release branches
-use the same exact-source push CI and review checks. Never force-push or
-commit directly to main. After merge, fast-forward the promoted branch when safe.
+The long-lived branches are `dev -> pre-release -> main`. Promote through
+reviewed same-repository PRs with successful push CI for the exact source
+commit and an identical tree after merge. Freeze the candidate for review.
+Never force-push or commit directly to a promotion target.
 
 ## Change discipline
 
@@ -19,24 +19,10 @@ commit directly to main. After merge, fast-forward the promoted branch when safe
    ARCHITECTURE.md. Changes must never add an upgrade path from an older release.
 4. Add or strengthen regression coverage for every bug fix and every new invariant.
 5. Run the bounded source CI checks and native acceptance on the development host. A narrow unit test is not release evidence; heavyweight acceptance must never be added to hosted CI.
-6. Await successful source-branch CI, relevant staging behavior when a staging environment is available before opening the authorized release PR. Use configured GitHub automatic review within existing quota. Merge requires owner authorization and successful exact-source validation; production upgrade is a separate maintainer action.
-
-On 2026-10-11 the owner retired the RN preproduction deployment and its external
-CD receiver until a separate preproduction IP is available. During this explicit
-exception, the CD receiver and notification are removed and no live staging
-acceptance can be claimed. Exact-source development-host acceptance and successful
-dev CI remain required; report the missing staging gate in the PR. This exception
-does not authorize merging a PR or upgrading the production Master.
-
-On 2026-10-15 the owner reauthorized an isolated RN preproduction deployment on
-that host's unused ports 80/443, alongside the production Relay on 8443. This
-staging project uses independent data, identities, volumes and Compose scope;
-it must never join or mount the production cluster. The retired external CD
-receiver remains removed. For the album-loading/upload-lifecycle delivery, the
-owner requires development and RN staging acceptance before the first push.
-After acceptance, stop this staging project's services and retain its Compose
-configuration and data. Start it only for further acceptance: production Relay
-certificate renewal needs temporary access to host port 80.
+6. After development acceptance and exact-source CI, submit the candidate
+   for review. Run the [freeze checks](docs/staging-cd.md) on the development
+   host. Use configured automatic review within quota. Obtain explicit release
+   confirmation before the main merge. Production deployment is separate.
 
 ## Documentation ownership
 
@@ -85,7 +71,7 @@ Hosted **test CI** is restricted to lightweight source/policy/JavaScript smoke c
 The historical PR5-only `bootstrap-images.yml` workflow and its dedicated driver
 are removed. Historical authorization and acceptance remain evidence, never a
 current publication exception. Only the completed main-CI trusted publisher may
-publish product releases. Report actual temporary RN staging runs or skipped gates.
+publish product releases. Record development-host runs and all skipped gates.
 
 Only exact publish jobs and main-only alias promotion receive automatic `GITHUB_TOKEN` `packages: write`; plan,
 compile jobs do not. Public packages must grant `FrontierCloud-Gin`
@@ -112,18 +98,16 @@ Redis/Engine/fleet gates. Preserve legacy-case replacement ledgers and never
 claim assertion-equivalence from matching total counts. See
 [validation scopes and promotion](docs/validation-and-promotion.md).
 
-A release is valid only when the exact development commit has successful CI and the production tree is identical to the reviewed source tree. The PR identifies its source branch, including preproduction. Post-merge proof is an additional guard, not a replacement for review. A local tested commit is not an already-published production release.
+A release is valid only when the exact development commit has successful CI and the production tree is identical to the reviewed source tree. The release PR must originate from the frozen pre-release branch. Post-merge proof is an additional guard, not a replacement for review. A local tested commit is not an already-published production release.
 
 The complete local baseline and CI composition are maintained in the separate [Engineering and CI Wiki](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Engineering-and-CI). Deployment, rollback, and migration procedures are maintained in the [Release and Database Migrations Wiki](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Release-and-Database-Migrations).
 
 ### Startup-default regression gate
 
-Preserve the two-value automatic HTTPS fresh-start baseline in ARCHITECTURE.md. Render
-real Compose with only those two values and also with empty optional values;
-verify default public latest images, no builds, SQLite, persistent initialization,
-ports and project identity. Verify business and storage startup with the ordinary Compose stack and unavailable
-tool installation paths. Test explicit tool installation and its refusal cases
-separately; they cannot gate application or automatic TLS initialization.
+Render business and storage Compose using an explicit published image
+revision. Test missing and empty revisions as failures. Verify pinned images,
+SQLite, persistent initialization, ports, project identity and absence of
+local builds. Exercise both fresh startup and recreation with the same data.
 Run a fresh HTTPS startup on the development host
 with one CPU and isolated networks/IPs/volumes using ports 80/443; no random
 public port override may bypass startup validation. Fixture image aliases may stand in for

@@ -1,7 +1,7 @@
-"""Read-only live Direct MP3 probe; optional script override stays in this browser.
+"""Read-only Direct MP3 probe for a disposable local fixture.
 
 Example:
-    python tests/direct_audio_browser_probe.py --base-url https://520mall.cc \
+    python tests/direct_audio_browser_probe.py --base-url https://business.fixture.test \
         --path music/example --title example --source static/js/audio-continuous-stream.js
 
 The probe uses real catalog/redirect/CORS/media responses. It never uploads or
@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
+import re
 from urllib.parse import urlencode, urlsplit
 
 from playwright.sync_api import sync_playwright
+from encrypted_queue_browser import isolated_origin
+from media_native_browser import regular
 
 
 def main() -> None:
@@ -28,12 +32,20 @@ def main() -> None:
     parser.add_argument("--bandwidth", type=int, default=30000)
     parser.add_argument("--expect-smooth", action="store_true")
     args = parser.parse_args()
-    url = args.base_url.rstrip("/") + "/api/v1/media/music/category?" + urlencode({
-        "path": args.path, "include_hidden": "true",
-    })
+    if not __debug__:
+        parser.error("browser acceptance requires Python assertions")
+    if not math.isfinite(args.duration) or args.duration < 1 or args.bandwidth < 0:
+        parser.error("duration must be at least one second and bandwidth must be nonnegative")
+    base = isolated_origin(args.base_url)
+    url = base + "/api/v1/media/music/category?" + urlencode({"path": args.path})
+    os.environ.pop("ADMIN_KEY", None)
+    if args.source:
+        path = args.source.absolute()
+        source = regular(path, path.parent, 4 * 1024 * 1024).decode("utf-8")
     responses = []
     with sync_playwright() as playwright:
-        options = {"headless": True, "args": ["--autoplay-policy=no-user-gesture-required"]}
+        options = {"headless": True, "args": ["--autoplay-policy=no-user-gesture-required",
+                                             "--no-proxy-server", "--disable-background-networking"]}
         if os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
             options["executable_path"] = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE"]
         browser = playwright.chromium.launch(**options)
@@ -41,7 +53,7 @@ def main() -> None:
             page = browser.new_page()
 
             def catalog(route):
-                response = route.fetch()
+                response = route.fetch(max_redirects=0)
                 data = response.json()
                 assert any(item["title"] == args.title for item in data["entries"]), "Track not found"
                 data["entries"].sort(key=lambda item: item["title"] != args.title)
@@ -49,15 +61,16 @@ def main() -> None:
 
             def response_seen(response):
                 parsed = urlsplit(response.url)
-                if parsed.path.startswith("/internal/v1/media/"):
-                    responses.append({"host": parsed.hostname, "status": response.status,
-                                      "range": response.headers.get("content-range", "")})
+                if parsed.path.startswith(("/internal/v1/media/", "/internal/v1/opaque-media/", "/api/v1/media/master-direct/")):
+                    opaque = re.fullmatch(r"/(?:internal/v1/(?:opaque-media|media)|api/v1/media/master-direct)/[a-f0-9]{64}", parsed.path)
+                    responses.append({"opaque": bool(opaque and not parsed.query and not parsed.fragment),
+                                      "owner": parsed.netloc != urlsplit(base).netloc,
+                                      "status": response.status, "range": response.headers.get("content-range", "")})
 
-            page.route("**/api/v1/media/catalog/media?**", catalog)
-            page.on("response", response_seen)
+            page.route(base + "/api/v1/media/catalog/media?**", catalog)
+            page.context.on("response", response_seen)
             if args.source:
-                source = args.source.read_text(encoding="utf-8")
-                page.route("**/static/js/audio-continuous-stream.js*", lambda route: route.fulfill(
+                page.route(base + "/static/js/audio-continuous-stream.js*", lambda route: route.fulfill(
                     status=200, content_type="application/javascript", body=source,
                 ))
             cdp = page.context.new_cdp_session(page)
@@ -83,9 +96,11 @@ def main() -> None:
                 });
             """)
             page.goto(url, wait_until="domcontentloaded")
-            page.wait_for_function("typeof art !== 'undefined' && art && art.video.currentTime > 0.1", timeout=60000)
+            assert page.url.startswith(base + "/"), "Unexpected fixture redirect"
+            page.wait_for_function("() => typeof art !== 'undefined' && art && art.video.currentTime > 0.1", timeout=60000)
+            started = page.evaluate("art.video.currentTime")
             samples = []
-            for _ in range(int(args.duration * 4)):
+            for _ in range(math.ceil(args.duration * 4)):
                 page.wait_for_timeout(250)
                 samples.append(page.evaluate("""() => ({
                     time: art.video.currentTime, ready: art.video.readyState,
@@ -97,7 +112,7 @@ def main() -> None:
             result = {
                 "override": bool(args.source), "title": args.title,
                 "bandwidth_bytes_per_second": args.bandwidth,
-                "sample_seconds": args.duration, "played_seconds": samples[-1]["time"] - samples[0]["time"],
+                "sample_seconds": args.duration, "played_seconds": samples[-1]["time"] - started,
                 "stall_count": len(stalls), "events": events,
                 "min_ahead_seconds": min(sample["ahead"] for sample in samples),
                 "max_ahead_seconds": max(sample["ahead"] for sample in samples),
@@ -106,7 +121,9 @@ def main() -> None:
                 "direct_responses": responses,
             }
             print(json.dumps(result, ensure_ascii=False), flush=True)
+            assert all(item["opaque"] for item in responses), "Unexpected owner byte URL"
             if args.expect_smooth:
+                assert any(item["owner"] and item["status"] == 206 and item["range"] for item in responses), "No Direct owner Range response observed"
                 assert not stalls, "Direct playback starved after startup"
                 assert result["played_seconds"] >= args.duration * 0.95, "Playback clock did not advance continuously"
                 assert not any(event["event"] == "error" for event in events), "Media decode failed"

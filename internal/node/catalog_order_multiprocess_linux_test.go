@@ -165,8 +165,14 @@ func TestCatalogFinalLockOrderAndCancellationAcrossProcesses(t *testing.T) {
 		}
 		return lease, e
 	}
+	selectionPrechecked := make(chan struct{})
+	var watchSelection atomic.Bool
 	if err := master.ConfigureIngressSelectionReadiness(ctx, func(c context.Context) (IngressPrerequisiteLease, error) {
-		return AcquireCatalogPrerequisite(c, acquire, tree)
+		lease, err := AcquireCatalogPrerequisite(c, acquire, tree)
+		if err == nil && watchSelection.CompareAndSwap(true, false) {
+			close(selectionPrechecked)
+		}
+		return lease, err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -266,9 +272,10 @@ func TestCatalogFinalLockOrderAndCancellationAcrossProcesses(t *testing.T) {
 	if err := master.ConfigureOpaqueIngressSelectionTree(ctx, tree); err != nil {
 		t.Fatal(err)
 	}
-	// Hold ingress shared in a different process, let the real selection take
-	// Owner exclusive, then take tree exclusive. After releasing ingress the
-	// selection must take it before it waits on tree; cancellation must unwind.
+	// Hold ingress shared in a different process. Selection takes Owner
+	// exclusive and briefly reads the tree before its final ingress -> tree
+	// acquisition. Taking tree exclusive as soon as Owner is locked could
+	// block that preliminary read and prevent selection from reaching ingress.
 	selectChild := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSelectionOrderLocksChild$")
 	selectChild.Env = append(os.Environ(), "FC_SELECTION_INGRESS_LOCK_CHILD="+databasePath+store.PublicIngressLeaseSuffix, "FC_SELECTION_TREE_LOCK_CHILD="+filepath.Join(dir, "tree-write.fence"))
 	selectIn, err := selectChild.StdinPipe()
@@ -294,31 +301,33 @@ func TestCatalogFinalLockOrderAndCancellationAcrossProcesses(t *testing.T) {
 		t.Fatal("child did not hold ingress")
 	}
 	selectionCtx, cancelSelection := context.WithCancel(ctx)
+	defer cancelSelection()
 	selected := make(chan error, 1)
+	watchSelection.Store(true)
 	go func() {
 		_, e := master.SelectPublicIngress(selectionCtx, expected.NodeID, expected.Generation, store.NodeAudit{})
 		selected <- e
 	}()
+	select {
+	case <-selectionPrechecked:
+	case e := <-selected:
+		t.Fatal("selection returned before acquiring its preliminary tree lease", e)
+	case <-time.After(4 * time.Second):
+		t.Fatal("selection did not acquire its preliminary tree lease")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	ownerFile, err := os.OpenFile(filepath.Join(ownerDir, ".opaque-aliases", ".owner-control-lock"), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ownerFile.Close()
-	ownerBlocked := false
-	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
-		e := unix.Flock(int(ownerFile.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if e == unix.EWOULDBLOCK || e == unix.EAGAIN {
-			ownerBlocked = true
-			break
+	// A shared probe conflicts only with the expected exclusive writer.
+	if e := unix.Flock(int(ownerFile.Fd()), unix.LOCK_SH|unix.LOCK_NB); e != unix.EWOULDBLOCK && e != unix.EAGAIN {
+		if e == nil {
+			_ = unix.Flock(int(ownerFile.Fd()), unix.LOCK_UN)
 		}
-		if e != nil {
-			t.Fatal(e)
-		}
-		_ = unix.Flock(int(ownerFile.Fd()), unix.LOCK_UN)
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !ownerBlocked {
-		t.Fatal("selection did not acquire Owner exclusive")
+		t.Fatal("selection did not hold Owner exclusive during the preliminary tree read", e)
 	}
 	if _, err := selectIn.Write([]byte{1}); err != nil {
 		t.Fatal(err)
@@ -334,7 +343,12 @@ func TestCatalogFinalLockOrderAndCancellationAcrossProcesses(t *testing.T) {
 	}
 	ingressBlocked := false
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
-		e := unix.Flock(int(ingressFile.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		select {
+		case e := <-selected:
+			t.Fatal("selection returned before acquiring ingress", e)
+		default:
+		}
+		e := unix.Flock(int(ingressFile.Fd()), unix.LOCK_SH|unix.LOCK_NB)
 		if e == unix.EWOULDBLOCK || e == unix.EAGAIN {
 			ingressBlocked = true
 			break

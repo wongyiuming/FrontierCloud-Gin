@@ -45,7 +45,7 @@ func (s *SelectedUploadRuntime) DeleteRecordingAudioDirect(ctx context.Context, 
 		return true, nil
 	}
 	check := func(c context.Context, q queryer, intent recordingAudioIntent) error {
-		_, err := s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease)
+		_, err := s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease, recordingAudioMutation)
 		return err
 	}
 	if _, err = s.stageRecordingAudioDeletionChecked(ctx, tree, user.ID, recordingID, audit, check); err != nil {
@@ -117,7 +117,7 @@ func (s *SelectedUploadRuntime) recordingAudioDirectCleanupTicket(ctx context.Co
 			done = true
 			return c.Err()
 		}
-		owner, err := s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease)
+		owner, err := s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease, recordingAudioMutation)
 		if err != nil {
 			return err
 		}

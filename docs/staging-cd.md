@@ -1,26 +1,28 @@
-# RN staging and retired CD
+# Candidate freeze and local acceptance
 
-The external CD receiver, signed notification and online update controller are
-retired. Publishing images does not deploy staging or production.
+The long-lived branches are `dev -> pre-release -> main`. There is no
+separate public staging service, update receiver or automatic deployment.
 
-The owner retired RN preproduction on 2026-10-11, then on 2026-10-15 authorized
-an isolated, manually started RN staging project alongside production Relay.
-This does not reinstate the old deployment, receiver, credentials or identities.
+1. Fix regressions in separate commits on dev. Record the exact SHA, runtime,
+   resource limits, input fixtures, network conditions and failed or skipped
+   assertions for each [acceptance scope](validation-and-promotion.md).
+2. After development acceptance and successful push CI, review a same-repository
+   PR from dev into pre-release. Freeze the resulting tree. Repeat the source,
+   dependency, security, fresh installation, recreation and regression checks
+   using independent data, credentials and network namespaces on the development
+   host. Keep fault injection away from production services and host SSH.
+3. Return blockers to dev and repeat the freeze. Require successful exact-source
+   CI and identical trees at both transitions. Record public-network gaps and
+   a rollback owner. Obtain explicit release confirmation before merging the
+   reviewed pre-release PR into main.
+4. Tag the accepted main commit, publish release notes and verify the published
+   image digests. Deployment is a separate operator action.
 
-## Current operating boundary
-
-- Use independent Compose scope, data, identities, secrets, volumes and networks.
-  Never mount or join the production cluster.
-- Staging may temporarily use 80/443; production Relay communicates on 8443 but
-  needs host port 80 for bounded HTTP-01 certificate issuance/renewal. Check port
-  ownership and coordinate before starting; Relay's idle ports are not a lease.
-- Stop staging services after acceptance and retain Compose/data for later use.
-  Normally stopped staging is not an always-available release gate.
-- Report actual source, inputs, results and skipped scopes. Permission to start,
-  retained files and private development tests do not prove RN acceptance ran.
-
-Development-host acceptance, exact-source CI, automatic review and authorized
-source-branch promotion remain separate gates. Feature-specific staging acceptance
-applies when required by the owner; report it unavailable or unexecuted honestly.
-Production uses the [Compose rebuild workflow](compose-rebuild.md) only with
-separate authorization. Historical evidence retains its recorded dates/scope.
+Private tests cannot establish real NAT behavior, inter-region reliability,
+carrier filtering, public DNS propagation or public CA issuance and renewal.
+Record simulated faults separately. Before deploying, preserve the prior
+Compose configuration, pinned digests, verified database and media backup,
+identity and keys. If readiness, authorization, playback or identity checks
+fail, stop writes and follow the [rebuild procedure](compose-rebuild.md)
+with the matching previous snapshot. A different schema requires restoration
+of its matching data. Never start an older binary against an incompatible store.

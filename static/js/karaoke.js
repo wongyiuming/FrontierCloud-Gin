@@ -738,11 +738,22 @@ async function loadRecordings() {
         const anchor = document.createElement('a');
         if (sealedRecordingUpload()) {
           const download = await openSealedRecording(item.recording_id, true);
-          anchor.href = download.url; anchor.download = download.filename;
+          // A download navigation can lose the initiating window's client ID.
+          // Fetch in the authorized tab so the worker can enforce its binding.
+          const response = await fetch(download.url, {credentials: 'same-origin', redirect: 'error',
+            cache: 'no-store', referrerPolicy: 'no-referrer'});
+          if (response.status !== 200) throw new Error('录音下载失败');
+          const file = await response.blob();
+          if (!file.size || file.size !== Number(response.headers.get('Content-Length'))) throw new Error('录音下载不完整');
+          if (state.account?.user_id !== userID) throw new Error('录音账号已变化');
+          anchor.href = URL.createObjectURL(file);
+          anchor.download = download.filename;
+          try { anchor.click(); }
+          finally { setTimeout(() => URL.revokeObjectURL(anchor.href), 1000); }
         } else {
           anchor.href = `/api/v1/karaoke/account/recordings/${item.recording_id}/download`; anchor.download = item.filename;
+          anchor.click();
         }
-        anchor.click();
       }),
     );
     if (!sealed || state.accountStatus.recording_delete_available === true) {

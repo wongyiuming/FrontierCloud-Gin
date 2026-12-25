@@ -3,7 +3,6 @@ package media
 import (
 	"context"
 	"errors"
-	"net/url"
 	"path"
 	"reflect"
 	"sort"
@@ -219,8 +218,9 @@ func (s *Service) prepareOpaqueTreeCatalog(ctx context.Context, tree *sealedtree
 					return nil, nil, ErrUnavailable
 				}
 			}
-			params := url.Values{"file_path": {name}, "resource_id": {item.Entry.ObjectID}}
-			items = append(items, Track{MediaPath: name, Title: strings.TrimSuffix(item.Entry.Name, path.Ext(item.Entry.Name)), Artist: "前沿娱乐", Type: item.Entry.Kind, URL: "/api/v1/media/stream?" + params.Encode(), Cover: "/favicon.ico", MediaID: item.Entry.ObjectID, ResourceID: item.Entry.ObjectID, ObjectID: objectID, Transport: owner.Transport, SizeBytes: size, PlaybackStats: stats, KaraokeID: handle, HasLyrics: &has, Encryption: encrypted, NativeSource: true, SourceIdentityVersion: 1})
+			// The page assigns a private worker URL after catalog admission.
+			// A legacy path-based stream URL is never a sealed media source.
+			items = append(items, Track{MediaPath: name, Title: strings.TrimSuffix(item.Entry.Name, path.Ext(item.Entry.Name)), Artist: "前沿娱乐", Type: item.Entry.Kind, Cover: "/favicon.ico", MediaID: item.Entry.ObjectID, ResourceID: item.Entry.ObjectID, ObjectID: objectID, Transport: owner.Transport, SizeBytes: size, PlaybackStats: stats, KaraokeID: handle, HasLyrics: &has, Encryption: encrypted, NativeSource: true, SourceIdentityVersion: 1})
 		}
 		if next == "" {
 			break

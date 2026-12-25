@@ -31,7 +31,7 @@ Set the image revision and hostname in `.env`:
 ```dotenv
 FRONTIERCLOUD_REVISION=<published-full-SHA>
 TLS_ENABLED=true
-SERVER_NAME=4399.com
+SERVER_NAME=cloud.example.com
 ```
 
 `SERVER_NAME` also accepts a bare public IPv4 or IPv6 address. IP certificates
@@ -125,19 +125,16 @@ Development-host acceptance uses five Go nodes (one Master, two Direct, two Rela
 
 ## Repository delivery
 
-Release branches, including `dev` and `preproduction`, can promote directly to `main`. Only Go artifacts are deployable. Each promotion must
-be same-repository, reviewed and backed by exact source CI; synchronize its
-implementation branch after merge. Database selection never changes release profile.
+Use reviewed same-repository PRs in order, `dev -> pre-release -> main`.
+Require exact push CI and identical source and target trees at both steps.
+Only Go artifacts are deployable.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before changing cross-cutting behavior.
 
 Maintainers use the separate [image delivery](docs/public-image-delivery.md)
-and [staging status](docs/staging-cd.md) for publication permissions,
-exact-source CI and the staging boundary. The external CD receiver remains
-retired. Isolated RN staging was reauthorized on 2026-10-15 and must normally be
-stopped so production Relay can temporarily use port 80 for certificate renewal.
-An authorization or retained Compose file is not evidence of a running staging
-environment or successful acceptance. Production upgrades remain separate actions.
+and [candidate acceptance](docs/staging-cd.md) guides for publication
+permissions and release gates. All regression and deployment tests run on
+the development host. Production deployment requires separate authorization.
 
 See [validation scopes and promotion](docs/validation-and-promotion.md) for the
 distinction between source CI, executable regression and production deployment.

@@ -3,10 +3,98 @@ package network
 import (
 	"context"
 	"crypto/tls"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestBuiltinEdgeSocketIdentity(t *testing.T) {
+	resolver, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Supply exactly the connection metadata net/http sets on accepted
+	// requests, without binding a test process to the deployment's socket.
+	local := &net.UnixAddr{Net: "unix", Name: BuiltinEdgeSocket}
+	ctx := context.WithValue(context.Background(), http.LocalAddrContextKey, local)
+	const real = "192.0.2.7"
+	for _, tc := range []struct {
+		name        string
+		ips, protos []string
+		missing     bool
+		secure      bool
+	}{
+		{"HTTPS", []string{real}, []string{"https"}, false, true},
+		{"HTTP", []string{real}, []string{"http"}, false, false},
+		{"missing protocol", []string{real}, nil, false, false},
+		{"duplicate protocol", []string{real}, []string{"https", "https"}, false, false},
+		{"missing address", nil, []string{"https"}, true, false},
+		{"invalid address", []string{"not-an-ip"}, []string{"https"}, true, false},
+		{"joined addresses", []string{real + ",127.0.0.1"}, []string{"https"}, true, false},
+		{"duplicate address", []string{real, real}, []string{"https"}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(ctx, "GET", "http://example.test/", nil)
+			req.RemoteAddr = "@"
+			for _, ip := range tc.ips {
+				req.Header.Add("X-Real-IP", ip)
+			}
+			for _, proto := range tc.protos {
+				req.Header.Add("X-Forwarded-Proto", proto)
+			}
+			want := Identity{IP: real, PeerIP: "0.0.0.0", FromTrustedProxy: true}
+			if tc.missing {
+				want = Identity{IP: "0.0.0.0", PeerIP: "0.0.0.0", TrustedHeaderMissing: true}
+			}
+			if id := resolver.Resolve(req); id != want || resolver.SecureAdmin(req) != tc.secure {
+				t.Fatalf("identity=%+v secure=%v", id, resolver.SecureAdmin(req))
+			}
+		})
+	}
+	source := AuthenticatedIngress{NodeID: strings.Repeat("a", 32), Generation: 1, PublicOrigin: "https://entry.example", ClientIP: "203.0.113.8"}
+	ctx, err = WithAuthenticatedIngress(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(ctx, "GET", "http://example.test/", nil)
+	req.Header.Set("X-Real-IP", real)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	want := Identity{IP: source.ClientIP, PeerIP: "0.0.0.0", FromAuthenticatedIngress: true}
+	if got := resolver.Resolve(req); got != want || resolver.SecureAdmin(req) {
+		t.Fatalf("proxy headers took precedence over authenticated ingress: %+v", got)
+	}
+}
+
+func TestBuiltinEdgeTrustRequiresTheExactLocalListener(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		local  net.Addr
+		remote string
+		cidrs  []string
+	}{
+		{"unconfigured TCP", &net.TCPAddr{Port: 8000}, "172.18.0.5:123", nil},
+		{"socket name in RemoteAddr", &net.TCPAddr{Port: 8000}, BuiltinEdgeSocket, nil},
+		{"other Unix listener", &net.UnixAddr{Net: "unix", Name: BuiltinEdgeSocket + ".other"}, "172.18.0.5:123", []string{"172.18.0.0/16"}},
+		{"wrong socket type", &net.UnixAddr{Net: "unixgram", Name: BuiltinEdgeSocket}, "@", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver, err := New(tc.cidrs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.WithValue(context.Background(), http.LocalAddrContextKey, tc.local)
+			req := httptest.NewRequestWithContext(ctx, "GET", "http://example.test/", nil)
+			req.RemoteAddr = tc.remote
+			req.Header.Set("X-Real-IP", "192.0.2.7")
+			req.Header.Set("X-Forwarded-Proto", "https")
+			if id := resolver.Resolve(req); id.FromTrustedProxy || id.IP == "192.0.2.7" || resolver.SecureAdmin(req) {
+				t.Fatalf("untrusted listener accepted forwarded identity: %+v", id)
+			}
+		})
+	}
+}
 
 func TestAdminTransportAndClientIdentity(t *testing.T) {
 	resolver, err := New([]string{"172.16.0.0/12"})

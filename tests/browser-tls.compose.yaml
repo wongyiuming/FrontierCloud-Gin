@@ -1,4 +1,4 @@
-# Test-only certificate trust for normal Master promotion through private TLS.
+# Private TLS for fresh encrypted Master bootstrap on the test bridge.
 services:
   certificate-init:
     volumes:
@@ -8,9 +8,9 @@ services:
     entrypoint: [/certificate.test]
     command: ['-test.run=^TestCertificateFleetObserver$', '-test.timeout=30m']
     environment:
-      FRONTIERCLOUD_TEST_CERTIFICATE_FLEET_HOST: business.fixture.localhost
+      FRONTIERCLOUD_TEST_CERTIFICATE_FLEET_HOST: business.fixture.test
       FRONTIERCLOUD_TEST_CERTIFICATE_FLEET_PROFILE: business
-      FRONTIERCLOUD_TEST_CERTIFICATE_FLEET_SERVING: nginx:443
+      FRONTIERCLOUD_TEST_CERTIFICATE_FLEET_SERVING: business.fixture.test:443
     volumes:
       - ${FRONTIERCLOUD_TEST_TLS_WORK}/private:/var/lib/frontiercloud-certificate
       - ${FRONTIERCLOUD_TEST_TLS_WORK}/published:/run/frontiercloud-tls
@@ -28,6 +28,6 @@ services:
     volumes:
       - ${FRONTIERCLOUD_TEST_TLS_WORK}/published:/run/frontiercloud-tls:ro
       - ${FRONTIERCLOUD_TEST_TLS_WORK}/ca.pem:/run/frontiercloud-browser-root.pem:ro
-    ports: !override
-      - 127.0.0.1:80:80
-      - 127.0.0.1:443:443
+    networks:
+      default:
+        aliases: [business.fixture.test]

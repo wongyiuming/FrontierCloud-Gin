@@ -74,14 +74,11 @@ pairing flow. A failed second step leaves the old relationship and data intact;
 retry the exact handover or restore the offline snapshot while fenced. Do not
 resume the Master until the storage is healthy and its endpoint/key proof passes.
 Production use requires a validated release and an operator-reviewed mount plan.
-For deliberately emptied nodes, revoke their empty relationships through Master
-Admin before removing their projects; old revocation tombstones are retained.
+To take an empty node out of service, verify its identity, ingress role,
+assignments and reservations first. Disable its storage allocation in Admin.
+Use [safe retirement](node-safe-retirement.md) while the peer is reachable
+when the inventory is supported. The sealed catalog currently blocks final
+retirement. In that case preserve the relationship and all volumes. Record
+the node as disabled and offline, with the pairing still active.
 
-## Retired RN preproduction
-
-The owner retired the RN preproduction Master and external CD on 2026-10-11.
-Production Storage and unrelated applications remain. No live staging gate is
-available until a new independent preproduction IP is provisioned. Do not infer
-an available staging site or recreate its deleted business data. Production
-Storage migration remains a separate operation with preserved identity/media.
 See [first automatic TLS migration](automatic-tls-migration.md).

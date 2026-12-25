@@ -1,25 +1,63 @@
 """Real Chromium against the runner's disposable Compose fixture only."""
 import argparse
 import json
+import os
 import pathlib
-import time
+import tempfile
 from playwright.sync_api import sync_playwright
 from admin_focus_browser import verify_live_navigation
+from media_crypto_browser import choose_files, selected_targets
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--base-url', required=True)
-parser.add_argument('--key-file', type=pathlib.Path, required=True)
-parser.add_argument('--output', type=pathlib.Path, required=True)
+parser.add_argument('--fixtures', type=pathlib.Path, required=True)
 args = parser.parse_args()
-assert args.base_url == 'http://127.0.0.60:8000'
-key = args.key_file.read_text().strip()
-args.output.mkdir(parents=True, exist_ok=True)
+if args.base_url != 'https://business.fixture.test' or not __debug__:
+    raise SystemExit('Requires the private HTTPS browser fixture and Python assertions')
+key = os.environ.pop('ADMIN_KEY')
+output = args.fixtures.parent / 'crypto-results' / 'priority'
+output.mkdir(parents=True, exist_ok=True)
 proof = []
 
 
 def call(page, route, body=None):
     return page.evaluate('''async ({route,body}) => api('/api/v1/media/admin/'+route,
         body ? {method:'POST',headers:requestHeaders(),body:JSON.stringify(body)} : {})''', {'route': route, 'body': body})
+
+
+def prepare_catalog(page):
+    page.locator('.admin-module[data-admin-module="media"] .module-heading').click()
+    page.locator('#uploadSiteType').wait_for(state='visible')
+    page.wait_for_function('() => uploadPoolReady')
+    pool = page.evaluate('() => refreshUploadSiteTypes()')
+    primary, = [d for d in pool['upload_destinations'] if d['site_type'] == 'primary' and d['writable']]
+    page.locator('#uploadSiteType').select_option(primary['member_id'])
+    page.locator('.tree-row[data-path="music"]').dblclick()
+    page.wait_for_function("() => currentPath === 'music'")
+    audio = (args.fixtures / 'encrypted-fixture' / '02-second.mp3').read_bytes()
+    # Use the real encrypted folder picker in bounded batches on small test hosts.
+    # These files exist only on the browser side, never under the server data root.
+    def upload(folder, filenames):
+        with tempfile.TemporaryDirectory(dir=output) as temp:
+            directory = pathlib.Path(temp) / folder
+            directory.mkdir()
+            for name in filenames:
+                (directory / name).write_bytes(audio)
+            choose_files(page, '#uploadFolder', str(directory), len(filenames))
+            # Successive batches share a folder name. Wait for this batch's last
+            # file so an earlier summary cannot satisfy the completion check.
+            page.wait_for_function(
+                "name => !uploadRunning && document.getElementById('uploadResults').textContent.includes(name)",
+                arg=filenames[-1], timeout=90000)
+            assert page.locator('#uploadResults .upload-result.ok').count() == len(filenames)
+
+    upload('drag', ['a.mp3', 'b.mp3', 'c.mp3', 'd.mp3'])
+    upload('aa-folder', ['one.mp3'])
+    upload('zz-folder', ['one.mp3'])
+    for start in range(0, 205, 41):
+        upload('pages', [f'{i:04d}.mp3' for i in range(start, start + 41)])
+    assert len(call(page, 'priority-order?scope=music/pages&kind=media')['items']) == 205
+    proof.append('encrypted-primary-folder-uploads')
 
 
 def open_scope(page, scope):
@@ -31,9 +69,16 @@ def names(page, kind='media'):
     return page.locator(f'[data-priority-kind="{kind}"]').evaluate_all('(rows)=>rows.map(row=>row.dataset.priorityPath.split("/").pop())')
 
 
+def set_priority(page, name, value):
+    path = f'music/drag/{name}.mp3'
+    target, = selected_targets(page, [path])
+    result = call(page, 'media-priority', {'media_path': path, 'resource_id': target['resource_id'], 'value': value})
+    assert result['media_id'] == target['resource_id'] and result['preference'] == value
+
+
 def reset(page):
     for name, value in [('a', 100), ('b', 100), ('c', 101), ('d', 99)]:
-        call(page, 'media-priority', {'media_path': f'music/drag/{name}.mp3', 'value': value})
+        set_priority(page, name, value)
     open_scope(page, 'music/drag')
     assert names(page) == ['c.mp3', 'a.mp3', 'b.mp3', 'd.mp3']
 
@@ -60,13 +105,14 @@ def mouse_move(page, name, before, cancel=False):
 
 
 with sync_playwright() as driver:
-    browser = driver.chromium.launch()
+    browser = driver.chromium.launch(executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE'),
+                                     headless=True, args=['--no-sandbox', '--no-proxy-server'])
     context = browser.new_context(viewport={'width': 1360, 'height': 900})
     assert context.request.post(args.base_url + '/api/v1/media/admin/elevate', form={'token': key}).ok
     page = context.new_page()
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
-    page.goto(args.base_url + '/api/v1/media/admin/')
+    page.goto(args.base_url + '/api/v1/media/admin/', wait_until='networkidle')
     page.wait_for_function('() => !!window.FrontierPriorityDrag')
     assert page.locator('#systemVersionPanel, #systemReleaseUpgrade, #systemReleaseRollback').count() == 0
     for endpoint in ('nodes/release', 'nodes/release/history', 'nodes/release/upgrade', 'nodes/release/rollback'):
@@ -75,17 +121,15 @@ with sync_playwright() as driver:
     assert not any('release-admin.js' in value or 'release-version-ui.js' in value for value in page.locator('script[src]').evaluate_all('(items)=>items.map(item=>item.src)'))
     site_status = call(page, 'site/maintenance')
     assert site_status['maintenance'] is False and 'release' not in site_status
-    # This loopback fixture is HTTP. Maintenance mutation must keep its HTTPS
-    # requirement; successful TLS changes are exercised by the native API test.
-    csrf = page.evaluate('() => csrf()')
-    response = context.request.post(args.base_url + '/api/v1/media/admin/site/maintenance',
-                                    data={'enabled': True}, headers={'X-CSRF-Token': csrf})
-    assert response.status == 403
+    # The TLS Admin session alone must not authorize a maintenance write.
+    response = context.request.post(args.base_url + '/api/v1/media/admin/site/maintenance', data={'enabled': True})
+    assert response.status == 403 and call(page, 'site/maintenance')['maintenance'] is False
     proof.append('retired-upgrade-routes-and-UI-with-independent-site-maintenance')
+    prepare_catalog(page)
     page.locator('[data-module-target="priority"]').click()
     page.wait_for_timeout(400)
     reset(page)
-    page.screenshot(path=str(args.output / 'before-drag.png'))
+    page.screenshot(path=str(output / 'before-drag.png'))
     mouse_move(page, 'c.mp3', 'b.mp3')
     wait_saved(page)
     assert names(page) == ['a.mp3', 'c.mp3', 'b.mp3', 'd.mp3']
@@ -102,7 +146,7 @@ with sync_playwright() as driver:
     assert page.locator('.admin-console > .admin-module').evaluate_all('(modules)=>modules.map(module=>module.dataset.adminModule)') == expected_modules
     assert page.locator('#adminModuleLinks button').evaluate_all('(buttons)=>buttons.map(button=>button.dataset.moduleTarget)') == expected_modules
     proof.append('mouse-drag-equal-priority-and-99-neighbour')
-    page.screenshot(path=str(args.output / 'desktop.png'))
+    page.screenshot(path=str(output / 'desktop.png'))
     row(page, 'b.mp3').locator('.priority-drag-handle').focus()
     page.keyboard.press('ArrowUp')
     wait_saved(page)
@@ -115,24 +159,30 @@ with sync_playwright() as driver:
     proof.append('keyboard-move-and-Escape-cancel')
 
     # A real competing Admin update invalidates this page's full-scope revision.
-    call(page, 'media-priority', {'media_path': 'music/drag/d.mp3', 'value': 7})
-    mouse_move(page, 'c.mp3', 'a.mp3')
+    set_priority(page, 'd', 7)
+    with page.expect_response(lambda response: response.url.endswith('/admin/priority-order')
+                              and response.request.method == 'POST') as stale:
+        mouse_move(page, 'c.mp3', 'a.mp3')
+    assert stale.value.status == 409
     page.wait_for_function('() => /排序已被修改/.test(document.querySelector("#prioritySaveState").textContent)')
     assert names(page) == ['a.mp3', 'b.mp3', 'c.mp3', 'd.mp3']
     assert call(page, 'priority-order?scope=music/drag&kind=media')['items'][-1]['preference'] == 7
     proof.append('real-stale-409-display-rollback')
     reset(page)
+    before = call(page, 'priority-order?scope=music/drag&kind=media')['revision']
     page.route('**/admin/priority-order', lambda route: route.abort() if route.request.method == 'POST' else route.continue_())
     mouse_move(page, 'c.mp3', 'b.mp3')
     page.wait_for_function('() => /恢复显示顺序/.test(document.querySelector("#prioritySaveState").textContent)')
     assert names(page) == ['c.mp3', 'a.mp3', 'b.mp3', 'd.mp3']
     page.unroute('**/admin/priority-order')
+    assert call(page, 'priority-order?scope=music/drag&kind=media')['revision'] == before
     proof.append('network-failure-display-rollback')
 
     numeric = row(page, 'b.mp3').locator('input[type="number"]')
     numeric.fill('500000')
     numeric.press('Tab')
-    page.wait_for_function('''() => !priorityLoading && document.querySelector('[data-priority-path="music/drag/b.mp3"] input[type=number]').value==='500000' ''')
+    page.wait_for_function('''() => !priorityLoading && document.querySelector('[data-priority-kind=media]').dataset.priorityPath==='music/drag/b.mp3'
+        && document.querySelector('[data-priority-path="music/drag/b.mp3"] input[type=number]').value==='500000' ''')
     assert call(page, 'priority-order?scope=music/drag&kind=media')['items'][0]['preference'] == 500000
     open_scope(page, 'music')
     assert page.locator('.priority-directory-row .priority-drag-handle').count() >= 2
@@ -192,12 +242,12 @@ with sync_playwright() as driver:
     assert phone.locator('#adminNavigationToggle').bounding_box()['y'] < 56
     assert phone.locator('#priorityPanel .module-heading').bounding_box()['y'] >= 56, 'toolbar must not cover the module title'
     assert phone.locator('[data-module-target="priority"]').get_attribute('aria-current') == 'true'
-    phone.screenshot(path=str(args.output / 'mobile.png'))
+    phone.screenshot(path=str(output / 'mobile.png'))
     proof.append('real-touch-drag-mobile-layout-and-reduced-motion')
     verify_live_navigation(page)
     verify_live_navigation(phone)
     proof.append('bidirectional-live-module-navigation-desktop-and-mobile')
     assert not errors, errors
     context.close(); mobile.close(); browser.close()
-pathlib.Path(args.output, 'result.json').write_text(json.dumps({'passed': proof, 'browser_errors': errors}, ensure_ascii=False, indent=2))
-print(json.dumps({'passed': len(proof), 'browser_errors': errors}))
+(output / 'result.json').write_text(json.dumps({'passed': proof, 'browser_errors': errors}, ensure_ascii=False, indent=2))
+print(json.dumps({'passed': proof, 'browser_errors': errors}))
