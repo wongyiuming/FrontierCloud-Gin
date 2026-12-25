@@ -37,8 +37,26 @@ func TestKaraokeAccountHTTPRealRedisCaptchaSessionCSRFRevocationAndAdmin(t *test
 		t.Fatal(err)
 	}
 	cache := redis.NewClient(opts)
-	defer cache.Close()
+	t.Cleanup(func() { cache.Close() })
 	ctx := context.Background()
+	// The final denied requests intentionally leave the fixture locked out.
+	// Remove only this identity's counters, never the shared global budgets.
+	const clientIP = "192.0.2.178"
+	keys := []string{
+		"karaoke:login-fail:" + karaokeSessionHash(clientIP+":native账号"),
+		"karaoke:rate:login:account:" + karaokeSessionHash("native账号"),
+	}
+	for _, action := range []string{"captcha", "login", "register", "password"} {
+		keys = append(keys, "karaoke:rate:"+action+":ip:"+karaokeSessionHash(clientIP))
+	}
+	for _, account := range []string{"native账号", "other账号", "failure账号"} {
+		keys = append(keys, "karaoke:rate:register:account:"+karaokeSessionHash(account))
+	}
+	t.Cleanup(func() {
+		if err := cache.Del(ctx, keys...).Err(); err != nil {
+			t.Error(err)
+		}
+	})
 	transport := &clusterHTTP{routers: map[string]*gin.Engine{}}
 	router, db, dir, public, master := clusterFixture(t, "https://master.test", transport, false)
 	if _, err := master.Promote(ctx, "Master", "https://master.test", 10*store.GiB, store.NodeAudit{}); err != nil {
@@ -68,7 +86,7 @@ func TestKaraokeAccountHTTPRealRedisCaptchaSessionCSRFRevocationAndAdmin(t *test
 	cookies := map[string]*http.Cookie{}
 	perform := func(method, target, body, kind string, csrf bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "https://master.test"+target, strings.NewReader(body))
-		r.RemoteAddr = "192.0.2.178:9876"
+		r.RemoteAddr = clientIP + ":9876"
 		if kind != "" {
 			r.Header.Set("Content-Type", kind)
 		}
@@ -86,6 +104,9 @@ func TestKaraokeAccountHTTPRealRedisCaptchaSessionCSRFRevocationAndAdmin(t *test
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
 		for _, c := range w.Result().Cookies() {
+			if c.Name == "__Host-karaoke_session" && c.Value != "" {
+				keys = append(keys, "karaoke:session:"+karaokeSessionHash(c.Value))
+			}
 			if c.MaxAge < 0 {
 				delete(cookies, c.Name)
 			} else {
@@ -103,6 +124,7 @@ func TestKaraokeAccountHTTPRealRedisCaptchaSessionCSRFRevocationAndAdmin(t *test
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
 			t.Fatal("captcha", w.Code, w.Body.String())
 		}
+		keys = append(keys, "karaoke:captcha:"+result.Challenge, "karaoke:captcha:"+result.Challenge+":image")
 		image := perform("GET", result.URL, "", "", false)
 		if image.Code != 200 || !strings.Contains(image.Body.String(), "<svg") || image.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Fatal("SVG", image.Code, image.Body.String())
@@ -133,6 +155,7 @@ func TestKaraokeAccountHTTPRealRedisCaptchaSessionCSRFRevocationAndAdmin(t *test
 		t.Fatal("register/session", w.Code, w.Body.String())
 	}
 	userid := created.User.ID
+	keys = append(keys, "karaoke:user-generation:"+userid, "karaoke:rate:password:account:"+karaokeSessionHash(userid))
 	var submittedAddresses string
 	if err := db.Database().QueryRow("SELECT webrtc_addresses FROM karaoke_audit_log WHERE user_id=? AND action='register' ORDER BY created_at DESC LIMIT 1", userid).Scan(&submittedAddresses); err != nil {
 		t.Fatal("read registration audit", err)
@@ -241,7 +264,6 @@ func TestKaraokeAccountHTTPRealRedisCaptchaSessionCSRFRevocationAndAdmin(t *test
 	if err := cache.HSet(ctx, sessionKey, "user_id", userid, "csrf", "old").Err(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cache.Del(context.Background(), sessionKey, "karaoke:user-generation:"+userid) })
 	id, answer = challenge()
 	w = perform("POST", "/api/v1/karaoke/account/register", credential("Native账号", "Huawei@123", id, answer), "application/json", false)
 	if w.Code != 200 {

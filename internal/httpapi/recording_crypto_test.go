@@ -67,7 +67,7 @@ func TestRecordingEncryptedLyricsHTTPRealRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := redis.NewClient(opts)
-	defer client.Close()
+	t.Cleanup(func() { client.Close() })
 	testRecordingEncryptedLyricsHTTP(t, karaoke.NewRedisCache(client))
 }
 
@@ -92,7 +92,11 @@ func testRecordingEncryptedLyricsHTTP(t *testing.T, cache karaoke.Cache) {
 		if err := cache.SaveSession(ctx, key, u.ID, csrf, karaokeSessionHash(u.PasswordHash)); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { cache.Delete(ctx, key) })
+		t.Cleanup(func() {
+			if err := cache.Delete(ctx, key); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 	var browserCookie *http.Cookie
 	perform := func(method, target string, payload []byte, account int, withCSRF bool) *httptest.ResponseRecorder {
