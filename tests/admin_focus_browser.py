@@ -45,19 +45,34 @@ def click(page, name):
 
 
 def geometry(page, name):
-    return page.evaluate('''name=>{
+    # The product starts smooth scrolling after sibling flex transitions end.
+    # Sample settled geometry independently of the expected alignment.
+    return page.wait_for_function('''async name=>{
       const root=document.querySelector('.admin-console');
       const target=root.querySelector(`[data-admin-module="${name}"]`);
       const padding=parseFloat(getComputedStyle(root).scrollPaddingTop)||0;
-      return {top:target.getBoundingClientRect().top, expected:root.getBoundingClientRect().top+root.clientTop+padding,
-        scroll:root.scrollTop, body:document.scrollingElement.scrollTop};
-    }''', name)
+      let previous, stableSince, frames=0;
+      for (;;) {
+        const now=await new Promise(requestAnimationFrame);
+        const current={top:target.getBoundingClientRect().top,
+          expected:root.getBoundingClientRect().top+root.clientTop+padding,
+          scroll:root.scrollTop, body:document.scrollingElement.scrollTop};
+        const resizing=[...root.children].some(module=>module.getAnimations().some(
+          animation=>['flex-basis','flex-grow'].includes(animation.transitionProperty)));
+        if (resizing || !previous || Object.keys(current).some(key=>current[key]!==previous[key])) {
+          stableSince=now;
+          frames=0;
+        } else if (++frames>=5 && now-stableSince>=100) {
+          return current;
+        }
+        previous=current;
+      }
+    }''', arg=name, timeout=5000).json_value()
 
 
 def verify_live_navigation(page):
     for name in ('media', 'key', 'priority', 'brand', 'nodes', 'media'):
         click(page, name)
-        page.wait_for_timeout(700)
         actual = geometry(page, name)
         assert abs(actual['top'] - actual['expected']) <= 1.5, {'module': name, **actual}
         assert actual['body'] == 0
@@ -73,7 +88,7 @@ def check(root, output, expect_broken=False):
                 page.set_content(fixture(root))
                 page.wait_for_timeout(50)
                 for name in ('media','key','priority','brand','nodes','nodeRouting','media'):
-                    click(page,name);page.wait_for_timeout(700)
+                    click(page,name)
                     actual=geometry(page,name)
                     results.append({'viewport':size,'motion':motion,'module':name,**actual})
                     if not expect_broken:
@@ -81,12 +96,12 @@ def check(root, output, expect_broken=False):
                         assert actual['body']==0, 'Module navigation must not scroll the body'
                 if not expect_broken:
                     # Pending downward focus must never steal back a newer upward target.
-                    click(page,'brand');page.wait_for_timeout(35);click(page,'priority');page.wait_for_timeout(700)
+                    click(page,'brand');page.wait_for_timeout(35);click(page,'priority')
                     actual=geometry(page,'priority');assert abs(actual['top']-actual['expected'])<=1.5,actual
                     # An explicit manual scroll during expansion cancels queued focus.
                     click(page,'brand');page.wait_for_timeout(35)
                     page.locator('.admin-console').evaluate('root=>{root.dispatchEvent(new WheelEvent("wheel",{bubbles:true}));root.scrollTop=0;}')
-                    page.wait_for_timeout(700);assert page.locator('.admin-console').evaluate('root=>root.scrollTop')==0
+                    assert geometry(page,'brand')['scroll']==0
                 page.close()
         browser.close()
     if expect_broken:
