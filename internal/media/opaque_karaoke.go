@@ -2,7 +2,6 @@ package media
 
 import (
 	"context"
-	"reflect"
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
@@ -157,21 +156,11 @@ func (s *Service) checkOpaqueKaraokePlacement(ctx context.Context, lease ingress
 		return ErrUnavailable
 	}
 	defer release()
+	// The Master serves track metadata and built-in lyrics from its tree.
+	// Fence the same durable owner and route as the catalog, independently
+	// of whether this owner can currently deliver ciphertext.
 	view, err := s.nativeCatalogView(ctx, repo, routing, placement.OwnerID)
-	member, memberErr := repo.NativeCatalogMember(ctx, placement.OwnerID)
-	if err != nil || view.ingress.NodeID != ingress.NodeID || view.ingress.Generation != ingress.Generation || view.ingress.PublicOrigin != ingress.PublicOrigin || memberErr != nil || member.ID != placement.OwnerID || member.Health != "online" {
-		return ErrUnavailable
-	}
-	var relation store.Relationship
-	var deadline time.Time
-	if view.relation != "" {
-		relation, err = s.nodes.Relationship(ctx, view.relation)
-		age := time.Now().Unix() - relation.LastHeartbeat
-		if err != nil || relation.ID != view.relation || relation.State != "active" || relation.Direction != "downstream" || relation.PeerID != placement.OwnerID || relation.Status != "online" || relation.LastHeartbeat <= 0 || age < 0 || age >= 120 {
-			return ErrUnavailable
-		}
-		deadline = time.Unix(relation.LastHeartbeat+120, 0)
-	} else if view.master != placement.OwnerID || view.kind != "MasterLocal" {
+	if err != nil || view.ingress.NodeID != ingress.NodeID || view.ingress.Generation != ingress.Generation || view.ingress.PublicOrigin != ingress.PublicOrigin {
 		return ErrUnavailable
 	}
 	registrar, ok := lease.(interface {
@@ -189,16 +178,9 @@ func (s *Service) checkOpaqueKaraokePlacement(ctx context.Context, lease ingress
 		// The enclosing admission checks the held Owner and tree leases after
 		// callbacks. Re-entering that busy admission here would fail.
 		latestView, e := s.nativeCatalogView(c, repo, routing, placement.OwnerID)
-		latestMember, memberErr := repo.NativeCatalogMember(c, placement.OwnerID)
-		if e != nil || latestView != view || memberErr != nil || latestMember.ID != member.ID || latestMember.Health != "online" {
+		if e != nil || latestView != view {
 			return ErrUnavailable
 		}
-		if view.relation != "" {
-			latest, e := s.nodes.Relationship(c, view.relation)
-			if e != nil || !reflect.DeepEqual(latest, relation) || !time.Now().Before(deadline) {
-				return ErrUnavailable
-			}
-		}
 		return c.Err()
-	}, deadline)
+	}, time.Time{})
 }

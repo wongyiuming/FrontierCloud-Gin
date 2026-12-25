@@ -410,4 +410,37 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 		t.Fatalf("stale signed ingress counted playback: %d %s", code, body)
 	}
 	assertPlayback(sendMaster, directSession, 2, false)
+
+	// With the Master back as ingress, the track owner can go entirely
+	// offline. Its explicit Master lyric must not turn into fallback.
+	policy, err := routing.ConfirmNativeTransport(ctx, f.ID, "Relay", 0, store.NodeAudit{})
+	must(err)
+	must(db.Nodes().(interface {
+		RecordNativeTransportApplication(context.Context, string, int64, string) error
+	}).RecordNativeTransportApplication(ctx, relID, policy.Revision, "Relay"))
+	delete(transport.routers, directOrigin)
+	must(db.Nodes().RecordHeartbeat(ctx, relID, false, 0, nil, relation.LastHeartbeat+121))
+	offline, err := db.Nodes().Relationship(ctx, relID)
+	must(err)
+	if offline.Status != "offline" || offline.State != "active" {
+		t.Fatalf("expected an offline, paired owner, got %s/%s", offline.Status, offline.State)
+	}
+	assertLinked(getMaster, directTrack, "direct")
+	assertInline(getMaster, directTrack, "music/direct-album/direct.mp3")
+
+	// Only an authenticated unlink permits the built-in lyric, in both
+	// the player and the karaoke view.
+	_, revision, err = tree.GetFacts(ctx, directTrack)
+	must(err)
+	setLyric(directTrack, "", revision)
+	query := url.Values{"track": {"music/direct-album/direct.mp3"}, "resource_id": {directTrack}}
+	for _, url := range []string{mediaPath("lyrics", directToken), "/api/v1/media/lyrics/content?" + query.Encode()} {
+		code, body := getMaster(url)
+		var result struct {
+			Entries []media.LyricEntry `json:"entries"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &result) != nil || len(result.Entries) == 0 {
+			t.Fatalf("offline track lost its built-in lyric: %d %s", code, body)
+		}
+	}
 }
