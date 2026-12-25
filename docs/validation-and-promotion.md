@@ -114,25 +114,32 @@ The catalog rollback fault test runs against an isolated SQLite store.
 
 ## Promotion and deployment are separate
 
-1. Work on the selected source branch in `wongyiuming/FrontierCloud-Gin`. After a prior promotion,
-   fast-forward it to the actual `main` merge commit. Never force-push.
+1. Start work on `dev` in `wongyiuming/FrontierCloud-Gin`. Never force-push.
 2. Validate the fixed source/tree on the development host. Commit coherent fixes
    separately and preserve complete gate evidence, including skips and limits.
 3. When authorized, push the source branch and require successful exact-source hosted CI.
    Hosted tests remain lightweight with three-minute parallel jobs. Main-only
    trusted publication builds Web and Nginx after successful reviewed source CI,
    with bounded compilation and separate credential-isolated publishing.
-4. Promote dev to pre-release by same-repository PR after successful checks.
+4. Promote `dev` to `pre-release` by same-repository PR after successful checks.
    Repeat [candidate acceptance](staging-cd.md) on the frozen tree. Resolve
-   blockers on dev, refreeze and retest. After explicit release confirmation,
-   promote pre-release to main. Verify exact push CI and tree equality at each step.
-5. Production requires separate authorization. On each host use the
+   blockers on `dev`, refreeze and retest. After explicit release confirmation,
+   promote `pre-release` to `main` by a separate PR. At each step, require the
+   latest push CI for the exact source branch and SHA to pass before merging.
+   After merging, verify tree equality and the target branch's push checks.
+5. Keep each target at its own PR merge commit until the next reviewed PR
+   into that branch. The [promotion check](../.github/workflows/docker.yml)
+   matches the pushed SHA to exactly one PR merged into that target. Moving
+   `pre-release` to the `main` merge fails this check even with identical trees.
+   Only `dev` may fast-forward to the verified candidate or release merge.
+   If `dev` contains new work outside that merge, leave it unchanged.
+6. Production requires separate authorization. On each host use the
    [published Compose instructions](../README.md) for a fresh installation
    or the [rebuild procedure](compose-rebuild.md) for an existing deployment.
    Check image digests, data and schema before allowing writes. A missing
    release image stops deployment. Keep the previous database for rollback.
-6. Verify HTTPS, relationships and representative managed reads, retain recovery
-   evidence, then fast-forward the source branch to the release merge without rewriting history.
+7. Verify HTTPS, relationships and representative managed reads. Retain recovery
+   evidence without moving any branches during deployment.
 
 ## Security and runtime bounds
 
