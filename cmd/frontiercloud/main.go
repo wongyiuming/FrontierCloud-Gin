@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certificate"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/certmanager"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/config"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/logexport"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/maintenance"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/media"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
@@ -131,7 +133,7 @@ func command(arguments []string) error {
 	}
 }
 
-func serve() error {
+func serve() (serveErr error) {
 	settings, err := config.Load()
 	if err != nil {
 		return err
@@ -198,6 +200,23 @@ func serve() error {
 	}
 	if err := runtimeIdentityTransport(settings, identity); err != nil {
 		return err
+	}
+	role := strings.ToLower(identity.Role)
+	if settings.DeploymentMode == config.DeploymentStorage {
+		role = settings.StorageTransport
+	}
+	exporter, exportErr := logexport.Start(os.Getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
+		settings.SecretsDirectory, os.Getenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS"),
+		role, os.Getenv("INSTANCE_NAME"), slog.Default())
+	if exportErr != nil {
+		slog.Warn("OTLP log export disabled", "reason", exportErr.Error())
+	} else if exporter != nil {
+		local := slog.Default()
+		slog.SetDefault(slog.New(logexport.Handler(logging, exporter.Emit)))
+		defer func() {
+			slog.SetDefault(local)
+			exporter.Close(serveErr)
+		}()
 	}
 	if err := identity.CheckNativeRuntime(initialization, settings.DataRoot); err != nil {
 		return err
@@ -532,6 +551,14 @@ func serve() error {
 		}
 	}
 	defer listener.Close()
+	if exporter != nil && settings.HTTPAddress == builtinEdgeAddress {
+		closeEdgeLog, err := logexport.ListenEdge(filepath.Join(filepath.Dir(network.BuiltinEdgeSocket), "log.sock"), exporter.Emit)
+		if err != nil {
+			slog.Warn("Nginx log export unavailable", "error_type", logsafe.ErrorType(err))
+		} else {
+			defer closeEdgeLog()
+		}
+	}
 	if settings.DeploymentMode == config.DeploymentStorage {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: storageTLS.GetCertificate}
 		go func() { errorsChannel <- server.ServeTLS(listener, "", "") }()

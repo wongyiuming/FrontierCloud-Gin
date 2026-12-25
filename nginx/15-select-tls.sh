@@ -50,6 +50,14 @@ for config_name in extra-servers.conf public-listen.conf public-tls.conf; do
   fi
 done
 
+# Compose supplies only the export switch. Restore the disabled template on
+# restart even if a previous run selected the optional local syslog writer.
+if [ "${EDGE_LOG_EXPORT:-}" = 1 ]; then
+  sed -i 's/^    # access_log syslog:/    access_log syslog:/' /etc/nginx/templates/nginx.conf.template
+else
+  sed -i 's/^    access_log syslog:/    # access_log syslog:/' /etc/nginx/templates/nginx.conf.template
+fi
+
 # SERVER_NAME stays a bare certificate identity. Nginx compares bracketed IPv6
 # HTTP Host literals; change only this fixed placeholder, never interpolate an
 # unvalidated environment value into a sed program. Repeated starts are stable.
