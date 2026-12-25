@@ -1,10 +1,11 @@
 # Public website security baseline
 
-The maintainer supplied a DNSPup website-check report dated 2026-10-08
-with a score of 71. It is a public configuration scan, not a penetration
-test or proof that application authorization and data integrity are secure.
-The report URL did not load in the research tool; its pasted findings were
-checked against source and read-only public responses/DNS on 2026-10-09.
+This baseline describes application and edge behavior for a pinned
+[Compose deployment](../protocol/v2/native-deployment.md). The Master
+exposes Nginx on the public web ports. Nginx reaches Web over the private
+`/run/frontiercloud-edge/web.sock` socket. Direct and Relay storage run
+their own HTTPS listeners. Keep the original role-specific Compose file
+and [verified image lock](public-image-delivery.md) together.
 
 ## Findings and scope
 
@@ -13,36 +14,34 @@ checked against source and read-only public responses/DNS on 2026-10-09.
 | Main media pages lacked CSP | Gin now issues a fresh 256-bit nonce per HTML response, marks trusted source before substitution, forbids inline event attributes and eval, and disables HTML caching. Nginx preserves one canonical policy. |
 | Player used inline `onclick` | Delegated DOM listeners preserve selection after catalog refresh without relaxing script CSP. |
 | Nginx version disclosed | `server_tokens off` suppresses the version, including errors. It does not conceal that Nginx exists and is not a substitute for patching. |
-| HTTP/1.1-only ALPN | Enable HTTP/2 on TLS servers; explicitly share TLS 1.2/1.3 and AEAD cipher policy with the default TLS server. Retain HTTP/1.1 fallback. |
+| HTTP/1.1-only ALPN | Enable HTTP/2 on TLS servers. Share the TLS 1.2/1.3 and AEAD cipher policy with the default TLS server. Retain HTTP/1.1 fallback. |
 | Error pages lost headers | Add the complete edge headers on the maintenance location. Allow only hashes of its fixed trusted inline script/style, including upstream-generated 503 redirects. |
-| Karaoke duplicated security headers in staging | A child `proxy_hide_header Cache-Control` replaced the parent's entire hide list. All local hide lists now include the shared security/audit response filter; real tests assert each security header occurs once, including karaoke. Recording relays also ignore upstream internal-redirect instructions, as media relays already did. |
-| Admin canonical redirect lost a mapped HTTPS port | Found in the real loopback browser gate, not the third-party scan. Use a relative 308 so the actual public port survives; normal production port 443 is unaffected. The browser follows the original login destination rather than bypassing this hop. |
-| Discovery URLs omitted non-default ports | The original fix was reviewed against mapped-port fixtures. The current automatic TLS baseline fixes public HTTP/HTTPS at 80/443 and rejects other configured public ports; canonical URLs derive from SERVER_NAME and the TLS mode, never request Host. Real fixed-port TLS tests assert sitemap, robots and security.txt URLs. |
+| Duplicate Karaoke headers | Every local proxy hide list includes the shared security and audit response filter. Tests check that security headers occur once. Recording and media relays ignore upstream internal redirects. |
+| Admin canonical redirect | Nginx returns a relative 308 for the Admin path without a trailing slash. Test the real login redirect. |
+| Discovery URLs | Use `SERVER_NAME` and the configured TLS mode for canonical URLs. Test sitemap, robots and security.txt on the private fixed-port TLS fixture. |
 | HSTS scored as weak | Keep the existing one-year HTTPS-only policy. Do not add `includeSubDomains` or preload without auditing all current/future subdomains. |
 | Missing discovery files | Publish robots rules and a sitemap of only three public landing pages, never media filenames, resource IDs, recordings or Admin URLs. These are crawler hints, not access controls. |
 | Missing `security.txt` | Publish RFC 9116 contact/expiry/canonical fields only when `SECURITY_CONTACT` names a real monitored HTTPS form or mailbox. Without a supplied contact the endpoint intentionally returns 404, not a fabricated address. |
-| No MX/SPF/DMARC | No email business, confirmed by the maintainer. Use the no-mail DNS policy below, not a mail server. |
-| No CAA/DNSSEC/CDN/WAF | CAA/DNSSEC are DNS/operator tasks. CDN/WAF/Anycast are optional architecture choices, not automatic defects. No DNS, account or production configuration was changed in this source patch. |
-| OCSP stapling absent | Let's Encrypt retired OCSP on 2025-08-06 and now publishes revocation through CRLs. Do not enable a broken responder to chase a score. |
+| MX/SPF/DMARC | Use the optional no-mail DNS policy below only on a domain without mail service. |
+| CAA and DNSSEC | Verify the issuer and authoritative DNS configuration with the operator. CDN, WAF and Anycast are optional. |
+| OCSP stapling | Let's Encrypt has retired OCSP. Do not configure a nonfunctional responder. |
 
 The direct Go surface, including `only_stroge`, has restrictive CSP, nosniff,
 frame denial and permissions headers even without Nginx. Karaoke alone grants
-same-origin microphone use; camera and geolocation remain denied. No broad
+same-origin microphone use. Camera and geolocation remain denied. No broad
 script `unsafe-inline`/`unsafe-eval` exception is added.
 
-Compatibility exceptions are deliberate: inline CSS supports dynamic player
-sizing; HTTPS connect/media/image sources support operator-selected direct
-storage endpoints; blob media supports buffered playback and recording preview.
+Inline CSS supports dynamic player sizing. HTTPS connect, media and image
+sources support operator-selected direct storage endpoints. Blob media
+supports buffered playback and recording preview.
 Authenticated Swagger/ReDoc retain their existing third-party documentation
 scripts as nonced trusted tags, with a documentation-only stylesheet origin.
 This is not an assertion that the application has no XSS or supply-chain risk.
 
 ## Manual DNS and operator configuration
 
-Read-only Google public DNS queries on 2026-10-09 returned the expected DMIT A
-record and Cloudflare NS records, but no CAA, DS/DNSKEY, MX, SPF TXT or DMARC.
-Repeat against authoritative DNS before editing; records may change later.
-The maintainer performs production upgrades and DNS changes manually.
+Check current authoritative records and mail use before making DNS changes.
+Application deployment does not update DNS or registrar settings.
 
 For a domain that **neither sends nor receives mail**, add exactly one Null MX,
 one SPF TXT and one DMARC TXT (do not create duplicate SPF/DMARC records):
@@ -55,54 +54,59 @@ one SPF TXT and one DMARC TXT (do not create duplicate SPF/DMARC records):
 
 No report mailbox (`rua`/`ruf`) is invented. These policies must change before
 introducing legitimate mail, including mail from any subdomain. If the DNS UI
-rejects `.` as the MX destination, use its documented API/import support;
-never replace Null MX with a nonexistent hostname or the website IP.
+rejects `.` as the MX destination, use its documented API/import support.
+Never replace Null MX with a nonexistent hostname or the website IP.
 
 If Let's Encrypt remains the only CA, CAA can be restricted with `0 issue
-"letsencrypt.org"`; optionally deny unused wildcard issuance with `0 issuewild
+"letsencrypt.org"`. Optionally deny unused wildcard issuance with `0 issuewild
 ""`. First confirm every certificate automation and DNS-challenge provider.
-Enable Cloudflare DNSSEC, then publish its exact supplied DS at NameSilo;
-verify the chain before considering it complete. Do not invent DS keys, use
-unverified AAAA, or switch on proxy/CDN without testing streams, Range, upload
-sizes/timeouts and storage high ports.
+Enable signing with the authoritative DNS provider and publish its exact DS
+through the registrar. Verify the chain. Check IPv6 reachability before
+publishing AAAA records. Test streams, Range, uploads, timeouts and storage
+ports before enabling a proxy or CDN.
 
-Set `.env` `SECURITY_CONTACT` to a **real** monitored HTTPS report form or an
-external monitored mailbox. The address may use a different domain. Recreate
-the affected Web service with its pinned image and updated configuration to
-apply the change.
+On the Master, set `SECURITY_CONTACT` in `.env` to one monitored HTTPS report
+form or `mailto:` URI. Omit credentials, query strings, fragments and spaces.
+The mailbox may use a different domain. Recreate Web with the existing image
+lock to apply the change. From the [README project](../README.md) run
+`docker compose up -d --no-build --pull never --wait --wait-timeout 600`,
+then check `/.well-known/security.txt`.
 
-Discovery URLs use the configured TLS mode, SERVER_NAME and fixed public HTTP
-80 / HTTPS 443. HTTP_PORT and HTTPS_PORT are retired; nonstandard values fail
-startup. An optional PUBLIC_ORIGIN must match the TLS mode, configured hostname
-and standard port. Request Host is not trusted. Certificates are automatically
-managed; no operator certificate paths or dynamic public port overrides remain.
+The site uses HTTP 80 and HTTPS 443. `HTTP_PORT` and `HTTPS_PORT` are retired.
+The application rejects nonstandard values if passed to it. An optional
+`PUBLIC_ORIGIN` must match the TLS mode, configured hostname and standard
+port. Discovery URLs never derive from request Host. Certificates are
+automatically managed. Storage port settings are separate and follow the
+[storage certificate contract](storage-certificate-control.md).
 
 ## Verification and promotion
 
-Run full Go behavior tests, relevant race tests, SQLite real Gin black-box
-tests, the actual Nginx maintenance test, and `scripts/test-browser-security.sh`
-on the bounded development host. The new browser gate uses a fresh loopback
-Compose project, short-lived self-signed test certificate and synthetic WAVs;
-it cannot target a live URL. It verifies real HTTP/2, TLS 1.2/1.3, rejection of
-TLS 1.0/1.1, one CSP header, Range responses, valid playback selection,
-Admin/Karaoke scripts, microphone scope, blocked injected inline JS/handlers,
-and the actual maintenance document's script/style under CSP.
+Run the [development-host checks](validation-and-promotion.md), including
+Go race tests, real SQLite/Gin behavior, Nginx maintenance and
+`scripts/test-browser-security.sh`. The browser script creates a disposable
+private Compose project with its own test CA, locally issued TLS certificate
+and synthetic media uploaded through Admin. It accepts no live URL. Its
+default Chromium scenario checks HTTP/2, TLS 1.2/1.3, rejection of TLS 1.0/1.1,
+one CSP header, authenticated Range reads, playback, Admin and Karaoke scripts,
+microphone scope, blocking of injected inline scripts and handlers, and the
+actual maintenance document's script and style under CSP.
 
 `scripts/test-nginx-response-headers.sh` additionally runs a real isolated
 Nginx with a deliberately untrusted synthetic upstream, no published ports or
 external network, and a 64 MiB / 0.5 CPU bound. It checks canonical single
 headers, hidden audit IDs/cookies, and ignored storage internal redirects.
 
-Then push the exact tested commit to `dev`, await its lightweight CI, record the retired staging gate explicitly,
-and verify the relevant behavior in isolated development fixtures. **Only then open the dev-to-main PR** and
-merge after its required checks. Production is a separate maintainer-run
-operator upgrade. Fast-forward dev only after recording the exact reviewed
-source and accepted development evidence.
+Promote through reviewed same-repository PRs, `dev -> pre-release -> main`.
+Require successful push CI for the exact source and identical reviewed
+and merged trees at each step. Repeat the [freeze checks](staging-cd.md)
+on the development host and obtain explicit release confirmation before the
+main merge. Production deployment is a separate operator action using the
+published commit, matching Compose YAML and verified GHCR digests.
 
-GitHub test CI remains bounded to three minutes; the new browser/TLS and multi-node
-acceptance are not CI jobs. Local source contracts are not substitutes for
-real browser/TLS checks. A successful scan or score is not full penetration
-testing, weak-mainland-network acceptance or a security certification.
+Hosted test jobs remain bounded to three minutes. Record the browser and
+multi-node results separately. Local TLS and simulated network tests cannot
+verify public CA issuance, DNS propagation, NAT or carrier behavior. A public
+configuration scan alone cannot establish application security.
 
 ## Primary references
 

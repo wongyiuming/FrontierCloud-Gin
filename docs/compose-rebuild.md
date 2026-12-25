@@ -1,12 +1,52 @@
 # Rebuild a Compose deployment
 
-Use fresh project storage and pin one exact image revision for the Master and
-every storage node. Use the same Compose files as a new installation.
+Use fresh project storage and one [published revision](public-image-delivery.md)
+across the Master and all storage nodes. Review the [host requirements](../protocol/v2/native-deployment.md#host-requirements)
+before starting a project. Use separate hosts when the original and replacement
+would share ports or host firewall rules.
 
-1. Record the existing project, images, node topology and durable mounts. Stop
-   writers and take an independently restorable copy of the data. Preserve
-   SQLite and its related files, media, lyrics, recordings, log data, keys,
-   certificates, configuration, Redis state where needed, and external objects.
+## Image selection
+
+The [README installer](../README.md) downloads the selected YAML as
+`compose.yaml` and generates `compose.override.yaml`. Keep both with `.env`
+in the project directory. Use plain `docker compose` there without setting
+`COMPOSE_FILE`. Supplying only `-f compose.yaml` skips the digest lock.
+
+If you keep the original repository filenames, set `FRONTIERCLOUD_REVISION`
+to the published 40-character main commit SHA in the new project's `.env`.
+Use the matching base file and a Compose plugin with `--lock-image-digests`.
+Generate a new lock only in a fresh project. Preserve the original lock for
+rollback.
+
+```sh
+# Choose docker-compose.storage.yaml instead for Direct or Relay.
+file=docker-compose.yaml
+docker compose -f "$file" config --lock-image-digests -o compose.override.yaml
+docker compose -f "$file" -f compose.override.yaml config --images
+```
+
+Check the resolved Web digest against the release record on every node. On
+the Master also verify Nginx and record Redis and coturn. Stop if a digest is
+missing or disagrees. The commit tag selects a version and the generated
+override pins each service separately. Use both files for **every** subsequent
+command, including pull, startup, diagnostics, backup and recovery.
+
+| Project directory | Command prefix |
+|---|---|
+| README installation | `docker compose` |
+| Repository Master | `docker compose -f docker-compose.yaml -f compose.override.yaml` |
+| Repository Direct or Relay | `docker compose -f docker-compose.storage.yaml -f compose.override.yaml` |
+
+The examples below use the README layout. Substitute the matching prefix
+above for repository filenames.
+
+## Restore and rollback
+
+1. Record the existing project name, locked images, topology and durable mounts.
+   Stop writers and take an independently restorable copy of the data. Preserve
+   the base YAML, `compose.override.yaml`, `.env`, SQLite and its related files,
+   media, lyrics, recordings, logs, secrets, certificates, identity, Redis state
+   where needed, and external objects.
 2. Prepare the data outside the application for the target release. A raw
    database copy can be used only when its schema and the associated data
    match the new release exactly. Resolve SQL, Redis and file conflicts before
@@ -17,7 +57,10 @@ every storage node. Use the same Compose files as a new installation.
 4. Verify data counts and access, node identities, public ingress, playback,
    uploads, lyrics, karaoke, IP policy and log retrieval before serving users.
 
-For rollback, restore the previous pinned deployment and its original data.
+If verification fails, stop writes to the replacement. Restore the previous
+Compose files, settings, pinned images and matching data snapshot together.
+Verify the original identities, TLS, permissions and playback before resuming
+writes. Never run older binaries against incompatible storage.
 
 ## Master Web connection
 

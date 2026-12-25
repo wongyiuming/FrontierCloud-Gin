@@ -1,6 +1,6 @@
 # Public ingress and native resource transport
 
-## Decision and current stage
+## Ingress and storage ownership
 
 The public browser may be unable to reach the Master even when the Master and
 its authenticated node relationships are healthy. The Master remains the only
@@ -17,16 +17,12 @@ check verifies the signed proxy and encrypted media paths, and selection
 repeats those checks before committing the new ingress generation. Each
 deployment must establish that its own TLS, peers and resource paths are ready.
 
-The development paths include authenticated Local, Direct and Relay reads,
-plaintext and encrypted native objects, bounded browser grants and distinct
-random aliases for the encrypted-tree transition. Master-owned lyric Direct
-and Relay paths are also being integrated against the encrypted tree. Existing
-legacy paths remain subject to their own contracts and are not automatically
-migrated or used as a fallback when a new path is unavailable.
+The encrypted tree uses authenticated Local, Direct and Relay reads, bounded
+browser grants and random read aliases. Master-owned lyrics use the same
+ingress-relative routing rules. Legacy paths are neither automatically
+migrated nor used as a fallback when a new path is unavailable.
 
-Activation requires all supported new-format uploads, public and Admin reads,
-and owner grant revocation to pass together. The Master uses
-the same encrypted content and physical object format as every other owner.
+The Master uses the same encrypted content and physical object format as every other owner.
 The ingress changes the route to an object and leaves its format intact. Use
 the normal download and reupload workflow for old media. Real-browser
 acceptance must cover Master Local, Direct and Relay playback, lyrics, karaoke
@@ -60,11 +56,10 @@ and is marked legacy for administrator confirmation. It records the old
 Master-side routing behavior, not proof that the peer's public capability is
 ready. A missing Master policy is unconfirmed; neither the old `Local` value nor
 its role implies Direct or Relay. Confirming a policy is independent of
-selecting an ingress. Versioned peer acknowledgments distinguish a saved policy
-from a node confirmation, but the runtime readiness verifier is unset by
-default and the legacy route remains in use. A peer acknowledgment does not
-establish browser reachability. Revision checks reject stale changes. No automatic
-retry or route switch follows from saving the desired policy.
+selecting an ingress. Saving a policy wakes the control loop. The prepared
+runtime checks reader readiness and requires the peer to acknowledge the
+matching revision. A peer acknowledgment does not establish browser reachability.
+Revision checks reject stale changes.
 
 A fresh TLS-enabled Master started by Compose prepares its empty encrypted
 catalog before serving requests. It starts as Master with a 1 GiB local
@@ -90,11 +85,11 @@ Relay proof requires a selected peer's authenticated proxy path; restarting the
 process discards either proof. These checks do not establish client reachability.
 
 The legacy relationship-mode API accepts an idempotent request for the current
-mode, but rejects a different mode until a versioned peer application and
-acknowledgment protocol is available. Its old Admin selector is removed so it
+mode, but rejects a different mode. Use the native policy panel for versioned
+application and acknowledgment. The old Admin selector was removed so it
 cannot bypass the policy panel. Rejection does not modify the relationship,
-health, ownership or current route. A successful heartbeat remains independent
-of the missing transport application capability.
+health, ownership or current route. A successful heartbeat alone does not
+confirm application of a policy.
 
 ## Address purposes
 
@@ -128,11 +123,9 @@ candidate checks. Configuring an address alone neither applies a policy nor
 selects an ingress; the runtime selection gate remains closed until the full
 encrypted-tree and resource-serving prerequisites are verified.
 
-## Target routing matrix
+## Routing matrix
 
-The following is the required behavior. Some paths have isolated implementations,
-while production activation remains gated as described above. `I` is the explicitly active ingress;
-all resource grants remain subject to Master authorization.
+`I` is the active ingress. The Master authorizes all resource grants.
 
 | Resource owner | Applied policy | Effective access | Browser data path |
 | --- | --- | --- | --- |
@@ -160,7 +153,7 @@ fully malicious ingress or erase keys and plaintext already obtained by users.
 
 ## Selection, application and continuity requirements
 
-The eventual selection flow explicitly checks an eligible paired native node's
+Selection explicitly checks an eligible paired native node's
 identity, protocol and public HTTPS/proxy capability, and authenticated Master
 connectivity. Master commits one monotonically increasing ingress version;
 prepared candidates cannot issue new public grants, and an old ingress cannot
@@ -179,6 +172,12 @@ must not provision ports, certificates or firewall rules, change control
 addresses, migrate resources or re-pair nodes. Deployment of new code and any
 missing public capability remains a separate operator action.
 
+For encrypted-tree playback the Master issues both the key envelope and
+short-lived read capability locally from the current placement and confirmed
+policy. Issuance does not probe the owner or depend on a current heartbeat.
+An offline owner can prevent a cache miss from completing. The active ingress
+and Master must still be reachable to authorize use of cached ciphertext.
+
 Network retries may retry the same path, but cannot request another policy
 without an administrator's intervening change. After a confirmed change, a new
 plan may resume only the same resource identity, object version, encryption
@@ -192,21 +191,20 @@ bound an individual admitted byte response to 30 minutes, even if bytes are
 still flowing. This is an absolute drain deadline, not an inactivity timeout
 or a guarantee that a longer playback will continue. A browser may make
 multiple requests for a video, so total video duration alone does not establish
-whether this deadline interrupts it. Before peer ingress activation, acceptance
-must cover a continuously flowing response that exceeds the bound, the actual
+whether this deadline interrupts it. To evaluate this boundary, test a
+continuously flowing response that exceeds the bound, the actual
 supported browser's Range and authorization behavior, and an ingress/policy
 change while a response is in flight. Any replacement must preserve a finite
 old-grant drain and must not silently switch the selected transport or owner.
-This is an open compatibility issue; it does not authorize a new automatic
-stall-recovery feature.
 
 Karaoke is public business functionality. Its page, named static assets and
 three brand logos have exact proxy routes; the account routes forward only the
 Karaoke session and CSRF cookies and the signed Karaoke CSRF header. The
-encrypted-tree transition adapter can describe a currently visible native
-background track and its linked lyric under the same ingress/tree lease, and
-the browser requests their bytes through the corresponding native source
-plan. The legacy Karaoke byte stream is unavailable when the tree is active.
+encrypted-tree reader resolves an exact track handle and its linked lyric
+under the same ingress/tree lease, even when the track's directory is hidden.
+The lyric needs its own current access check. The browser requests the
+track and lyric bytes through their respective native source plans.
+The legacy Karaoke byte stream is unavailable when the tree is active.
 Prepared Master startup installs the sealed tree, Local lyric reader and
 authenticated recording controls. The account response lists eligible Direct
 storage nodes and reports read and cleanup availability separately. New sealed
@@ -229,10 +227,9 @@ authenticator and EOF succeed. It has no HTTP route or runtime key exchange.
 Integration must bind a fresh key, request and reserved size to authenticated
 peer state, propagate deadlines and cancellation, verify even early idempotent
 responses, and retain the existing owner and recovery fences.
-The existing default lyric is an internal fallback, not a user-manageable lyric
-association. Until migration can preserve that distinction without replacing
-an explicit user association, missing encrypted-tree fallback facts fail closed;
-that temporary rejection is not the final Karaoke behavior.
+The tree selects the built-in lyric only when its authenticated facts
+authorize that fallback. A missing fact or unavailable explicitly linked lyric
+cannot silently replace the user's association with the built-in lyric.
 
 ## Security and management boundaries
 
@@ -265,10 +262,11 @@ that diagnostic visibility and is not equivalent to the previous error log.
 Deployments that need those counts must obtain aggregate TLS/connection telemetry
 from their trusted edge without recording request targets or credentials.
 
-Follower plaintext grants use a distinct v4 token containing the authorized
-content digest; older v3 readers reject the token. Before issuing a Local,
-Direct or Relay source, Master requires a paired, TLS-authenticated synthetic
-v4 reader probes at the relevant origin, including its actual node media URL.
+Legacy Follower plaintext grants use a distinct v4 token containing the
+authorized content digest. Older v3 readers reject the token. The plaintext
+path uses paired, TLS-authenticated synthetic v4 reader probes at the
+relevant origin, including the node media URL. These probes are separate
+from encrypted-tree playback grant issuance.
 Their tokens cannot authorize a user media read and do not inspect user files.
 Each verifies the actual chunk reader with synthetic bytes and a separately
 signed challenge; neither is evidence of encrypted-tree health or reachability
@@ -288,9 +286,9 @@ rechecks evidence and generation under an exclusive lease. Selection binds the
 specific paired relationship, including its credential identity and control
 address; replacing that relationship fails admission until an administrator
 performs a fresh check and explicit selection. Returning public ingress to the
-Master clears the binding. Its runtime gate
-continues to reject non-Master activation until the remaining storage, resource
-and public paths are complete.
+Master clears the binding. Peer activation requires the prepared tree and
+successful selection checks described above.
+
 The built-in business Nginx reaches Web over the project-private Unix socket.
 The accepting socket establishes the peer identity independently of Docker IP
 allocation. Forwarded identity and HTTPS headers are still mandatory.
@@ -303,9 +301,8 @@ committing the shared ingress lease and publishing them. A failed commit discard
 can contain signed handles. The current implementation permits 64 KiB for key
 responses and 8 MiB for catalog, metadata, page and allowlisted asset responses, with four buffered requests
 per class across verifier instances; larger responses fail with 503. This is an explicit
-current limit, not a catalog-size guarantee. Resource-byte streams are not in
-this allowlist and require a separately reviewed authorization and drain
-boundary before they can be enabled.
+current limit, not a catalog-size guarantee. Resource-byte streams use
+separately authorized reader routes with their own Range and drain limits.
 
 Playback and session revocation commit admission before their handlers run;
 they may finish after a selection as already admitted operations. Playback uses
@@ -315,9 +312,9 @@ already did. Newly created crypto sessions register an abort callback so that
 failed admission revokes the undisclosed session. Local Master session, key,
 catalog and metadata responses also hold the ingress lease until their bounded
 responses commit; an authenticated peer already holds the verifier's lease.
-Other public routes still require review before peer activation. Requests use the
-existing 30-second context and response deadline, without promising immediate
-revocation of earlier grants.
+Ordinary proxy requests use a 30-second deadline. Recording tickets and
+deletion have a separate bounded admission slot and a two-minute deadline.
+Earlier grants retain their own expiry and revocation rules.
 
 Admin continues to connect directly to Master. `ADMIN_ORIGIN` is independently
 configured from the Master server name and TLS settings and is not inferred
@@ -328,9 +325,8 @@ challenge and Admin Key for Master validation. A 60-second, single-use ticket
 is bound to that cookie, target and ingress generation; only direct same-origin
 redemption on Master creates the browser's Admin cookies. Pending session
 secrets exist only in bounded process memory, and failed proxy admission
-discards them. The public proxy and browser integration must explicitly enable
-only that authorization endpoint before this is a usable cross-origin flow;
-the management API itself is not proxied. No long-lived credential is put in
+discards them. The public proxy allows only the handoff authorization POST
+for this flow. The management API stays on the Master. No long-lived credential is put in
 a URL. An external TCP management edge must be covered by the separate
 `PUBLIC_INGRESS_TRUSTED_PROXY_NETWORKS` setting; general proxy trust alone does
 not authorize the handoff. If public origin changes, cookies, browser
@@ -344,7 +340,7 @@ Preserve them alongside the matching node identity and keys when preparing
 data for a [Compose rebuild](compose-rebuild.md). A copied ingress record
 does not establish authority without the matching identity and peer state.
 
-Acceptance of later stages must independently control browser-to-Master,
+Acceptance must independently control browser-to-Master,
 ingress-to-Master and Master-to-owner connectivity, verify Direct failure stays
 Direct, manual Relay use, local ingress bytes, encrypted and plaintext resource
 identity, stale-ingress rejection, in-flight recovery, Admin separation, and
