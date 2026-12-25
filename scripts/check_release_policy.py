@@ -51,7 +51,7 @@ for path in ROOT.rglob("*.py"):
         continue
     require(relative.parts[0] in {"scripts", "tests"},
             f"Python is restricted to script/test drivers: {relative}")
-require('FROM golang:1.26.8-bookworm' in web,
+require('FROM golang:1.26.12-bookworm' in web,
         "Native builder base must remain patch-pinned")
 for token, path in (('FROM nginx:1.30.4-alpine', "nginx/Dockerfile"),
                     ('image: redis:7.4.11-alpine', "docker-compose.yaml"),

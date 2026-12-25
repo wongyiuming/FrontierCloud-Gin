@@ -127,7 +127,7 @@ The catalog rollback fault test runs against an isolated SQLite store.
 
 ## Security and runtime bounds
 
-Web builders use Go 1.26.8, including the HTTP/2 and os.Root security
+Web builders use Go 1.26.12, including the HTTP/2 and os.Root security
 fixes missing from 1.26.0. Dependency upgrades require a new binary build; changing
 only an image label or OS package does not replace the embedded standard library.
 

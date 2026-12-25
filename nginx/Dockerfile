@@ -1,4 +1,4 @@
-FROM golang:1.26.8-bookworm AS tls-edge-builder
+FROM golang:1.26.12-bookworm AS tls-edge-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
