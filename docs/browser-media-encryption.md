@@ -141,8 +141,8 @@ reused from a worker-memory cache bounded to 32 MiB and five minutes, with LRU
 eviction. This cache contains no keys, plaintext, credentials or signed URLs.
 It does not bypass page capabilities, current grants or per-read AES-GCM
 verification. Before every cached chunk, the page requests a fresh server key
-decision with the expected file ID. Hidden, deleted and replaced sources fail
-closed even while their earlier envelope is still live. Pages without the
+decision with the expected file ID. Deleted, replaced and unauthorized sources
+fail closed even while their earlier envelope is still live. Pages without the
 revalidation acknowledgement fall back to normal authenticated source reads.
 
 For sealed MP3 playback, the first successful append starts a sequential
@@ -154,10 +154,12 @@ of a chunk. Switching tracks, invalidating a descriptor or leaving the page
 cancels outstanding prefetch. Loss of the worker or expiry can require new
 source reads. Offline owner playback still needs a reachable Master.
 
-In the sealed catalog, Admin directory hiding commits the visibility rule
-before success and closes new public key and source authorization for its
-descendants. Previously issued Direct bearer grants expire on their
-original deadlines. Transfers already admitted may continue. Restoring a
+In the sealed catalog, Admin directory hiding commits the discovery rule
+before success. The default listing omits hidden descendants. An exact media
+address still requires a valid session, current placement and fresh key
+decision. Hiding a directory is not access revocation. Lyrics and recordings
+retain their separate authorization rules. Previously issued Direct bearer
+grants expire on their original deadlines. Restoring a
 directory clears its explicit rule and supported descendant directory rules
 while keeping any rule above it and preserving placements and ciphertext.
 

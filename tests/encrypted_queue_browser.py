@@ -2,15 +2,99 @@
 import argparse
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import struct
+import subprocess
+import tempfile
 import urllib.parse
 import uuid
 import zlib
 
 from playwright.sync_api import sync_playwright
+from media_native_browser import private_json, regular
+
+CIPHER_CACHE_BYTES = 32 * 1024 * 1024
+
+
+def isolated_origin(value):
+    """Accept explicit loopback listeners and the private browser TLS fixture."""
+    if value in ('https://business.fixture.test', 'https://business.fixture.test/'):
+        return 'https://business.fixture.test'
+    match = re.fullmatch(r'https?://127\.0\.0\.1:([1-9][0-9]{0,4})/?', value)
+    if not match or int(match[1]) > 65535:
+        raise ValueError('use a loopback listener with an explicit port or the private browser TLS fixture')
+    # Chromium omits default ports from request URLs and page origins.
+    parsed = urllib.parse.urlsplit(value)
+    if parsed.port == {'http': 80, 'https': 443}[parsed.scheme]:
+        return parsed.scheme + '://127.0.0.1'
+    return value.rstrip('/')
+
+
+def read_queue_fixture(path):
+    """Read the exact private handoff written by fleetEncryptedQueueBrowserGate."""
+    root = path.parent
+    if (not path.is_absolute() or '..' in path.parts or path.name != 'encrypted-queue-fixture.json'
+            or root.name != 'go-sqlite' or not re.fullmatch('fc-native-matrix-[A-Za-z0-9]+', root.parent.name)):
+        raise ValueError('expected the isolated native queue handoff')
+    value = json.loads(regular(path, root.parent, 32768))
+    if not isinstance(value, dict) or value.get('origin') != 'https://site0.fleet.invalid':
+        raise ValueError('unexpected queue origin')
+    hosts = value.get('hosts')
+    if not isinstance(hosts, dict) or set(hosts) != {f'site{i}.fleet.invalid' for i in range(5)}:
+        raise ValueError('expected the five native fixture hosts')
+    networks = [ipaddress.ip_network(prefix) for prefix in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
+    for address in hosts.values():
+        if not isinstance(address, str) or not any(ipaddress.IPv4Address(address) in net for net in networks):
+            raise ValueError('expected private Docker IPv4 addresses')
+    credential = root / 'site0/secrets/admin_key'
+    if value.get('admin_key_file') != str(credential):
+        raise ValueError('unexpected queue credential path')
+    key = regular(credential, root.parent, 4096).decode().strip()
+    if not 16 <= len(key) <= 512 or credential.stat().st_mode & 0o077:
+        raise ValueError('expected a private fixture credential')
+    ca = regular(root / 'certs/ca.pem', root.parent, 65536)
+    if not ca.startswith(b'-----BEGIN CERTIFICATE-----'):
+        raise ValueError('expected a native fixture CA')
+    return value, key, ca
+
+
+def trust_fixture_ca(home, ca):
+    # Keep the test root in this Chromium profile only.
+    certificate = home / 'ca.pem'
+    certificate.write_bytes(ca)
+    nss = home / '.pki/nssdb'
+    nss.mkdir(mode=0o700, parents=True)
+    alternate = home / '.local/share/pki/nssdb'
+    alternate.parent.mkdir(parents=True)
+    alternate.symlink_to(nss, target_is_directory=True)
+    subprocess.run(['certutil', '-N', '-d', 'sql:' + str(nss), '--empty-password'], check=True, timeout=30)
+    subprocess.run(['certutil', '-A', '-d', 'sql:' + str(nss), '-n', 'fleet', '-t', 'C,,',
+                    '-i', str(certificate)], check=True, timeout=30)
+
+
+def upload_encrypted(page, payload, name, folder, site, member_id=None):
+    """Exercise the same explicit member selection and publish flow as Admin."""
+    return page.evaluate("""async ({payload,name,folder,site,member}) => {
+        const pool=await refreshUploadSiteTypes();
+        const available=pool.upload_destinations.filter(d=>d.site_type===site && d.writable &&
+            (!member || member===d.member_id));
+        if(available.length!==1) throw new Error('fixture requires one explicit writable destination');
+        const destination=available[0];
+        const file=new File([Uint8Array.from(atob(payload),c=>c.charCodeAt(0))],name,{type:'audio/mpeg'});
+        const encrypted=await FrontierMediaCrypto.encryptUploadFile(file);
+        try {
+            const id=crypto.randomUUID().replaceAll('-','');
+            const result=await publishSelectedUpload(encrypted,file,{folder,destination,id},()=>{});
+            const ciphertext_sha256=await uploadSHA256(encrypted.file,()=>{},()=>{});
+            return {path:result.path,member_id:destination.member_id,ciphertext_sha256,
+                ciphertext_bytes:encrypted.file.size};
+        } finally {await encrypted.cleanup();}
+    }""", {'payload': base64.b64encode(payload).decode(), 'name': name, 'folder': folder, 'site': site,
+             'member': member_id})
 
 
 def digest(data):
@@ -31,8 +115,11 @@ def picture(index):
 
 
 def fixture_tracks(source):
-    raw = Path(source).read_bytes()
+    path = Path(source).absolute()
+    raw = regular(path, path.parent, CIPHER_CACHE_BYTES)
     if raw.startswith(b'ID3'):
+        if len(raw) < 10 or any(byte >= 128 for byte in raw[6:10]):
+            raise ValueError('invalid MP3 fixture ID3 header')
         size = sum((raw[6 + i] & 127) << shift for i, shift in enumerate((21, 14, 7, 0)))
         raw = raw[10 + size:]
     assert raw and raw[0] == 255, 'real MP3 audio frames required'
@@ -50,78 +137,97 @@ def fixture_tracks(source):
 
 
 def run(args):
+    if not __debug__:
+        raise RuntimeError('browser acceptance requires Python assertions')
+    key = os.environ.pop('ADMIN_KEY', None)
+    if args.fleet:
+        fixture, key, ca = read_queue_fixture(Path(args.fleet))
+        base = fixture['origin']
+        if args.site != 'relay':
+            raise ValueError('the native queue gate requires a Relay fixture')
+    else:
+        fixture = {}
+        base = isolated_origin(args.base_url)
+        if not base.startswith('https://') or not key:
+            raise ValueError('isolated HTTPS fixture and disposable ADMIN_KEY required')
     output = Path(args.output)
-    output.mkdir(parents=True, exist_ok=True)
-    fixture = json.loads(Path(args.fleet).read_text()) if args.fleet else {}
-    base = fixture.get('origin', args.base_url).rstrip('/')
-    assert (fixture or base.startswith('http://127.0.0.1:') or base == 'https://rnlsj.520mall.cc'), 'isolated acceptance origin required'
-    key = Path(fixture['admin_key_file']).read_text().strip() if fixture else os.environ['ADMIN_KEY']
+    output.mkdir(mode=0o700, parents=True, exist_ok=True)
     tracks = fixture_tracks(args.audio)
     folder = 'music/Encrypted-queue-' + uuid.uuid4().hex + '/Album'
     proof = {'passed': False, 'fixture_directory': folder, 'relay_verified': False, 'artwork_starved': args.starve_artwork}
-    with sync_playwright() as runtime:
+    with tempfile.TemporaryDirectory(prefix='fc-queue-') as profile, sync_playwright() as runtime:
+        env = dict(os.environ)
+        if fixture:
+            trust_fixture_ca(Path(profile), ca)
+            env['HOME'] = profile
         rules = ','.join('MAP ' + host + ' ' + ip for host, ip in fixture.get('hosts', {}).items())
-        browser = runtime.chromium.launch(executable_path=os.environ['PLAYWRIGHT_CHROMIUM_EXECUTABLE'], headless=True,
-            args=['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--no-proxy-server']
-                 + (['--host-resolver-rules=' + rules, '--ignore-certificate-errors'] if rules else []))
-        context = browser.new_context(ignore_https_errors=bool(fixture), viewport={'width': 1400, 'height': 1100})
+        browser = runtime.chromium.launch(executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE'), headless=True,
+            env=env, args=['--no-sandbox', '--disable-background-networking', '--autoplay-policy=no-user-gesture-required', '--no-proxy-server']
+                 + (['--host-resolver-rules=' + rules] if rules else []))
+        admin_context = browser.new_context()
+        context = browser.new_context(viewport={'width': 1400, 'height': 1100})
         if args.starve_artwork:
             context.add_init_script('window.requestIdleCallback=()=>1;window.cancelIdleCallback=()=>{}')
         worker_requests = []
+        unexpected_worker = set()
         key_requests = []
-        context.on('request', lambda request: worker_requests.append(request.url)
-                   if request.service_worker and '/static/' not in request.url else None)
-        context.on('request', lambda request: key_requests.append(request.url) if request.url.endswith('/crypto/key') else None)
+        key_statuses = []
+        grant_sources = set()
+        def observe_key(response):
+            if response.url != base + '/api/v1/media/crypto/key':
+                return
+            key_statuses.append(response.status)
+            if response.status == 200:
+                grant = response.json()
+                grant_sources.add((grant['source_owner_id'], grant['source_transport']))
+        def record_request(request):
+            if request.url == base + '/api/v1/media/crypto/key':
+                key_requests.append(request.method)
+            if request.service_worker and request.resource_type != 'script':
+                # Chromium classifies this worker importScripts dependency as "other".
+                if request.url.split('?', 1)[0] == base + '/static/js/compiled/media-crypto-common.js' and request.method == 'GET':
+                    return
+                route = 'opaque-local-follower-relay' if args.site == 'relay' else 'master-local'
+                opaque = re.fullmatch(re.escape(base) + '/api/v1/media/' + route + '/[a-f0-9]{64}', request.url)
+                worker_requests.append(bool(opaque and request.method == 'GET'))
+                if not worker_requests[-1]:
+                    path = urllib.parse.urlsplit(request.url).path
+                    unexpected_worker.add((request.method, request.resource_type,
+                                           path if path.startswith('/static/js/') else path.rsplit('/', 1)[0][:48]))
+        context.on('request', record_request)
+        context.on('response', observe_key)
         page = context.new_page()
         errors = []
         failures = []
-        messages = []
         player_requests = []
-        page.on('console', lambda message: messages.append({'type': message.type, 'text': message.text[:1000]}))
-        page.on('requestfailed', lambda request: failures.append({'url': request.url, 'error': request.failure}))
-        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.on('requestfailed', lambda request: failures.append(request.failure))
+        page.on('pageerror', lambda error: errors.append(error.name))
         try:
-            page.goto(base + '/api/v1/media/', wait_until='domcontentloaded')
-            proof['login_page'] = {'url': page.url, 'title': page.title()}
-            login = page.evaluate("""async key=>{const r=await fetch('/api/v1/media/admin/elevate',{
-                method:'POST',body:new URLSearchParams({token:key})});return r.status;}""", key)
+            admin = admin_context.new_page()
+            landing = admin.goto(base + '/api/v1/media/', wait_until='domcontentloaded')
+            if not landing or landing.status != 200 or not admin.url.startswith(base + '/'):
+                raise ValueError('verified fixture landing page required before login')
+            login = admin.evaluate("""async key=>{const r=await fetch('/api/v1/media/admin/elevate',{
+                method:'POST',mode:'same-origin',redirect:'error',body:new URLSearchParams({token:key})});
+                return r.status;}""", key)
             assert login == 200, login
-            page.goto(base + '/api/v1/media/admin/', wait_until='networkidle')
-            page.wait_for_function('() => !!window.FrontierMediaCrypto && typeof uploadOne === "function"')
+            admin.goto(base + '/api/v1/media/admin/', wait_until='networkidle')
+            admin.wait_for_function('() => !!window.FrontierMediaCrypto && typeof publishSelectedUpload === "function"')
             proof['uploads'] = []
             for track in tracks:
-                uploaded = page.evaluate("""async ({payload,name,relative,site})=>{
-                    const original=Uint8Array.from(atob(payload),c=>c.charCodeAt(0));
-                    const encrypted=await FrontierMediaCrypto.encryptUploadFile(new File([original],name,{type:'audio/mpeg'}));
-                    try {
-                        const pool=await api('/api/v1/media/admin/storage-pool');
-                        if (!pool.standalone) {
-                            const destinations=pool.upload_destinations.filter(d=>d.site_type===site && d.writable);
-                            if(destinations.length!==1) throw new Error('fixture requires one explicit destination');
-                            const reservation=await api('/api/v1/media/admin/upload/session',{
-                                method:'POST',headers:requestHeaders(),body:JSON.stringify({storage_member_id:destinations[0].member_id,site_type:site,target_dir:'music',
-                                    relative_path:relative,filename:name,size_bytes:encrypted.file.size,storage_mode:'encrypted',
-                                    encryption:encrypted.encryption,preparation_token:encrypted.preparation_token})});
-                            try {
-                                await uploadRaw(reservation.upload_url,encrypted.file,()=>{},reservation.transport==='Direct');
-                                return {path:reservation.path,transport:reservation.transport,member_id:reservation.member_id};
-                            } catch(error) {await cancelClusterReservation(reservation);throw error;}
-                        }
-                        const form=new FormData();form.append('storage_mode','encrypted');form.append('target_dir','music');
-                        form.append('site_type',site);form.append('relative_path',relative);
-                        form.append('encryption',JSON.stringify(encrypted.encryption));form.append('preparation_token',encrypted.preparation_token);
-                        form.append('file',encrypted.file,name);return await uploadOne(form,()=>{});
-                    } finally {await encrypted.cleanup();}
-                }""", {'payload': base64.b64encode(track['bytes']).decode(), 'name': track['name'],
-                        'relative': folder.removeprefix('music/') + '/' + track['name'], 'site': args.site})
+                uploaded = upload_encrypted(admin, track['bytes'], track['name'], folder, args.site, args.member_id)
                 assert uploaded['path'] == folder + '/' + track['name'], uploaded
                 proof['uploads'].append({'path': uploaded['path'], 'plaintext_sha256': digest(track['bytes']),
+                                         'ciphertext_bytes': uploaded['ciphertext_bytes'],
                                          'original_picture_sha256': track['picture_sha256']})
-            tree = page.evaluate("""async path=>await api('/api/v1/media/admin/tree?'+new URLSearchParams({path}))""", folder)
-            if args.site == 'relay':
-                assert len(tree['items']) == 3 and all(item['transport'] == 'Relay' and item.get('storage_member_id') for item in tree['items']), tree
-                proof['relay_verified'] = True
-            proof['placement'] = tree
+            # Only assert zero network reads for a fixture that fits the cache.
+            if sum(item['ciphertext_bytes'] for item in proof['uploads']) > CIPHER_CACHE_BYTES:
+                raise ValueError('use a smaller MP3 for the full-queue cache reuse test')
+            tree = admin.evaluate("""async path=>await api('/api/v1/media/admin/tree?'+new URLSearchParams({path}))""", folder)
+            expected_transport = 'Relay' if args.site == 'relay' else 'Local'
+            assert len(tree['items']) == 3 and all(
+                item['storage_member_id'] == uploaded['member_id'] for item in tree['items']), 'unexpected file placement'
+            proof['placement'] = {'transport': expected_transport, 'count': len(tree['items'])}
             url = base + '/api/v1/media/music/category?' + urllib.parse.urlencode({'path': folder})
             page.on('request', lambda request: player_requests.append(urllib.parse.urlsplit(request.url).path))
             page.goto(url, wait_until='domcontentloaded')
@@ -135,13 +241,11 @@ def run(args):
                 assert not any(path in ('/api/v1/media/metadata', '/api/v1/media/cover') for path in player_requests), player_requests
             assert_no_player_artwork()
             proof['player_filename_labels_without_artwork'] = True
-            entries = page.evaluate('currentMediaList.map(t=>({path:t.media_path,encryption:!!t.encryption,delivery:t.delivery_mode,site:t.site_type}))')
-            assert all(entry['encryption'] for entry in entries), entries
-            if args.site == 'relay':
-                catalog = page.evaluate("""async path=>(await fetch('/api/v1/media/catalog/media?'+new URLSearchParams({media_type:'music',path,playback_session_id:'queue-proof'}))).json()""", folder)
-                assert len(catalog['entries']) == 3
-                assert all(entry.get('encryption') for entry in catalog['entries'])
-                proof['catalog'] = catalog
+            entries = page.evaluate('currentMediaList.map(t=>({url:t.url,encrypted:!!t.encryption}))')
+            assert len(entries) == 3 and all(entry['encrypted'] and
+                re.fullmatch(r'/__fc_media/[a-f0-9]{32}/@sealed/[a-f0-9]{32}\?object=[a-f0-9]{32}',
+                             urllib.parse.unquote(entry['url'])) for entry in entries), 'unsealed player URL'
+            proof['sealed_player_urls_verified'] = True
             proof['manual'] = []
             for index in (1, 2, 0):
                 page.locator(f'.media-item[data-index="{index}"]').click()
@@ -167,6 +271,15 @@ def run(args):
             page.evaluate('art.pause()')
             page.wait_for_timeout(1000)
             category = context.new_page()
+            # The page may display Blob images but CSP disallows fetch(blob:).
+            # Observe the original Blob assigned to the rendered URL.
+            category.add_init_script("""window.artworkTestBlobs = new Map();
+                const create = URL.createObjectURL.bind(URL);
+                URL.createObjectURL = blob => {
+                    const url = create(blob);
+                    window.artworkTestBlobs.set(url, blob);
+                    return url;
+                };""")
             parent = folder.rsplit('/', 1)[0]
             category.goto(base + '/api/v1/media/music/category?' + urllib.parse.urlencode({'path': parent}), wait_until='domcontentloaded')
             name = folder.split('/')[-1]
@@ -174,7 +287,7 @@ def run(args):
             category.get_by_title(name, exact=True).scroll_into_view_if_needed()
             category.wait_for_function('(name)=>!![...document.querySelectorAll("a.card")].find(c=>c.title===name)?.querySelector("img")?.naturalWidth', arg=name, timeout=45000)
             shown = category.get_by_title(name, exact=True).locator('img').evaluate("""async image=>{
-                const bytes=await (await fetch(image.src)).arrayBuffer();
+                const bytes=await window.artworkTestBlobs.get(image.src).arrayBuffer();
                 return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');}""")
             assert shown == tracks[0]['picture_sha256'], 'category rendered a different original picture'
             proof['rendered_picture_sha256'] = shown
@@ -185,7 +298,8 @@ def run(args):
                 return Promise.all(candidates.map(async media=>{
                     const tags=await FrontierMusicMetadata.metadata(media);
                     if(Object.keys(tags).join(',')!=='cover')throw Error('category exposed text tags');
-                    const image=await fetch(tags.cover);if(!image.ok)throw Error('category cover unavailable');
+                    const image=window.artworkTestBlobs.get(tags.cover);
+                    if(!image)throw Error('category cover unavailable');
                     const bytes=await image.arrayBuffer();
                     return {path:media.media_path,sha256:[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('')};}));
             }""", folder)
@@ -193,7 +307,7 @@ def run(args):
             assert [item['sha256'] for item in original_hashes] == [track['picture_sha256'] for track in tracks], original_hashes
             proof['original_picture_hashes'] = original_hashes
             proof['own_original_pictures_verified'] = True
-            assert worker_requests, 'network observation must see the initial ciphertext reads'
+            assert worker_requests and all(worker_requests), ('expected opaque ciphertext reads', len(worker_requests), unexpected_worker)
             before_cache = len(worker_requests)
             cache = page.evaluate("""async()=>{const entry={...currentMediaList[0]};await FrontierMediaCrypto.prepareCatalog([entry]);
                 const one=await (await fetch(entry.url,{headers:{Range:'bytes=0-31'}})).arrayBuffer();
@@ -201,8 +315,8 @@ def run(args):
                 return {same:[...new Uint8Array(one)].join() === [...new Uint8Array(two)].join(),bytes:two.byteLength};}""")
             assert cache == {'same': True, 'bytes': 32}, cache
             proof['cache_reads'] = cache
-            assert len(worker_requests) == before_cache, worker_requests[before_cache:]
-            proof['cache_worker_network_requests'] = worker_requests[before_cache:]
+            assert len(worker_requests) == before_cache, 'unexpected worker request on warm read'
+            proof['cache_worker_network_requests'] = len(worker_requests) - before_cache
             proof['initial_worker_network_requests'] = before_cache
             proof['cipher_cache_reuse_verified'] = True
             page.screenshot(path=str(output / 'encrypted-queue.png'), full_page=True)
@@ -218,36 +332,63 @@ def run(args):
             proof['cross_page_cache'] = {'fresh_key_requests': len(key_requests) - before_keys,
                                          'ciphertext_requests': len(worker_requests) - before_cache}
             revisit.close()
-            admin = context.new_page()
-            admin.goto(base + '/api/v1/media/admin/', wait_until='networkidle')
-            hidden_path = folder + '/' + tracks[0]['name']
+            # Hiding affects discovery. The same active object remains playable
+            # at a known address, with a fresh decision even on a warm read.
+            def listed(include_hidden):
+                return page.evaluate("""async ({parent,name,include_hidden})=>{
+                    const params=new URLSearchParams({media_type:'music',path:parent});
+                    if(include_hidden)params.set('include_hidden','true');
+                    const response=await fetch('/api/v1/media/catalog/categories?'+params);
+                    if(!response.ok)throw Error('category discovery unavailable');
+                    return (await response.json()).entries.some(entry=>entry.name===name);
+                }""", {'parent': parent, 'name': name, 'include_hidden': include_hidden})
+            assert listed(False), 'test album missing before hide'
             hidden_applied = False
             try:
                 admin.evaluate("""async path=>await api('/api/v1/media/admin/hide',{
                     method:'POST',headers:requestHeaders(),body:JSON.stringify({paths:[path],hidden:true})})""", folder)
                 hidden_applied = True
-                denied = page.evaluate("""async()=>{
-                    try {const response=await fetch(currentMediaList[0].url,{headers:{Range:'bytes=0-31'}});
-                        const {value}=await response.body.getReader().read();return {delivered:value?.byteLength||0,rejected:false};
-                    } catch(error) {return {delivered:0,rejected:true};}
+                assert not listed(False) and listed(True), 'hidden album discovery inconsistent'
+                before_keys = len(key_statuses)
+                data = page.evaluate("""async()=>{
+                    const r=await fetch(currentMediaList[0].url,{headers:{Range:'bytes=0-31'}});
+                    if(r.status!==206)throw Error('known address unavailable');
+                    return [...new Uint8Array(await r.arrayBuffer())];
                 }""")
-                assert denied == {'delivered': 0, 'rejected': True}, denied
-                proof['warm_cache_hidden_source_denied'] = denied
+                assert bytes(data) == tracks[0]['bytes'][:32] and 200 in key_statuses[before_keys:]
+                proof['hidden_exact_address_reauthorized'] = True
             finally:
                 if hidden_applied:
                     admin.evaluate("""async path=>await api('/api/v1/media/admin/hide',{
                         method:'POST',headers:requestHeaders(),body:JSON.stringify({paths:[path],hidden:false})})""", folder)
-                admin.close()
-            page.evaluate('path=>FrontierMediaCrypto.resetFault(path)', hidden_path)
-            recovered = page.evaluate("""async()=>{
-                const r=await fetch(currentMediaList[0].url,{headers:{Range:'bytes=0-31'}});
-                return {status:r.status,bytes:(await r.arrayBuffer()).byteLength};}
-            """)
-            assert recovered == {'status': 206, 'bytes': 32}, recovered
-            proof['explicit_retry_after_unhide'] = recovered
+            assert listed(False), 'album missing after unhide'
+
+            # Remove only this run's generated file by its original identity.
+            # A previously cached ciphertext chunk cannot bypass revocation.
+            target = next(item for item in tree['items'] if item['path'] == folder + '/' + tracks[0]['name'])
+            deleted = admin.evaluate("""async target=>await api('/api/v1/media/admin/delete',{
+                method:'POST',headers:requestHeaders(),body:JSON.stringify({targets:[target]})})""",
+                {'path': target['path'], 'resource_id': target['media_id']})
+            item, = deleted['items']
+            assert item['state'] == 'deleted' and item['resource_id'] == target['media_id']
+            before_keys = len(key_statuses)
+            denied = page.evaluate("""async()=>{
+                try {
+                    const response=await fetch(currentMediaList[0].url,{headers:{Range:'bytes=0-31'}});
+                    if(response.status===503)return true;
+                    await response.body.getReader().read();
+                    return false;
+                } catch(error) {return true;}
+            }""")
+            assert denied and 503 in key_statuses[before_keys:], 'deleted source remained readable from cache'
+            proof['warm_cache_deleted_source_denied'] = True
+            assert grant_sources == {(uploaded['member_id'], expected_transport)}, 'unexpected source owner or transport'
+            proof['relay_verified'] = args.site == 'relay'
+            assert errors == [], errors
             proof['passed'] = True
+            print('PASS:', expected_transport, 'encrypted queue, original artwork, warm reads, hidden and deleted tracks')
         except Exception as error:
-            proof['error'] = str(error)
+            proof['error'] = type(error).__name__
             try:
                 proof['failure_state'] = page.evaluate("""() => ({index:typeof currentIndex==='undefined'?null:currentIndex,
                     status:window.frontierCloudContinuousAudio?.status(), notice:typeof art==='undefined'?null:art?.notice?.show,
@@ -256,23 +397,27 @@ def run(args):
                     tracks:typeof currentMediaList==='undefined'?null:currentMediaList.map(t=>({title:t.title,type:t.type,path:t.media_path}))})""")
                 page.screenshot(path=str(output / 'failure.png'), full_page=True)
             except Exception as diagnostic_error:
-                proof['diagnostic_error'] = str(diagnostic_error)
+                proof['diagnostic_error'] = type(diagnostic_error).__name__
             raise
         finally:
-            proof['console'] = messages
             proof['request_failures'] = failures
             browser.close()
             (output / 'evidence.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2), encoding='utf-8')
             if fixture:
-                Path(args.fleet).with_name('encrypted-queue-result.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2), encoding='utf-8')
+                private_json(Path(args.fleet).with_name('encrypted-queue-result.json'), proof)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fleet')
-    parser.add_argument('--base-url', default='http://127.0.0.1:18080')
-    parser.add_argument('--site', choices=('primary', 'relay'), default='relay')
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--fleet')
+    target.add_argument('--base-url')
+    parser.add_argument('--site', choices=('primary', 'relay'), help='defaults to Relay for a fleet and primary otherwise')
+    parser.add_argument('--member-id', help='exact fixture destination for multi-member fleets')
     parser.add_argument('--audio', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--starve-artwork', action='store_true', help='Disable idle callbacks while category covers and player transitions are exercised')
-    run(parser.parse_args())
+    arguments = parser.parse_args()
+    if arguments.site is None:
+        arguments.site = 'relay' if arguments.fleet else 'primary'
+    run(arguments)
