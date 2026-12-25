@@ -7,6 +7,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class StorageDeploymentContract(unittest.TestCase):
+    def test_builtin_http_edge_is_private_and_initialized_by_either_image(self):
+        root = '/run/frontiercloud-edge'
+        for name in ('Dockerfile', 'Dockerfile.gin', 'ci/Dockerfile.web', 'nginx/Dockerfile'):
+            with self.subTest(dockerfile=name):
+                self.assertIn('install -d -m 0750 -o 10001 -g 10001 ' + root,
+                              (ROOT / name).read_text(encoding='utf-8'))
+        compose = (ROOT / 'docker-compose.yaml').read_text(encoding='utf-8')
+        self.assertIn('HTTP_ADDR: unix:' + root + '/web.sock', compose)
+        self.assertEqual(compose.count('web_edge:' + root), 2)
+        self.assertIn('web_edge:' + root + ':ro', compose.split('  nginx:', 1)[1])
+        self.assertNotIn(root, (ROOT / 'docker-compose.storage.yaml').read_text(encoding='utf-8'))
+        nginx = (ROOT / 'nginx/nginx.conf').read_text(encoding='utf-8')
+        self.assertIn('server unix:' + root + '/web.sock;', nginx)
+        self.assertNotIn('server web:8000', nginx)
+
     def test_built_and_published_web_images_declare_the_same_tls_topology(self):
         for name in ("Dockerfile.gin", "ci/Dockerfile.web", "nginx/Dockerfile"):
             with self.subTest(dockerfile=name):

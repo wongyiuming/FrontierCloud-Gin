@@ -8,7 +8,10 @@ starting implementation and RN retirement are dated historical findings. Current
 operations are in [Automatic node TLS](storage-certificate-control.md),
 [migration](automatic-tls-migration.md) and [staging status](staging-cd.md).
 
-## Actual starting implementation
+## Historical starting implementation
+
+This section records the original baseline. The [current deployment](compose-rebuild.md)
+uses a private Unix socket between Nginx and Web.
 
 Business `docker-compose.yaml` and `docker-compose.gin.yaml` terminate TLS in
 Nginx. Web is a private HTTP listener on 8000. The Nginx entrypoint chooses static HTTP or HTTPS
@@ -54,7 +57,7 @@ leave real deployment and acceptance paths inconsistent.
   to the authenticated node identity. Storage HTTP-01 occupies host 80 only
   during validation; Relay never publishes host 443. Both profiles release 80
   after validation. No port remapping may bypass the Direct 443 policy.
-  Private business HTTP remains private 8000; STUN is a separate UDP protocol.
+  Business HTTP stays private to the edge socket. STUN uses a separate UDP transport.
 - Storage retains Go TLS termination and online certificate rotation. Business
   retains Nginx. Only the edge may execute fixed local configuration validation
   and reload commands. No host service installation or Web Docker access.

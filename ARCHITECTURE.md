@@ -533,6 +533,15 @@ Go obtains, validates and renews certificates; bootstrap exposes no plaintext
 business while waiting for issuance. Published HTTPS must be verified before
 reporting TLS ready or generating a five-minute storage pairing package.
 
+In the business Compose project only Nginx and Web share the `web_edge`
+volume. Web serves HTTP on `/run/frontiercloud-edge/web.sock`. Nginx mounts
+the volume read-only and terminates public TLS. Only requests received on
+that listener can use the built-in edge's trust. They still require a valid
+client IP and a single HTTPS forwarding assertion for secure operations.
+External TCP proxies require their own explicit ingress CIDRs. A private
+address or the general client-IP trust list does not confer this authority.
+Standalone TCP listeners and storage TLS remain separate.
+
 Master public HTTP(S) is IPv4 by default. The opt-in dual-stack deployment
 publishes TCP 80 and 443 through the same Nginx edge and a separate IPv6-capable
 bridge. IPv6 reaches that edge natively so client-IP policy sees the original

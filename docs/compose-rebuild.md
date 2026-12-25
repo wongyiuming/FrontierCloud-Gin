@@ -19,6 +19,23 @@ every storage node. Use the same Compose files as a new installation.
 
 For rollback, restore the previous pinned deployment and its original data.
 
+## Master Web connection
+
+Use the matching Compose file, Web and Nginx images together. The private
+`web_edge` volume contains only the running listener. Exclude it from data
+backups and never share it across projects. The directory belongs to UID and
+GID 10001 with mode 0750. Only Web writes the socket, with mode 0660. Nginx
+connects through its read-only mount. No internal address registration is
+required after Web or Nginx recreation.
+
+If Nginx returns 502, check `docker compose ps`, both service logs and
+`docker compose exec web stat /run/frontiercloud-edge/web.sock`. Check the
+two containers have the same project volume. A second Web process cannot
+take the active socket. Stop duplicate writers before restarting the service.
+If HTTPS login succeeds but the media tree returns 403, check the matching
+edge configuration, Host, client IP and forwarded protocol. Do not expand
+trust to the Docker address pool. Verify an actual upload, guest playback
+and authorized Range read before reopening writes.
 
 ## Identify SQL differences before restoring
 
