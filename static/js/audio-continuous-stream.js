@@ -167,7 +167,7 @@
         art._syncTime?.();
         art._syncBuffered?.();
         if (art.playing) startLyricClock();
-        if (skipped > 0) showNotice(`已跳过 ${skipped} 首连续流不兼容曲目`);
+        if (skipped > 0) showNotice(`Skipped ${skipped} incompatible ${skipped === 1 ? 'track' : 'tracks'}.`);
     }
 
     function waitForEvent(target, success, failure, signal, start) {
@@ -577,7 +577,12 @@
 
             let response;
             try {
-                const headers = seek?.rangeStart > 0 ? {Range: `bytes=${seek.rangeStart}-`} : undefined;
+                let headers = seek?.rangeStart > 0 ? {Range: `bytes=${seek.rangeStart}-`} : undefined;
+                // This hint stays on the virtual request. The worker decides
+                // whether the owning page still has a matching audio grant.
+                if (media.encryption && media.source_identity_version === 1 && media.url.startsWith('/__fc_media/')) {
+                    headers = {...headers, 'X-Fc-Audio-Playback': '1'};
+                }
                 response = await fetch(media.url, {
                     credentials: 'same-origin', headers, signal: this.fetchController.signal,
                 });
@@ -664,14 +669,7 @@
                         segment.pendingSeekLocal = null;
                         art._syncTime?.();
                         art._syncBuffered?.();
-                        if (this.resumeAfterSeek) {
-                            Promise.resolve(art.play()).catch(error => {
-                                if (this.closed || session !== this || error?.name === 'AbortError') return;
-                                art.notice.show = error?.name === 'NotAllowedError'
-                                    ? '浏览器暂停了自动播放，请点击播放继续'
-                                    : '播放失败，请重试';
-                            });
-                        }
+                        if (this.resumeAfterSeek) void art.play();
                         break;
                     }
                 }
@@ -816,14 +814,34 @@
         }
 
         fail(error) {
-            if (this.closed || session !== this) return;
+            if (this.closed || session !== this || this.blockedError) return;
             const media = currentMediaList?.[currentIndex];
             if (media?.encryption || (this.sourceBuffer && this.segments.length)) {
                 window.FrontierMediaCrypto?.preloadAudio?.();
                 // Keep the current media session and unfinished business track.
                 // Decoder/state errors are not transport retries or auto-next.
                 this.blockedError = {name: error?.name || 'Error', message: String(error?.message || error)};
-                if (media?.encryption && art) art.notice.show = this.blockedError.message;
+                // Lookahead can fail while the current track still plays.
+                // Keep the diagnostic private and wait for actual starvation.
+                const video = art.video;
+                const notifyIfStopped = () => {
+                    if (session !== this || this.closed) return;
+                    if (!video.error) {
+                        if (video.readyState >= 3) return;
+                        // Initial append and buffered seeks can temporarily drop
+                        // below HAVE_CURRENT_DATA. A stalled decoder with only
+                        // the current frame may still report a buffered tail.
+                        if (video.seeking || video.readyState < 2) {
+                            const ranges = video.buffered;
+                            for (let i = 0; i < ranges?.length; i++) {
+                                if (ranges.start(i) <= video.currentTime && video.currentTime < ranges.end(i)) return;
+                            }
+                        }
+                    }
+                    art.showPlaybackStop();
+                };
+                video.addEventListener('waiting', notifyIfStopped, {signal: this.fetchController.signal});
+                notifyIfStopped();
                 console.warn('FrontierCloud audio pipeline held', this.blockedError);
                 return;
             }
@@ -831,9 +849,6 @@
             this.stop();
             if (!media) return;
             legacy.initPlayer(media, index);
-            window.setTimeout(() => {
-                if (art) art.notice.show = '连续流初始化失败，已回退单曲播放';
-            }, 0);
             console.warn('FrontierCloud continuous audio fallback', error);
         }
 
@@ -892,7 +907,7 @@
         const next = new ContinuousAudioSession(index, options);
         session = next;
         const media = currentMediaList[index];
-        const sequence = ++playerSwitchSequence;
+        ++playerSwitchSequence;
         currentIndex = index;
 
         if (art) {
@@ -910,14 +925,7 @@
         next.player = art;
         if (!options.preserveBusinessState) activateBusinessTrack(index);
 
-        if (!next.initialSeek) {
-            Promise.resolve(art.play()).catch(error => {
-                if (sequence !== playerSwitchSequence || error?.name === 'AbortError') return;
-                art.notice.show = error?.name === 'NotAllowedError'
-                    ? '浏览器暂停了自动播放，请点击播放继续'
-                    : '播放失败，请重试';
-            });
-        }
+        if (!next.initialSeek) void art.play();
         try {
             await next.start();
         } catch (error) {
@@ -936,7 +944,7 @@
             session?.stop();
             legacy.initPlayer(media, index);
             if (browserSupportsContinuousAudio() && media?.type === 'audio') {
-                window.setTimeout(() => showNotice('该曲目仅支持单曲播放，自动续播将跳过'), 0);
+                showNotice('Single-track playback only. This track will be skipped in continuous playback.');
             }
             return;
         }

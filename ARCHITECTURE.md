@@ -154,6 +154,13 @@ placement still bind the grant. A changed origin or unacknowledged policy
 cannot inherit a grant. An uncached read waits for its original transport.
 Upload admission and Admin download authorization have separate requirements.
 
+Only the owning public page's sealed audio MSE player may reuse cached
+ciphertext without contacting the Master or owner. The file identity must
+match a still-valid playback grant. Expiry, known invalidation or an identity
+change requires fresh authorization. After server-side revocation, cached
+audio may still play until the page learns of the change or the grant expires.
+The worker keeps at most 32 MiB in memory for up to five minutes per chunk.
+
 ## 5. Managed media mutation
 
 Managed filesystem paths and database metadata form one business object lifecycle. Direct filesystem changes are not a supported substitute for FrontierCloud mutations.

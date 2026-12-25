@@ -32,14 +32,39 @@ let outageUntil = 0;
 const baseline = process.argv.includes('--baseline');
 const tracks = (manual ? ['08','07'] : ['07','08']).map(id => ({type:'audio',title:id,media_id:id,resource_id:id,media_path:`music/test/${id}.mp3`,url:`/api/v1/media/stream?id=${id}`,cover:'',has_lyrics:false}));
 const sealed = process.argv.includes('--sealed');
+const warmSwitch = process.argv.includes('--warm-switch');
+const transport = option('--transport') || 'Direct';
+assert(['Direct', 'Relay', 'Local'].includes(transport));
+if (warmSwitch) {
+    assert(sealed && !rapid, 'Use --silent --sealed --warm-switch');
+    silence['07'] = silentFrames(7000);
+}
 const soak = process.argv.includes('--soak');
 const recover = process.argv.includes('--recover');
 const corrupt = process.argv.includes('--corrupt');
+const nativeFailure = process.argv.includes('--native-failure');
+const nativeReconnect = process.argv.includes('--native-reconnect');
+const native = nativeReconnect || nativeFailure;
+const lookaheadFailure = process.argv.includes('--lookahead-failure');
+let denyLookahead = lookaheadFailure;
+if (lookaheadFailure) {
+    assert(silent && !(native || sealed || rapid || manual || disconnect || stall || baseline || noPrune),
+        'Use --silent --lookahead-failure alone');
+}
+let keepOffline = nativeFailure;
+let rejectedRanges = 0;
+if (native) {
+    assert(silent && !(sealed || warmSwitch || recover || corrupt || soak || rapid || manual || disconnect ||
+        stall || baseline || noPrune || nativeFailure && nativeReconnect),
+        'Use --silent and one native playback scenario');
+    silence['07'] = silentFrames(10089);
+}
 if (recover || corrupt) assert(sealed && !soak && !rapid && recover !== corrupt, 'Use one sealed fault scenario at a time');
+if (warmSwitch) assert(!recover && !corrupt && !soak, 'Run warm switching separately from endurance and fault tests');
 if (soak) assert(sealed && !rapid, 'The endurance run requires --silent --sealed');
 if (sealed) assert(silent && !manual && !stall && !disconnect && !baseline, 'Use --silent --sealed without other fault modes');
 const fixture = sealed ? await (await import('./audio_sealed_fixture.mjs')).sealedFixture(tracks, silence,
-    option('--openssl') || 'openssl', {recover, corrupt}) : null;
+    option('--openssl') || 'openssl', {recover, corrupt, transport}) : null;
 let html = fs.readFileSync(root+'/static/media/audio-player.html','utf8');
 if (sealed) html = html.replace('<script src="{{PLAYER_JS_URL}}">',
     '<script src="/static/js/media-crypto-common.js"></script><script src="/static/js/media-crypto.js"></script><script src="{{PLAYER_JS_URL}}">');
@@ -50,8 +75,22 @@ const requests = [];
 const server = sealed ? https.createServer(fixture.tls) : http.createServer();
 server.on('request', (req,res) => {
     const url = new URL(req.url,'http://localhost');
+    if (sealed && transport !== 'Direct' && url.pathname.startsWith(fixture.prefix)) {
+        fixture.serveBytes(req, res);
+        return;
+    }
     if (sealed && url.pathname.startsWith('/api/v1/media/crypto/')) {
-        fixture.api(req, res).catch(error => { console.error(error.message); res.destroy(); });
+        if (warmSwitch && fixture.stats.offline) {
+            fixture.stats.blockedAuth++;
+            res.writeHead(503).end('{}');
+            return;
+        }
+        const reply = () => fixture.api(req, res).catch(error => {
+            if (!req.aborted) console.error(error.message);
+            res.destroy();
+        });
+        if (warmSwitch && url.pathname.endsWith('/key')) setTimeout(reply, 300);
+        else reply();
         return;
     }
     if (sealed && ['/media-crypto-sw.js', '/static/js/media-crypto.js', '/static/js/media-crypto-common.js'].includes(url.pathname)) {
@@ -66,6 +105,25 @@ server.on('request', (req,res) => {
         const size = silent ? silence[id].length : fs.statSync(file).size;
         const start = Number(/^bytes=(\d+)-$/.exec(req.headers.range || '')?.[1] || 0);
         requests.push({id,start});
+        if (denyLookahead && id === '08') {
+            res.writeHead(403).end();
+            return;
+        }
+        // Keep the initial request open with enough real MP3 frames to start
+        // playing. Seeking outside this prefix forces a native range request.
+        if (native && id === '07' && requests.length === 1) {
+            res.writeHead(206, {'Content-Type':'audio/mpeg','Content-Length':size,'Cache-Control':'no-store',
+                'Accept-Ranges':'bytes','Content-Range':`bytes 0-${size-1}/${size}`});
+            res.write(silence[id].subarray(0, 1048576));
+            return;
+        }
+        if (native && id === '07' && start && (!rejectedRanges || keepOffline)) {
+            rejectedRanges++;
+            // Count any unexpected third attempt without feeding a retry loop.
+            if (rejectedRanges > 2) return;
+            res.writeHead(503).end('temporary outage');
+            return;
+        }
         if (disconnect && id === '08' && interrupted && Date.now() < outageUntil) {
             res.writeHead(503); res.end('temporary outage'); return;
         }
@@ -111,6 +169,33 @@ try {
     page.on('crash', () => errors.push('renderer crashed'));
     page.on('console',message => {if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text());});
     page.on('pageerror',error => errors.push(error.message));
+    // Capture text writes before startup. A later 'playing' event can clear a
+    // notice in the same turn, before polling the visible DOM would see it.
+    await page.addInitScript(() => {
+        window.playbackNotices = [];
+        new MutationObserver(records => {
+            for (const record of records) {
+                if (!record.target.matches?.('.art-notice')) continue;
+                for (const node of record.addedNodes) {
+                    if (node.textContent) window.playbackNotices.push(node.textContent);
+                }
+            }
+        }).observe(document, {childList: true, subtree: true});
+    });
+    const retryNotice = 'Playback stopped. Select the track to retry.';
+    async function checkNotices() {
+        const notices = await page.evaluate(() => window.playbackNotices);
+        if (!baseline) {
+            assert.deepEqual(notices, corrupt || nativeFailure || lookaheadFailure ? [retryNotice] : [],
+                'playback must recover without transient notices');
+            assert(await page.locator('.art-notice').evaluate(node => node.hidden && !node.textContent),
+                'successful playback must clear any previous notice');
+        }
+        return notices;
+    }
+    // Keep the object binding on embedded browsers without URLSearchParams.size.
+    if (warmSwitch) await page.addInitScript(() => { delete URLSearchParams.prototype.size; });
+    if (native) await page.addInitScript(() => { delete window.MediaSource; });
     await page.goto(`${sealed ? 'https' : 'http'}://127.0.0.1:${server.address().port}/`,{waitUntil:'domcontentloaded'});
     if (corrupt) {
         await page.waitForFunction(() => window.frontierCloudContinuousAudio?.status().pipeline_error);
@@ -119,6 +204,9 @@ try {
         assert(await page.evaluate(() => currentIndex === 0 && !art.video.buffered.length &&
             !!window.FrontierMediaCrypto.failureFor(currentMediaList[0].url)), 'bad tag must stop before any bytes are exposed');
         assert(errors.some(value => value.includes('audio pipeline held')));
+        const notice = page.locator('.art-notice');
+        assert(await notice.isVisible(), 'a terminal fault requires an actionable notice');
+        assert.equal(await notice.textContent(), retryNotice, 'do not expose raw errors to the listener');
         await page.evaluate(() => selectMedia(0));
     }
     try {
@@ -134,7 +222,128 @@ try {
         await page.waitForFunction(() => currentIndex === 0 && art.video.currentTime > 0.05 && !art.video.paused);
     }
     await page.evaluate(() => { window.initialVideo = art.video; window.initialSource = art.video.currentSrc; });
-    if (soak) {
+    if (lookaheadFailure) {
+        await page.waitForFunction(() => art.video.buffered.length && art.video.buffered.end(0) > 20);
+        await page.evaluate(() => { art.currentTime = 18; });
+        await page.waitForFunction(() => window.frontierCloudContinuousAudio.status().pipeline_error);
+        for (const target of [5, 30, 2, 34, 37.5]) {
+            await page.evaluate(time => { art.currentTime = time; }, target);
+            await page.waitForFunction(time => !art.video.seeking && art.video.readyState >= 3 &&
+                art.video.currentTime >= time && art.video.currentTime < time + 1, target);
+        }
+        assert.deepEqual(await page.evaluate(() => window.playbackNotices), [], 'buffered seeks must stay silent');
+        await page.waitForFunction(() => window.playbackNotices.length > 0);
+        const stopped = await page.evaluate(() => ({time: art.video.currentTime, ready: art.video.readyState,
+            index: currentIndex, notice: art.notice.show}));
+        assert(stopped.time > 38 && stopped.ready < 3 && stopped.index === 0);
+        assert.equal(stopped.notice, retryNotice);
+        denyLookahead = false;
+        await page.evaluate(() => selectMedia(1));
+        await page.waitForFunction(() => currentIndex === 1 && art.video.currentTime > 0.05 && !art.video.paused);
+        assert.deepEqual(errors.filter(value => !value.includes('audio pipeline held') &&
+            !/^Failed to load resource:.*403/.test(value)), []);
+        console.log(JSON.stringify({lookaheadFailure, stopped, notices:await checkNotices()}));
+    } else if (native) {
+        await page.waitForFunction(() => art.video.currentTime > 1 && !art.video.paused);
+        await page.evaluate(() => {
+            window.nativeEvents = [];
+            for (const name of ['error', 'loadedmetadata', 'playing']) {
+                art.video.addEventListener(name, () => {
+                    nativeEvents.push({name, time:art.video.currentTime, code:art.video.error?.code});
+                }, true);
+            }
+        });
+        await page.evaluate(() => { art.video.currentTime = 120; });
+        if (nativeFailure) {
+            await page.waitForFunction(() => nativeEvents.filter(event => event.name === 'error').length >= 2);
+            // Give an unintended retry a chance to reach the endpoint.
+            await page.waitForTimeout(300);
+            const notice = page.locator('.art-notice');
+            assert(await notice.isVisible());
+            assert.equal(await notice.textContent(), retryNotice);
+            assert.equal(rejectedRanges, 2, 'stop after one unsuccessful reconnect');
+            keepOffline = false;
+            await page.evaluate(() => selectMedia(0));
+            await page.waitForFunction(() => nativeEvents.some(event => event.name === 'playing')
+                && art.video.currentTime > 0.1 && !art.video.paused && !art.video.error);
+        } else {
+            await page.waitForFunction(() => nativeEvents.some(event => event.name === 'playing')
+                && art.video.currentTime > nativeEvents[0].time + 0.1 && !art.video.paused, null, {timeout:15000});
+        }
+        const events = await page.evaluate(() => nativeEvents);
+        assert.equal(events[0].name, 'error');
+        assert.deepEqual(events.filter(event => event.name === 'error').map(event => event.code),
+            nativeFailure ? [2, 2] : [2], 'expect native network errors only');
+        assert(Math.abs(events[0].time - 120) < 0.1);
+        assert(events.some(event => event.name === 'loadedmetadata'));
+        if (!nativeFailure) assert(events.find(event => event.name === 'playing').time >= events[0].time - 0.05,
+            'resume at the saved position');
+        assert(await page.evaluate(() => art.video === initialVideo && currentIndex === 0 && !art.video.error
+            && !frontierCloudContinuousAudio.status().active));
+        assert.equal(rejectedRanges, nativeFailure ? 2 : 1);
+        assert(requests.filter(request => request.id === '07').length >= 3);
+        assert.deepEqual(errors.filter(message => !/^Failed to load resource:.*(?:503|net::ERR_)/.test(message)), []);
+        console.log(JSON.stringify({nativeReconnect, nativeFailure, events, requests, notices:await checkNotices()}));
+    } else if (warmSwitch) {
+        for (let i = 0; i < 120 && !fixture.ready(); i++) await page.waitForTimeout(100);
+        assert(fixture.ready(), 'current and next ciphertext must be acquired before switching');
+        await page.waitForTimeout(300);
+        fixture.stats.offline = true;
+        fixture.stats.blockedAuth = 0;
+        const before = {...fixture.stats};
+        const switchTrack = action => page.evaluate(async action => {
+            const audio = art.video;
+            const original = SourceBuffer.prototype.appendBuffer;
+            const get = window.fetch;
+            let completed = 0, firstAppend, keysAtAppend;
+            window.fetch = async function (input, init) {
+                const result = await get.call(this, input, init);
+                if (String(input).endsWith('/crypto/key')) ++completed;
+                return result;
+            };
+            const start = performance.now();
+            SourceBuffer.prototype.appendBuffer = function (data) {
+                if (firstAppend === undefined) {
+                    firstAppend = performance.now() - start;
+                    keysAtAppend = completed;
+                }
+                return original.call(this, data);
+            };
+            try {
+                const playing = new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => reject(new Error('warm switch stalled')), 5000);
+                    audio.addEventListener('playing', () => {
+                        clearTimeout(timer);
+                        resolve(performance.now() - start);
+                    }, {once:true});
+                });
+                if (action === 'next') playNext();
+                else if (action === 'previous') playPrev();
+                else document.querySelector('#mediaList .media-item[data-index="1"]').click();
+                const playingMs = await playing;
+                return {firstAppend, playingMs, keysAtAppend, index:currentIndex};
+            } finally {
+                window.fetch = get;
+                SourceBuffer.prototype.appendBuffer = original;
+            }
+        }, action);
+        const switches = [];
+        for (const [action, expected] of [['next', 1], ['previous', 0], ['playlist', 1]]) {
+            const timing = await switchTrack(action);
+            assert.equal(timing.index, expected);
+            assert(timing.firstAppend >= 0 && timing.firstAppend <= timing.playingMs);
+            assert.equal(timing.keysAtAppend, 0);
+            await page.waitForFunction(index => currentIndex === index && art.video.currentTime > 0.1
+                && !art.video.paused && !art.video.error, expected);
+            switches.push({action, ...timing});
+        }
+        console.log(JSON.stringify({transport, switches, before, after:fixture.stats, notices:await checkNotices()}));
+        assert.equal(requests.length, 0, 'sealed audio cannot fall back to legacy reads');
+        assert.equal(before.reads, before.chunks, 'each cold owner range must be read just once');
+        assert.equal(fixture.stats.misses, 0, 'a warm switch must not read the offline owner');
+        assert.equal(fixture.stats.blockedAuth, 0, 'a hot switch must not contact the Master for credentials');
+        assert.deepEqual(errors, []);
+    } else if (soak) {
         // Let the decoder drive real track transitions across the cache TTL.
         await page.evaluate(() => { art.video.playbackRate = 4; });
         const started = Date.now();
@@ -155,7 +364,7 @@ try {
         }
         assert(transitions >= 6 && last > 950 && fixture.stats.reads > fixture.stats.chunks);
         assert.deepEqual(errors, []);
-        console.log(JSON.stringify({elapsed:Date.now()-started, transitions, last, owner:fixture.stats}));
+        console.log(JSON.stringify({elapsed:Date.now()-started, transitions, last, owner:fixture.stats, notices:await checkNotices()}));
     } else await verifyPlayback();
 
     async function verifyPlayback() {
@@ -166,6 +375,13 @@ try {
                 decodeURIComponent(track.url).includes('/@sealed/') && !decodeURIComponent(track.url).includes(track.media_path))));
             fixture.stats.offline = true;
             fixture.stats.grantsBeforeOffline = fixture.stats.grants;
+            // Keep track two outside the MSE lookahead until the grant
+            // expires. Its first foreground renewal must recover from a 503.
+            if (recover) {
+                await page.evaluate(() => art.video.pause());
+                await page.waitForTimeout(13200);
+                await page.evaluate(() => art.video.play());
+            }
         }
         let state;
         const hold = [];
@@ -184,15 +400,21 @@ try {
             }
             if (state.index === (manual ? 0 : 1) && (state.warnings.some(Boolean) || state.state.active_segment?.end !== null)) break;
         }
-        const result = {mode:{baseline,noPrune,manual,disconnect,stall,rapid,silent,sealed,recover,corrupt},state,hold,errors,requests,owner:fixture?.stats};
+        const result = {mode:{baseline,noPrune,manual,disconnect,stall,rapid,silent,sealed,recover,corrupt},
+            state,hold,errors,requests,owner:fixture?.stats,notices:await checkNotices()};
         if (sealed) {
             assert.equal(requests.length, 0, 'sealed audio cannot fall back to legacy reads');
             assert.equal(fixture.stats.misses, 0, 'no owner reads during warm playback');
-            assert(fixture.stats.grants > fixture.stats.grantsBeforeOffline, 'cached playback still renews authorization');
             if (recover) {
+                assert(fixture.stats.grants > fixture.stats.grantsBeforeOffline, 'renew an expiring grant before using cached chunks');
                 assert.equal(fixture.stats.interruptions, 1);
                 assert.equal(fixture.stats.temporaryDenials, 1);
-                assert(state.retry.resume_count >= 2, 'the same session must recover both failed reads');
+                assert(state.retry.resume_count >= 1, 'the interrupted body must resume in the same session');
+                // A grant renewal can fail before the worker sends response
+                // headers (request retry) or while streaming a later chunk.
+                assert(state.retry.retry_count + state.retry.resume_count >= 2, 'both failures must be recovered');
+            } else {
+                assert.equal(fixture.stats.grants, fixture.stats.grantsBeforeOffline, 'valid cached playback needs no new grant');
             }
         }
         if (baseline && !noPrune && !manual) {

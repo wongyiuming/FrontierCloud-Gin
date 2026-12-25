@@ -162,19 +162,13 @@ class FrontierMediaPlayer {
         this.video.addEventListener('durationchange', () => this._syncTime());
         this.video.addEventListener('progress', () => this._syncBuffered());
         this.video.addEventListener('volumechange', () => this._syncVolume());
-        this.video.addEventListener('error', () => {
-            this.loading.show = false;
-            this.mask.show = true;
-            this.controls.show = true;
-            this.notice.show = '播放失败，请重试';
-        });
         document.addEventListener('fullscreenchange', () => this._syncFullscreenState());
     }
 
     _bindControls() {
         const togglePlayback = event => {
             event?.stopPropagation();
-            if (this.video.paused || this.video.ended) this.play().catch(error => this._showPlayError(error));
+            if (this.video.paused || this.video.ended) void this.play();
             else this.pause();
         };
         this.playButton.addEventListener('click', togglePlayback);
@@ -250,12 +244,12 @@ class FrontierMediaPlayer {
         return this;
     }
 
-    _showPlayError(error) {
-        if (error?.name === 'AbortError') return;
-        this.notice.show = error?.name === 'NotAllowedError'
-            ? '浏览器暂停了自动播放，请点击播放继续' : '播放失败，请重试';
+    showPlaybackStop(needsGesture = false) {
+        this.loading.show = false;
         this.mask.show = true;
         this.controls.show = true;
+        const message = needsGesture ? 'Tap Play to start.' : 'Playback stopped. Select the track to retry.';
+        if (this.notice.show !== message) this.notice.show = message;
     }
 
     _syncPlaybackUi() {
@@ -335,21 +329,36 @@ class FrontierMediaPlayer {
         this.container.classList.toggle('art-fullscreen', document.fullscreenElement === this.container);
     }
 
-    play() {
+    async play() {
         this._playRequested = true;
-        const result = this.video.play();
-        return result.catch(error => {
-            if (error?.name === 'NotAllowedError') this._playRequested = false;
-            throw error;
-        });
+        const sequence = playerSwitchSequence;
+        const pending = this.video.play();
+        this._pendingPlay = pending;
+        try {
+            await pending;
+            return this._pendingPlay === pending && sequence === playerSwitchSequence;
+        } catch (error) {
+            // A media error is handled by the source owner, including its
+            // recovery attempt. A rejected play promise must not override it.
+            if (this._pendingPlay !== pending || sequence !== playerSwitchSequence
+                || error?.name === 'AbortError' || this.video.error) return false;
+            const needsGesture = error?.name === 'NotAllowedError';
+            if (needsGesture) this._playRequested = false;
+            this.showPlaybackStop(needsGesture);
+            return false;
+        } finally {
+            if (this._pendingPlay === pending) this._pendingPlay = null;
+        }
     }
-    pause() { this._playRequested = false; this.video.pause(); }
+    pause() { this._pendingPlay = null; this._playRequested = false; this.video.pause(); }
 
     get url() { return this._url; }
     set url(value) {
         const url = String(value || '');
         if (url === this._url && this.video.getAttribute('src') === url) return;
         this._url = url;
+        this._pendingPlay = null;
+        this.notice.show = false;
         this.video.src = url;
         this.video.load();
     }
@@ -799,8 +808,8 @@ async function loadInlineLyrics(media) {
 }
 
 function bindPlayerBusinessEvents() {
+    art.on('video:playing', () => { remoteRetrySequence = -1; });
     art.on('play', () => {
-        remoteRetrySequence = -1;
         if (playbackState) playbackState.lastTick = performance.now();
         if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
         startLyricClock();
@@ -821,30 +830,28 @@ function bindPlayerBusinessEvents() {
         reportValidPlayback();
     });
 
-    art.on('video:error', async () => {
+    art.on('video:error', () => {
         const media = currentMediaList[currentIndex];
         const sequence = playerSwitchSequence;
         const video = art.video;
-        if (!media?.resource_id || activeObjectUrl || !video) return;
-        if (remoteRetrySequence === sequence) {
-            art.loading.show = false;
-            art.mask.show = true;
-            art.controls.show = true;
-            art.notice.show = '媒体暂不可用，请稍后重试';
+        if (!video.error || video.error.code === 1) return;
+        art._pendingPlay = null;
+        if (!media?.resource_id || activeObjectUrl || remoteRetrySequence === sequence
+            || video.error.code === 3 || window.FrontierMediaCrypto?.failureFor?.(media.url)) {
+            art.showPlaybackStop();
             return;
         }
         remoteRetrySequence = sequence;
         const position = video.currentTime;
         const resume = art.playRequested;
+        art.loading.show = true;
+        video.addEventListener('loadedmetadata', () => {
+            if (playerSwitchSequence !== sequence || video.error) return;
+            video.currentTime = Math.min(position, Math.max(0, video.duration - 0.1));
+            if (resume && art.playRequested) void art.play();
+        }, {once: true});
         video.src = media.url;
         video.load();
-        const restore = () => {
-            if (playerSwitchSequence !== sequence) return;
-            video.currentTime = Math.min(position, Math.max(0, video.duration - 0.1));
-            if (resume) video.play().catch(() => { art.notice.show = '请点击播放继续'; });
-        };
-        video.addEventListener('loadedmetadata', restore, {once: true});
-        art.notice.show = '正在重新连接媒体';
     });
 
     art.on('video:ended', () => {
@@ -876,18 +883,16 @@ function initPlayer(media, index) {
     }
 
     if (art) {
+        art.notice.show = false;
         if (art.url !== playbackUrl) art.url = playbackUrl;
+        else if (art.video?.error) art.video.load();
         else art.currentTime = 0;
         if (previousObjectUrl) URL.revokeObjectURL(previousObjectUrl);
         art.title = middleEllipsis(media.title, 54);
-        Promise.resolve(art.play()).then(() => {
-            if (sequence !== playerSwitchSequence) return;
+        Promise.resolve(art.play()).then(started => {
+            if (started === false || sequence !== playerSwitchSequence) return;
             updateMediaSession(media);
             startLyricClock();
-        }).catch(error => {
-            if (sequence !== playerSwitchSequence || error.name === 'AbortError') return;
-            art.notice.show = error.name === 'NotAllowedError'
-                ? '浏览器暂停了自动播放，请点击播放继续' : '播放失败，请重试';
         });
         return;
     }
@@ -902,11 +907,7 @@ function initPlayer(media, index) {
     });
     bindPlayerBusinessEvents();
     updateMediaSession(media);
-    Promise.resolve(art.play()).catch(error => {
-        if (sequence !== playerSwitchSequence || error.name === 'AbortError') return;
-        art.notice.show = error.name === 'NotAllowedError'
-            ? '浏览器暂停了自动播放，请点击播放继续' : '播放失败，请重试';
-    });
+    void art.play();
 }
 
 function formatTime(seconds) {
@@ -1215,20 +1216,25 @@ function mediaIdentity(item) {
     return item?.resource_id || item?.media_id || item?.media_path || '';
 }
 
+function showCatalogUnavailable() {
+    if (currentMediaList.length) return;
+    document.getElementById('mediaList').textContent = 'Unable to load tracks. Reload the page to retry.';
+}
+
 function applyMediaCatalog(entries) {
     if (!Array.isArray(entries)) return;
     const generation = ++cryptoCatalogSequence;
     if (entries.some(media => media.encryption || media.encrypted || media.native_source) && !cryptoPreparedCatalogs.has(entries)) {
         if (!window.FrontierMediaCrypto) {
-            document.getElementById('mediaList').textContent = '浏览器解密组件未加载';
+            showCatalogUnavailable();
             return;
         }
         void window.FrontierMediaCrypto.prepareCatalog(entries).then(() => {
             if (generation !== cryptoCatalogSequence) return;
             cryptoPreparedCatalogs.add(entries);
             applyMediaCatalog(entries);
-        }).catch(error => {
-            if (generation === cryptoCatalogSequence) document.getElementById('mediaList').textContent = error.message;
+        }).catch(() => {
+            if (generation === cryptoCatalogSequence) showCatalogUnavailable();
         });
         return;
     }
@@ -1256,10 +1262,8 @@ async function loadPlayerCatalog() {
     try {
         const fresh = await window.FrontierCatalogCache.fetch(config.url, config.cacheKey);
         applyMediaCatalog(fresh.entries);
-    } catch (error) {
-        if (!currentMediaList.length) {
-            document.getElementById('mediaList').innerHTML = `<li style="padding:20px;color:#ff9f9f;text-align:center;">${escapeHTML(error.message)}</li>`;
-        }
+    } catch {
+        showCatalogUnavailable();
     }
 }
 
@@ -1312,7 +1316,11 @@ function selectMedia(index) {
     const media = currentMediaList?.[index];
     if (media?.encryption || media?.encrypted || media?.native_source) {
         const mediaCrypto = window.FrontierMediaCrypto;
-        if (index !== currentIndex || !art || art.video?.error || mediaCrypto?.failureFor?.(media.url)) {
+        // Selecting healthy prefetched audio must not discard its grant. A
+        // genuine retry still clears the matching fault, even after switching away.
+        const sealedAudio = media.type === 'audio' && media.encryption && media.source_identity_version === 1;
+        if (mediaCrypto?.failureFor?.(media.url) || (index === currentIndex && art?.video?.error)
+            || (!sealedAudio && (index !== currentIndex || !art))) {
             mediaCrypto?.resetFault(media.media_path || media.path);
         }
     }
