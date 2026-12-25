@@ -13,7 +13,7 @@ on:
 
 jobs:
   promote-main:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/pre-release')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -23,6 +23,8 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const target = context.sha;
+            const base = context.ref.slice('refs/heads/'.length);
+            const expected = base === 'main' ? 'pre-release' : 'dev';
             const commit = await github.rest.repos.getCommit({ owner, repo, ref: target });
             const associated = await github.rest.repos.listPullRequestsAssociatedWithCommit({
               owner, repo, commit_sha: target, per_page: 100,
@@ -30,7 +32,7 @@ jobs:
             const pulls = Array.isArray(associated.data) ? associated.data : [];
             const sources = pulls.filter(pr =>
               pr?.merged_at && pr?.merge_commit_sha === target &&
-              pr?.base?.ref === 'main' && pr?.head?.ref && pr.head.ref !== 'main' &&
+              pr?.base?.ref === base && pr?.head?.ref === expected &&
               pr?.head?.repo?.full_name === `${owner}/${repo}` &&
               /^[0-9a-f]{40}$/.test(pr?.head?.sha || '')
             );
@@ -41,7 +43,7 @@ jobs:
             const {sha: source, ref: sourceBranch} = sources[0].head;
             const reviewed = await github.rest.repos.getCommit({ owner, repo, ref: source });
             if (reviewed.data.sha !== source || reviewed.data.commit.tree.sha !== commit.data.commit.tree.sha) {
-              core.setFailed('Native production tree differs from its reviewed source tree');
+              core.setFailed('Promoted tree differs from its reviewed source tree');
               return;
             }
             const result = await github.rest.actions.listWorkflowRuns({
@@ -55,7 +57,7 @@ jobs:
               core.setFailed('Newest exact native source push CI has not succeeded');
               return;
             }
-            core.notice(`main ${target} promotes ${sourceBranch} ${source}, CI #${newest.run_number}`);
+            core.notice(`${base} ${target} promotes ${sourceBranch} ${source}, CI #${newest.run_number}`);
 
   test-native:
     if: >-

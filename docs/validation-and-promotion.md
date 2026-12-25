@@ -114,10 +114,10 @@ The catalog rollback fault test runs against an isolated SQLite store.
    Hosted tests remain lightweight with three-minute parallel jobs. Main-only
    trusted publication builds Web and Nginx after successful reviewed source CI,
    with bounded compilation and separate credential-isolated publishing.
-4. External CD is retired. Isolated RN staging may run under its separate
-   authorization and must normally remain stopped. Record actual staging runs
-   or the missing gate explicitly. When authorized, open a same-repository source-branch PR to main,
-   require exact-source review and tree equality, and obtain merge authorization.
+4. Promote dev to pre-release by same-repository PR after successful checks.
+   Repeat [candidate acceptance](staging-cd.md) on the frozen tree. Resolve
+   blockers on dev, refreeze and retest. After explicit release confirmation,
+   promote pre-release to main. Verify exact push CI and tree equality at each step.
 5. Production requires separate authorization. On each registered host use
    Docker Compose. Verify the published digest, existing data and schema
    preparation before verified opening. Staged commands remain available.
