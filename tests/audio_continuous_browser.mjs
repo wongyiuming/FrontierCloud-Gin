@@ -32,14 +32,22 @@ let outageUntil = 0;
 const baseline = process.argv.includes('--baseline');
 const tracks = (manual ? ['08','07'] : ['07','08']).map(id => ({type:'audio',title:id,media_id:id,resource_id:id,media_path:`music/test/${id}.mp3`,url:`/api/v1/media/stream?id=${id}`,cover:'',has_lyrics:false}));
 const sealed = process.argv.includes('--sealed');
+const warmSwitch = process.argv.includes('--warm-switch');
+const transport = option('--transport') || 'Direct';
+assert(['Direct', 'Relay', 'Local'].includes(transport));
+if (warmSwitch) {
+    assert(sealed && !rapid, 'Use --silent --sealed --warm-switch');
+    silence['07'] = silentFrames(7000);
+}
 const soak = process.argv.includes('--soak');
 const recover = process.argv.includes('--recover');
 const corrupt = process.argv.includes('--corrupt');
 if (recover || corrupt) assert(sealed && !soak && !rapid && recover !== corrupt, 'Use one sealed fault scenario at a time');
+if (warmSwitch) assert(!recover && !corrupt && !soak, 'Run warm switching separately from endurance and fault tests');
 if (soak) assert(sealed && !rapid, 'The endurance run requires --silent --sealed');
 if (sealed) assert(silent && !manual && !stall && !disconnect && !baseline, 'Use --silent --sealed without other fault modes');
 const fixture = sealed ? await (await import('./audio_sealed_fixture.mjs')).sealedFixture(tracks, silence,
-    option('--openssl') || 'openssl', {recover, corrupt}) : null;
+    option('--openssl') || 'openssl', {recover, corrupt, transport}) : null;
 let html = fs.readFileSync(root+'/static/media/audio-player.html','utf8');
 if (sealed) html = html.replace('<script src="{{PLAYER_JS_URL}}">',
     '<script src="/static/js/media-crypto-common.js"></script><script src="/static/js/media-crypto.js"></script><script src="{{PLAYER_JS_URL}}">');
@@ -50,8 +58,22 @@ const requests = [];
 const server = sealed ? https.createServer(fixture.tls) : http.createServer();
 server.on('request', (req,res) => {
     const url = new URL(req.url,'http://localhost');
+    if (sealed && transport !== 'Direct' && url.pathname.startsWith(fixture.prefix)) {
+        fixture.serveBytes(req, res);
+        return;
+    }
     if (sealed && url.pathname.startsWith('/api/v1/media/crypto/')) {
-        fixture.api(req, res).catch(error => { console.error(error.message); res.destroy(); });
+        if (warmSwitch && fixture.stats.offline) {
+            fixture.stats.blockedAuth++;
+            res.writeHead(503).end('{}');
+            return;
+        }
+        const reply = () => fixture.api(req, res).catch(error => {
+            if (!req.aborted) console.error(error.message);
+            res.destroy();
+        });
+        if (warmSwitch && url.pathname.endsWith('/key')) setTimeout(reply, 300);
+        else reply();
         return;
     }
     if (sealed && ['/media-crypto-sw.js', '/static/js/media-crypto.js', '/static/js/media-crypto-common.js'].includes(url.pathname)) {
@@ -111,6 +133,8 @@ try {
     page.on('crash', () => errors.push('renderer crashed'));
     page.on('console',message => {if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text());});
     page.on('pageerror',error => errors.push(error.message));
+    // Keep the object binding on embedded browsers without URLSearchParams.size.
+    if (warmSwitch) await page.addInitScript(() => { delete URLSearchParams.prototype.size; });
     await page.goto(`${sealed ? 'https' : 'http'}://127.0.0.1:${server.address().port}/`,{waitUntil:'domcontentloaded'});
     if (corrupt) {
         await page.waitForFunction(() => window.frontierCloudContinuousAudio?.status().pipeline_error);
@@ -134,7 +158,66 @@ try {
         await page.waitForFunction(() => currentIndex === 0 && art.video.currentTime > 0.05 && !art.video.paused);
     }
     await page.evaluate(() => { window.initialVideo = art.video; window.initialSource = art.video.currentSrc; });
-    if (soak) {
+    if (warmSwitch) {
+        for (let i = 0; i < 120 && !fixture.ready(); i++) await page.waitForTimeout(100);
+        assert(fixture.ready(), 'current and next ciphertext must be acquired before switching');
+        await page.waitForTimeout(300);
+        fixture.stats.offline = true;
+        fixture.stats.blockedAuth = 0;
+        const before = {...fixture.stats};
+        const switchTrack = action => page.evaluate(async action => {
+            const audio = art.video;
+            const original = SourceBuffer.prototype.appendBuffer;
+            const get = window.fetch;
+            let completed = 0, firstAppend, keysAtAppend;
+            window.fetch = async function (input, init) {
+                const result = await get.call(this, input, init);
+                if (String(input).endsWith('/crypto/key')) ++completed;
+                return result;
+            };
+            const start = performance.now();
+            SourceBuffer.prototype.appendBuffer = function (data) {
+                if (firstAppend === undefined) {
+                    firstAppend = performance.now() - start;
+                    keysAtAppend = completed;
+                }
+                return original.call(this, data);
+            };
+            try {
+                const playing = new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => reject(new Error('warm switch stalled')), 5000);
+                    audio.addEventListener('playing', () => {
+                        clearTimeout(timer);
+                        resolve(performance.now() - start);
+                    }, {once:true});
+                });
+                if (action === 'next') playNext();
+                else if (action === 'previous') playPrev();
+                else document.querySelector('#mediaList .media-item[data-index="1"]').click();
+                const playingMs = await playing;
+                return {firstAppend, playingMs, keysAtAppend, index:currentIndex};
+            } finally {
+                window.fetch = get;
+                SourceBuffer.prototype.appendBuffer = original;
+            }
+        }, action);
+        const switches = [];
+        for (const [action, expected] of [['next', 1], ['previous', 0], ['playlist', 1]]) {
+            const timing = await switchTrack(action);
+            assert.equal(timing.index, expected);
+            assert(timing.firstAppend >= 0 && timing.firstAppend <= timing.playingMs);
+            assert.equal(timing.keysAtAppend, 0);
+            await page.waitForFunction(index => currentIndex === index && art.video.currentTime > 0.1
+                && !art.video.paused && !art.video.error, expected);
+            switches.push({action, ...timing});
+        }
+        console.log(JSON.stringify({transport, switches, before, after:fixture.stats}));
+        assert.equal(requests.length, 0, 'sealed audio cannot fall back to legacy reads');
+        assert.equal(before.reads, before.chunks, 'each cold owner range must be read just once');
+        assert.equal(fixture.stats.misses, 0, 'a warm switch must not read the offline owner');
+        assert.equal(fixture.stats.blockedAuth, 0, 'a hot switch must not contact the Master for credentials');
+        assert.deepEqual(errors, []);
+    } else if (soak) {
         // Let the decoder drive real track transitions across the cache TTL.
         await page.evaluate(() => { art.video.playbackRate = 4; });
         const started = Date.now();
@@ -166,6 +249,13 @@ try {
                 decodeURIComponent(track.url).includes('/@sealed/') && !decodeURIComponent(track.url).includes(track.media_path))));
             fixture.stats.offline = true;
             fixture.stats.grantsBeforeOffline = fixture.stats.grants;
+            // Keep track two outside the MSE lookahead until the grant
+            // expires. Its first foreground renewal must recover from a 503.
+            if (recover) {
+                await page.evaluate(() => art.video.pause());
+                await page.waitForTimeout(13200);
+                await page.evaluate(() => art.video.play());
+            }
         }
         let state;
         const hold = [];
@@ -188,11 +278,16 @@ try {
         if (sealed) {
             assert.equal(requests.length, 0, 'sealed audio cannot fall back to legacy reads');
             assert.equal(fixture.stats.misses, 0, 'no owner reads during warm playback');
-            assert(fixture.stats.grants > fixture.stats.grantsBeforeOffline, 'cached playback still renews authorization');
             if (recover) {
+                assert(fixture.stats.grants > fixture.stats.grantsBeforeOffline, 'renew an expiring grant before using cached chunks');
                 assert.equal(fixture.stats.interruptions, 1);
                 assert.equal(fixture.stats.temporaryDenials, 1);
-                assert(state.retry.resume_count >= 2, 'the same session must recover both failed reads');
+                assert(state.retry.resume_count >= 1, 'the interrupted body must resume in the same session');
+                // A grant renewal can fail before the worker sends response
+                // headers (request retry) or while streaming a later chunk.
+                assert(state.retry.retry_count + state.retry.resume_count >= 2, 'both failures must be recovered');
+            } else {
+                assert.equal(fixture.stats.grants, fixture.stats.grantsBeforeOffline, 'valid cached playback needs no new grant');
             }
         }
         if (baseline && !noPrune && !manual) {

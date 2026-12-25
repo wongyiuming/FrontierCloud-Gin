@@ -11,7 +11,7 @@ const common = globalThis.FrontierCryptoCommon;
 const {subtle} = webcrypto;
 const id = size => randomBytes(size).toString('hex');
 
-export async function sealedFixture(tracks, silence, openssl, {recover, corrupt}) {
+export async function sealedFixture(tracks, silence, openssl, {recover, corrupt, transport = 'Direct'}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-loopback-'));
     let tls;
     try {
@@ -44,15 +44,19 @@ export async function sealedFixture(tracks, silence, openssl, {recover, corrupt}
     }
     const stats = {chunks: chunks.size, reads: 0, grants: 0, offline: false, misses: 0,
         damaged: 0, interruptions: 0, temporaryDenials: 0};
-    const owner = https.createServer(tls, (req, res) => {
+    const prefix = {Direct:'/internal/v1/opaque-media/', Relay:'/api/v1/media/opaque-local-follower-relay/',
+        Local:'/api/v1/media/master-local/'}[transport];
+    const header = transport === 'Relay' ? 'X-Media-Relay' : 'X-Media-Capability';
+    function serveBytes(req, res) {
         res.setHeader('Access-Control-Allow-Origin', site);
         res.setHeader('Access-Control-Allow-Headers', 'Range, X-Media-Capability');
         res.setHeader('Access-Control-Expose-Headers', 'Content-Range');
         if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
         if (stats.offline) { stats.misses++; res.destroy(); return; }
-        const file = [...files.values()].find(f => req.url === '/internal/v1/opaque-media/' + f.alias);
+        const file = [...files.values()].find(f => req.url === prefix + f.alias);
         const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
-        if (!file || !range || req.headers['x-media-capability'] !== 'fixture.capability' || req.headers.cookie) {
+        if (!file || !range || req.headers[header.toLowerCase()] !== 'fixture.capability'
+            || req.headers.cookie || req.headers['x-fc-audio-playback']) {
             res.writeHead(403).end(); return;
         }
         const [, start, end] = range.map(Number);
@@ -75,7 +79,8 @@ export async function sealedFixture(tracks, silence, openssl, {recover, corrupt}
         }
         reads.add(file.alias + '/' + start);
         res.end(ciphertext);
-    });
+    }
+    const owner = https.createServer(tls, serveBytes);
     let site;
     await new Promise(resolve => owner.listen(0, '127.0.0.1', resolve));
     const origin = 'https://127.0.0.1:' + owner.address().port;
@@ -110,14 +115,16 @@ export async function sealedFixture(tracks, silence, openssl, {recover, corrupt}
         const iv = randomBytes(12);
         const wrapped = await subtle.encrypt({name:'AES-GCM', iv, additionalData:Buffer.from(
             'frontiercloud:key-envelope:v1:' + body.session_id + ':' + track.encryption.file_id)}, session.key, file.raw);
+        const ttl = recover && !stats.offline ? 13 : 120;
         stats.grants++;
-        res.end(JSON.stringify({transport:'Native', source_identity_version:1, source_transport:'Direct',
+        res.end(JSON.stringify({transport:'Native', source_identity_version:1, source_transport:transport,
             encryption:track.encryption, key_envelope:{iv:common.encode(iv), wrapped_key:common.encode(wrapped), expires_at:session.expires_at},
-            source_origin:origin, source_url:origin + '/internal/v1/opaque-media/' + alias,
-            source_headers:{'X-Media-Capability':'fixture.capability'}, source_expires_in:120,
-            source_expires_at:Math.floor(Date.now()/1000)+120, resource_id:track.resource_id, object_id:track.object_id,
+            ...(transport === 'Direct' ? {source_origin:origin} : {}),
+            source_url:(transport === 'Direct' ? origin : site) + prefix + alias,
+            source_headers:{[header]:'fixture.capability'}, source_expires_in:ttl,
+            source_expires_at:Math.floor(Date.now()/1000)+ttl, resource_id:track.resource_id, object_id:track.object_id,
             source_object_id:alias, source_owner_id:ownerID, source_revision:revision, content_type:'audio/mpeg', filename:'test.mp3'}));
     }
-    return {tls, pin, api, stats, ready:() => [...chunks].every(key => reads.has(key)),
+    return {tls, pin, api, stats, prefix, serveBytes, ready:() => [...chunks].every(key => reads.has(key)),
         close() { owner.closeAllConnections(); owner.close(); }};
 }

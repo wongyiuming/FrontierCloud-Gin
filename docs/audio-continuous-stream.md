@@ -74,9 +74,13 @@ the confirmed policy, without probing the storage owner. The browser
 authenticates and decrypts each chunk for playback and Range requests.
 After the first successful append the worker prefetches ciphertext for the
 current MP3, then the next compatible track within the remaining 32 MiB
-budget. Each chunk expires after five minutes. A larger track uses rolling
-reads. A cache hit still needs fresh Master authorization. A cache miss
-during an owner outage waits for that route to recover. See the
+budget. The cache stays in memory and each chunk expires after five minutes.
+A larger track uses rolling reads. Playback and prefetch share an in-flight
+chunk read under the same authorization. For sealed audio, the owning public
+page's MSE player can start a prefetched track without a network round trip
+while the identity matches and its grant remains valid. Expiry, known
+invalidation or an identity change requires fresh Master authorization.
+A cache miss during an owner outage waits for that route to recover. See the
 [browser encryption contract](browser-media-encryption.md).
 
 ## Playback performance invariants
@@ -129,14 +133,21 @@ Use `--silent --sealed` to exercise the compiled Service Worker over two
 loopback HTTPS origins. The fixture requires OpenSSL on PATH or `--openssl
 <path>`. It pins an ephemeral test certificate and serves encrypted silent
 frames. The simulated owner stops delivering bytes after both songs have
-been requested, while the simulated Master continues authorizing cache hits.
-Add `--soak` instead for 315 seconds of uninterrupted playback at 4x speed
+been requested. Add `--warm-switch` to disable both Master grant issuance and
+owner reads after prefetch. The test uses Next, Previous and playlist selection
+and checks the first SourceBuffer append, the `playing` event and advancing
+media time with zero new authorization requests or owner reads. Run it with
+`--transport Direct` (default), `--transport Local` and `--transport Relay`.
+The latter two simulate same-origin byte endpoints on the loopback Master.
+These timings measure browser events on silent frames, not speaker output.
+
+Use `--soak` instead for 315 seconds of uninterrupted playback at 4x speed
 with the owner available, across the five-minute cache expiry. The test
 requires six or more automatic transitions in one media session.
 
 Run the following cases separately with `--silent --sealed`. Add `--recover`
-to interrupt a ciphertext response and return a temporary authorization
-failure on a cached read. The same playback session must recover both times.
+to interrupt a ciphertext response and temporarily deny a required grant.
+The same playback session must recover both times.
 Add `--corrupt` to damage a ciphertext chunk. Playback must stop before any
 unauthenticated audio is appended. Explicitly selecting the track again
 must succeed once the simulated owner serves the original bytes.
