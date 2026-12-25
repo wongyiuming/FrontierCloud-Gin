@@ -5,7 +5,7 @@ prepare_loopback_images() {
   local component image labels
   export FRONTIERCLOUD_TEST_WORK="$work" WEBRTC_STUN_PORT=3478 PUBLIC_BIND_ADDRESS=0.0.0.0
   export MASTER_PUBLIC_IPV6=false MASTER_PUBLIC_IPV6_BIND_ADDRESS= ADMIN_ORIGIN=
-  unset COMPOSE_PROFILES FRONTIERCLOUD_TEST_TRUSTED_PROXY_NETWORKS
+  unset COMPOSE_PROFILES
   mkdir -m 755 "$work/monitor"
   case "${FRONTIERCLOUD_TEST_LOCAL_IMAGES:-0}" in
     0) FRONTIERCLOUD_IMAGE_SOURCE=local bash scripts/build-native-images.sh "$revision" ;;
@@ -40,5 +40,11 @@ if services["web"]["environment"]["WEBRTC_STUN_PORT"] != "3478":
     raise SystemExit("Fixture STUN must stay inside its container")
 if services["host-port-monitor"]["network_mode"] != "none":
     raise SystemExit("Status simulator must run with network disabled")
+socket_volume = [(name, v.get("read_only", False)) for name, svc in services.items()
+                 for v in svc.get("volumes", []) if v.get("source") == "web_edge"]
+if sorted(socket_volume) != [("nginx", True), ("web", False)]:
+    raise SystemExit("The socket volume must be private to Web and Nginx")
+if services["web"]["environment"].get("PUBLIC_INGRESS_TRUSTED_PROXY_NETWORKS"):
+    raise SystemExit("The built-in edge must work without a trusted IP override")
 ' "$work" "$project"
 }

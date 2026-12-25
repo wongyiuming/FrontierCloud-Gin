@@ -29,6 +29,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --system --gid 10001 appuser && \
     useradd --system --uid 10001 --gid appuser --home-dir /app --shell /usr/sbin/nologin appuser && \
+    install -d -m 0750 -o 10001 -g 10001 /run/frontiercloud-edge && \
     mkdir -p /app/data /data && \
     chown 10001:10001 /app/data /data
 
