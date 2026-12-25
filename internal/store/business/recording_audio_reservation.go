@@ -77,15 +77,26 @@ func (r *Repository) ReserveRecordingAudioPreparation(ctx context.Context, tree 
 	})
 }
 
-// recordingAudioOwnerBinding pins the actual Master, selected member, paired
-// Owner identity at reservation. A later grant independently checks current
-// transport policy, so reapplying Direct to the same pair preserves its data.
+type recordingAudioAccess uint8
+
+const (
+	recordingAudioMutation recordingAudioAccess = iota
+	recordingAudioPlayback
+)
+
 func (r *Repository) recordingAudioOwnerBinding(ctx context.Context, q queryer, key []byte, master store.NodeIdentity, memberID string) (string, error) {
+	return r.recordingAudioOwnerBindingFor(ctx, q, key, master, memberID, recordingAudioMutation)
+}
+
+// A recording stays bound to its Master and the exact paired Owner. Playback
+// of a settled recording can use that binding offline. Reservations and
+// changes still require a live Owner.
+func (r *Repository) recordingAudioOwnerBindingFor(ctx context.Context, q queryer, key []byte, master store.NodeIdentity, memberID string, access recordingAudioAccess) (string, error) {
 	if master.Role != "Master" || master.PrivateKey == "" || master.CreatedAt <= 0 {
 		return "", store.ErrNodeState
 	}
 	member, err := scanMember(q.QueryRowContext(ctx, "SELECT "+memberColumns+" FROM cluster_storage_members WHERE member_id=?"+r.lock(), memberID))
-	if err != nil || member.ID != memberID || member.Enabled == 0 || member.Health != "online" {
+	if err != nil || member.ID != memberID || member.Enabled == 0 || access != recordingAudioPlayback && member.Health != "online" {
 		return "", store.ErrStorageCapacity
 	}
 	state := struct {
@@ -102,8 +113,11 @@ func (r *Repository) recordingAudioOwnerBinding(ctx context.Context, q queryer, 
 			return "", store.ErrStorageCapacity
 		}
 		relation, e := scanRelation(q.QueryRowContext(ctx, "SELECT "+relationColumns+" FROM node_relationships WHERE relationship_id=?"+r.lock(), *member.RelationshipID))
-		now := time.Now().Unix()
-		if e != nil || relation.PeerID != member.ID || relation.Direction != "downstream" || relation.State != "active" || relation.Status != "online" || relation.Protocol != protocol.Version || relation.Endpoint == "" || relation.Credential == "" || relation.CreatedAt <= 0 || relation.LastHeartbeat <= 0 || now-relation.LastHeartbeat < 0 || now-relation.LastHeartbeat >= 120 {
+		if e != nil || relation.PeerID != member.ID || relation.Direction != "downstream" || relation.State != "active" || relation.Protocol != protocol.Version || relation.Endpoint == "" || relation.Credential == "" || relation.CreatedAt <= 0 {
+			return "", store.ErrStorageCapacity
+		}
+		age := time.Now().Unix() - relation.LastHeartbeat
+		if access != recordingAudioPlayback && (relation.Status != "online" || relation.LastHeartbeat <= 0 || age < 0 || age >= 120) {
 			return "", store.ErrStorageCapacity
 		}
 		if pub, e := protocol.Decode(relation.PublicKey); e != nil || len(pub) != 32 {
