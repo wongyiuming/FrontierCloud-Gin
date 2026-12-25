@@ -27,7 +27,7 @@
         return admin && typeof requestHeaders === 'function'
             ? requestHeaders() : {'Content-Type': 'application/json'};
     }
-    async function jsonRequest(path, body) {
+    async function jsonRequest(path, body, requestSession = session) {
         // Bound both headers and body to the worker's grant wait. Otherwise a
         // hung handshake keeps every retry waiting on the same session promise.
         const controller = new AbortController();
@@ -38,10 +38,13 @@
             if (response.ok) return await response.json();
             // The Master can lose the browser session before its local deadline.
             // Reject this request and let the next selection establish a new one.
-            if (!admin && response.status === 401 && session && body.session_id === session.session_id) {
-                session = null;
-                envelopes.clear();
-                navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-revoke', token});
+            if (!admin && response.status === 401 && requestSession && body.session_id === requestSession.session_id) {
+                requestSession.revoked = true;
+                if (requestSession === session) {
+                    session = null;
+                    envelopes.clear();
+                    navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-revoke', token});
+                }
             }
             // A proxy may send plain text. Keep its status for the worker's retry policy.
             const data = await response.json().catch(() => null);
@@ -214,12 +217,14 @@
             const activeSession = await getSession();
             const data = await jsonRequest('/key', {session_id: activeSession.session_id, file_path: filePath,
                 ...(descriptor?.native_source ? {resource_id: descriptor.resource_id, object_id: descriptor.object_id,
-                    ...(descriptor.kind === 'lyric' ? {track_resource_id: descriptor.track_resource_id} : {})} : {})});
+                    ...(descriptor.kind === 'lyric' ? {track_resource_id: descriptor.track_resource_id} : {})} : {})}, activeSession);
             if (expectedFileId && data.encryption?.file_id !== expectedFileId) {
                 const error = new Error('文件已替换，请刷新目录后重新选择'); error.status = 409; throw error;
             }
             const key = await unwrap(activeSession, data.encryption, data.key_envelope);
-            if (activeSession !== session) {
+            // A proactive handshake can replace a still-live session while
+            // this request is in flight. Only a refusal retires it early.
+            if (activeSession.revoked) {
                 const error = new Error('临时密钥会话已失效'); error.status = 401; throw error;
             }
             if (data.source_error || !(data.source_url || data.download_url)) {
@@ -900,6 +905,7 @@
     window.addEventListener('pagehide', event => {
         if (event.persisted) return;
         navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-revoke', token});
+        if (session) session.revoked = true;
         session = null;
         envelopes.clear();
         workerPaths.clear();

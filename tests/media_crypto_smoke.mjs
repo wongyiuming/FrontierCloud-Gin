@@ -1921,6 +1921,26 @@ assert.equal((await workerFetch(corruptCatalog[0].url)).status, 422, 'corrupt ch
     audio.resetFault(media_path);
     assert.deepEqual(await read(), Uint8Array.of(73));
     assert.equal(handshakes(), previousSessions + 1, 'do not reuse a refused session');
+    // Another consumer can rotate the session in its last 30 seconds
+    // while a successful response under the previous session is in flight.
+    advance(868000);
+    const originalFetch = audioPage.fetch;
+    let rotated = false;
+    try {
+        audioPage.fetch = async (input, init) => {
+            const response = await originalFetch(input, init);
+            if (!rotated && String(input).endsWith('/key')) {
+                rotated = true;
+                advance(2000);
+                await audio.withRecordingSession('a'.repeat(32), async () => {});
+            }
+            return response;
+        };
+        assert.deepEqual(await read(), Uint8Array.of(73), 'normal session rotation must not reject a live key response');
+        assert.equal(handshakes(), previousSessions + 2);
+    } finally {
+        audioPage.fetch = originalFetch;
+    }
     const oldStream = await workerFetch(song.url, playback);
     const previousKeys = keys();
     song.object_id = 'd'.repeat(64);
