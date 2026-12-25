@@ -5,14 +5,14 @@ playback, lyrics, karaoke, personal recordings and storage nodes. One Master
 owns business state. Each managed object has one storage owner. The application
 runs on Go (Gin) and SQLite with a native HTML, CSS and JavaScript client.
 
-## Fresh installation of [v1.0.0](https://github.com/wongyiuming/FrontierCloud-Gin/releases/tag/v1.0.0)
+## Fresh installation
 
 Use **one fresh Linux amd64 host per role** with a local, rootful Docker Engine,
 the Docker Compose plugin, Bash, curl, grep, timeout, sha256sum and a working CA trust
 store. The commands below use [Compose image locking](https://docs.docker.com/reference/cli/docker/compose/config/).
 The development check used Docker 29.1.3 and Compose 2.40.3.
-The host needs access to raw.githubusercontent.com and GHCR. The site also
-pulls Redis and coturn from Docker Hub. No source checkout or local build is needed.
+Online installation needs access to GitHub, its API, raw.githubusercontent.com
+and GHCR. The site also pulls Redis and coturn from Docker Hub.
 
 | Choose | What starts | Inbound ports |
 | --- | --- | --- |
@@ -33,6 +33,84 @@ Use a dedicated host with no existing FrontierCloud project, volumes or data.
 For an existing installation follow [rebuild and rollback](docs/compose-rebuild.md).
 
 ### Paste this whole block into an interactive Bash session
+
+Use a writable directory with local Docker access and no exported Compose or
+FrontierCloud settings. The default installer needs Git and Python 3.12+.
+It selects the current `main` commit **once**, checks the published images,
+pulls by digest and saves the SHA and image lock before starting. If
+publication is still in progress, retry the Python command from the new
+directory after publication. An unavailable registry stops installation.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  read -rp 'Role (site / direct / relay) [site]: ' role </dev/tty
+  role=${role:-site}
+  read -rp 'Public DNS name or IPv4 address (no scheme or port): ' host </dev/tty
+  [[ $host =~ ^[a-zA-Z0-9.-]+$ ]] || { echo 'Enter a hostname or IPv4 address.' >&2; exit 1; }
+  case "$role" in
+    site) args=() ;;
+    direct|relay) args=(--storage) ;;
+    *) echo 'Choose site, direct or relay.' >&2; exit 1 ;;
+  esac
+  mkdir "frontiercloud-$role"
+  cd "frontiercloud-$role"
+  git clone --depth 1 --branch main https://github.com/wongyiuming/FrontierCloud-Gin.git source
+  printf 'FRONTIERCLOUD_REVISION=\nTLS_ENABLED=true\nSERVER_NAME=%s\n' "$host" >.env
+  case "$role" in
+    direct) printf 'STORAGE_TRANSPORT=direct\nSTORAGE_PORT=443\nSTORAGE_ENDPOINT=https://%s\n' "$host" >>.env ;;
+    relay)  printf 'STORAGE_TRANSPORT=relay\nSTORAGE_PORT=8443\nSTORAGE_ENDPOINT=https://%s:8443\n' "$host" >>.env ;;
+  esac
+  python3 source/scripts/deploy.py "${args[@]}"
+  docker compose ps
+)
+```
+
+To select a published commit yourself, use the [project setup guide](docs/compose-rebuild.md#image-selection).
+For storage joining an existing Master, use its saved 40-character SHA to
+avoid mismatched releases. After installation, use the same Python command
+from the project directory. Restarts check the lock and reuse local images.
+Only the installer resolves a blank revision. Running the repository's
+Compose files directly still requires an explicit commit.
+
+### Offline source installation
+
+Prepare a kit **before disconnecting**, using a clean checkout of the
+desired commit on Linux amd64 with Git, Python 3.12+, Docker, Buildx and
+Compose. From the checkout root run the following command.
+
+```bash
+python3 scripts/deploy.py --prepare-offline ../kit
+```
+
+Transfer the whole trusted kit including hidden files. On a Linux amd64
+target with Python 3.12+, Docker, Buildx and Compose, start beside `kit`.
+This example starts a fresh HTTP standalone instance on an isolated host.
+It can serve the catalog. An encrypted Master, Admin login and paired
+storage require HTTPS. Public certificate issuance and renewal require
+external connectivity. See [offline setup and storage](docs/public-image-delivery.md#offline-source-kit).
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  mkdir frontiercloud-site
+  cd frontiercloud-site
+  printf 'FRONTIERCLOUD_REVISION=\nTLS_ENABLED=false\nSERVER_NAME=localhost\n' >.env
+  python3 ../kit/scripts/deploy.py --offline
+)
+```
+
+Blank selects the kit's committed snapshot. The installer verifies both
+archives and builds Web and Nginx on the target with networking disabled
+for build steps. Keep the resulting images with the project. Source
+alone lacks the Go modules, base images and other build dependencies.
+
+### Fixed [v1.0.0](https://github.com/wongyiuming/FrontierCloud-Gin/releases/tag/v1.0.0) installation
+
+<details>
+<summary>Install the original release without Git, Python or a source checkout</summary>
 
 Start in a writable directory with access to the local Docker daemon and no
 exported Compose or FrontierCloud settings. Select the role and enter the
@@ -90,7 +168,9 @@ images before starting services. Each role uses its own directory.
 )
 ```
 
-### First access
+</details>
+
+### First access on HTTPS
 
 The block runs in a subshell. From the original directory, enter the project
 you just created. Keep `compose.yaml`, `compose.override.yaml`, `.env`, the data
@@ -133,7 +213,7 @@ See [storage operations](docs/storage-appliance.md) for pairing and diagnostics.
   Storage logs can include a live pairing package. Keep them private.
   Keep the initialized data and secrets. Do not run `down -v`.
 
-For a stopped deployment at the same revision, use `docker compose up -d --no-build --pull never --wait --wait-timeout 600`
+For a stopped manual v1.0.0 deployment, use `docker compose up -d --no-build --pull never --wait --wait-timeout 600`
 from its project directory. To change versions use a separate, freshly prepared project.
 
 ## Documentation

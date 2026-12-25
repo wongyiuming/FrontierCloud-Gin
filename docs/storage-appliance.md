@@ -5,7 +5,7 @@ Storage has no independent site or Admin GUI.
 
 ## Resident components
 
-Use the storage base file and its digest lock in a separate project.
+Use the storage base file and its image lock in a separate project.
 The Go HTTPS service, host port monitor and certificate agent remain running.
 `secrets-init`, `media-init` and
 `certificate-init` run once and exit. Storage requires no Nginx, Redis,
@@ -17,14 +17,9 @@ signed uploads, Range reads, heartbeats and policy changes.
 ## Fresh installation
 
 Review the [host requirements](../protocol/v2/native-deployment.md#host-requirements).
-The [README installer](../README.md) creates `frontiercloud-direct` or
-`frontiercloud-relay` with `compose.yaml`, `compose.override.yaml` and `.env`.
-Run `docker compose` in that directory. Keep the generated files together.
-
-For a new installation using repository filenames, place
-`docker-compose.storage.yaml` in its own directory. Copy
-[the storage example](../.env.storage.example) to `.env`. Set the published
-40-character main commit in `FRONTIERCLOUD_REVISION` and keep `TLS_ENABLED=true`.
+Create an empty project directory outside the checkout or kit. Copy
+[the storage example](../.env.storage.example) into it as `.env`.
+Keep `TLS_ENABLED=true` and set the endpoint for the selected profile.
 Replace the example host in every value. `SERVER_NAME` is a bare public IP or DNS
 name. Use brackets for IPv6 in the URL only. The HTTPS endpoint must match the
 host and port and have no trailing slash, path, credentials, query or fragment.
@@ -46,7 +41,34 @@ Reserve public TCP 80 for [automatic TLS](storage-certificate-control.md).
 The certificate agent temporarily binds 80 during HTTP-01 issuance and renewal.
 It must also reach the advertised HTTPS endpoint. Relay leaves 443 unused.
 
-With repository filenames, [generate and verify the image lock](compose-rebuild.md#image-selection)
+### Script installation
+
+From the new directory, run one of these commands.
+
+| Source | Command |
+| --- | --- |
+| Published Web image | `python3 /path/to/checkout/scripts/deploy.py --storage` |
+| [Offline source kit](public-image-delivery.md#offline-source-kit) | `python3 /path/to/kit/scripts/deploy.py --offline --storage` |
+
+Use the Master's saved 40-character commit SHA in `FRONTIERCLOUD_REVISION`
+to install the same revision. If you leave it blank, online installation
+selects the current `main` commit and offline installation uses the kit's
+commit. An explicit offline revision must match the kit. The script writes
+the resolved revision to `.env` and starts the project with `compose.yaml`
+and `compose.override.yaml`. Repeat the command to reuse the saved lock.
+Offline builds still require reachable TLS validation and renewal endpoints
+when starting the service.
+
+### Fixed v1.0.0 and manual Compose
+
+The [fixed v1.0.0 installer](../README.md) creates `frontiercloud-direct` or
+`frontiercloud-relay` with its own `.env` and standard Compose digest lock.
+Use `docker compose` directly in that project.
+
+For a fresh installation using repository filenames, place the matching
+`docker-compose.storage.yaml` beside `.env`. Set `FRONTIERCLOUD_REVISION`
+to the exact published commit and
+[generate and verify the image lock](compose-rebuild.md#image-selection)
 using `file=docker-compose.storage.yaml`. Use both files for startup.
 
 ```sh
@@ -57,7 +79,7 @@ docker compose -f docker-compose.storage.yaml -f compose.override.yaml up -d --n
 
 ## Pairing
 
-For the README layout, use the following commands inside the storage project.
+For the `compose.yaml` layout, run these commands inside the storage project.
 With repository filenames, replace `docker compose` on every line with
 `docker compose -f docker-compose.storage.yaml -f compose.override.yaml`.
 

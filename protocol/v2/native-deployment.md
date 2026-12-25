@@ -2,19 +2,31 @@
 
 ## Deployment inputs
 
-The [README installer](../../README.md) downloads one release's Master or
-storage file as `compose.yaml`. It writes the settings to `.env` and locks
-image digests in `compose.override.yaml`. Use `docker compose` inside that
-directory with both files present and no `COMPOSE_FILE` override.
+Create a fresh project directory outside the source checkout or offline kit.
+Copy the [Master example](../../.env.example) or
+[storage example](../../.env.storage.example) to `.env`. Set
+`TLS_ENABLED=true` and use a DNS name or bare public IP for `SERVER_NAME`.
+Storage also needs `STORAGE_ENDPOINT`. Follow the [storage profiles](../../docs/storage-appliance.md#fresh-installation)
+for Direct or Relay.
 
-For repository filenames, pair the [Master file](../../docker-compose.yaml)
-with the [Master example](../../.env.example), or the
-[storage file](../../docker-compose.storage.yaml) with the
-[storage example](../../.env.storage.example). Copy the example to `.env`.
-Use the published 40-character main commit for `FRONTIERCLOUD_REVISION`,
-`TLS_ENABLED=true` and a DNS name or bare public IP for `SERVER_NAME`.
-Storage also requires `STORAGE_ENDPOINT`. Follow the [storage
-profiles](../../docs/storage-appliance.md#fresh-installation) for Direct or Relay.
+For an online installation, run `python3 /path/to/checkout/scripts/deploy.py`
+from this directory. Add `--storage` on storage nodes. A blank
+`FRONTIERCLOUD_REVISION` selects the current `main` commit once. Use a full
+40-character lowercase published commit SHA to select a specific revision.
+For a prepared [offline source kit](../../docs/public-image-delivery.md#offline-source-kit)
+run `python3 /path/to/kit/scripts/deploy.py --offline`, adding `--storage`
+on storage nodes. The revision must be blank or match the kit.
+
+The script saves the SHA in `.env` and starts the node with `compose.yaml`
+and `compose.override.yaml`. Repeating the same command uses the existing
+lock and installed images. Keep both files and the project name unchanged.
+Use `docker compose` for diagnostics in this directory with no `COMPOSE_FILE`
+override. The [fixed v1.0.0 installer](../../README.md) uses the same
+filenames with a standard digest override. Manage it directly with Compose.
+
+For direct use of the [Master file](../../docker-compose.yaml) or
+[storage file](../../docker-compose.storage.yaml) with repository filenames,
+set `FRONTIERCLOUD_REVISION` explicitly to the matching published commit.
 
 [Generate and verify the image lock](../../docs/compose-rebuild.md#image-selection)
 before starting with repository filenames. Replace `docker compose` in all
@@ -24,6 +36,11 @@ for storage. A lone `-f` omits the lock.
 
 ## Host requirements
 
+- Use Python 3.12 or later for `scripts/deploy.py`. Online installation
+  needs access to GitHub, GHCR and, for a Master, Docker Hub. Offline
+  source builds need the complete kit and space for the build inputs,
+  extracted source and local images. Automatic TLS still requires network
+  access for issuance, serving checks and renewal.
 - Use a dedicated Linux amd64 host per node, rootful Docker Engine and a
   Compose plugin supporting `config --lock-image-digests`, optional `env_file`,
   `start_interval` and Master `gw_priority`. Verify the merged configuration
@@ -54,10 +71,17 @@ storage, HTTPS bootstrap creates an encrypted Master with a 1 GiB local
 allocation. Keep additional
 space for the 1 GiB physical reserve and application data.
 
+For a new manual Compose installation only, after checking the locked digests,
+pull and start the project. Both installers already perform startup.
+
 ```sh
-# On a new project, after checking the locked digests
 docker compose pull
 docker compose up -d --no-build --pull never --wait --wait-timeout 600
+```
+
+On the running Master, check HTTPS readiness before retrieving the Admin key.
+
+```sh
 docker compose exec -T web /app/frontiercloud certificate-ready
 docker compose exec -T web cat /run/frontiercloud-secrets/admin_key
 ```
