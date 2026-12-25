@@ -1,21 +1,20 @@
 # Retired release execution and replacement coverage
 
-The online update controller, self-handoff, automatic rollback, peer release RPCs,
-whole-fleet release manifest and signed CD receiver are removed. Their historical
-audit evidence remains unchanged; it does not certify the current source.
+Each deployment runs one pinned version. The online updater, host installation
+and upgrade commands, peer release RPCs and signed CD receiver have retired.
+Historical acceptance reports cover only the revisions they identify.
 
-Current coverage preserves:
+| Current check | Evidence |
+| --- | --- |
+| `tests/test_registry_images.py` and `tests/test_trusted_native_publish.py` | Web and Nginx image identity and publication checks |
+| `scripts/test-go-deployment.sh` | Rendered SQLite Compose configuration and service commands |
+| `scripts/test-native-default.sh` | Fresh startup and preservation of state across recreation |
+| `scripts/test-native-matrix.sh` | Browser playback through one Master and four stores, outage recovery and same-revision Master Web recreation |
+| `internal/sitecontrol` | Manual site maintenance and runtime fencing |
+| `scripts/test-storage-certificate-containers.sh` | Storage certificate handling in isolated containers |
 
-- `internal/nativeacceptance`: independent real five-node control, resource
-  migration, Range and encryption fixtures, without any update-controller image.
-- `internal/operator`: explicit upgrade plans, backup verification, closed-fence
-  preparation, interrupted-operation reconciliation and separate opening.
-- `tests/operator_recovery_acceptance.py`: actual SQLite backup, restore,
-  upgrade, managed reads and injected preparation failure on isolated Docker.
-- `internal/release`: reviewed exact-source discovery and Web/Nginx image proof.
-- `internal/sitecontrol`: audited manual maintenance, native fence protection,
-  cancellation and preservation of unknown legacy flag bytes.
-- Certificate controller and native Storage role/TLS/route regressions.
-
-External gates are selected explicitly. Report executed passes and skips separately;
-a green unit run does not claim a real database/fleet/browser acceptance run.
+Follow [private browser acceptance](private-browser-acceptance.md) for the
+five-node setup. Report passes and skips separately for each
+[validation scope](validation-and-promotion.md). Rehearse the
+[Compose rebuild and rollback procedure](compose-rebuild.md) separately
+before replacing an existing deployment.

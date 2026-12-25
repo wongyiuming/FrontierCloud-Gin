@@ -7,7 +7,6 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-operator = ["httpx>=0.28,<1"]
 browser = ["playwright>=1.55,<2"]
 
 [build-system]
