@@ -4,10 +4,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 revision=${FRONTIERCLOUD_REVISION:?Exact locally committed candidate SHA required}
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-work=$(mktemp -d /tmp/fc-browser-security-XXXXXXXX)
+source scripts/test-native-loopback-lib.sh
+# Small hosts often mount /tmp on a tmpfs smaller than the 1 GiB disk reserve.
+work=$(mktemp -d /var/tmp/fc-browser-security-XXXXXXXX)
 project="fc-browser-security-$(cat /proc/sys/kernel/random/uuid)"
+fleet_active=0
+fault_pid=
 printf 'Browser fixture ownership: project=%s work=%s\n' "$project" "$work"
-compose() { docker compose --env-file /dev/null -p "$project" -f docker-compose.yaml -f tests/native-loopback.compose.yaml -f tests/browser-tls.compose.yaml "$@"; }
+compose() {
+  docker compose --project-directory "$work" --env-file /dev/null -p "$project" \
+    -f "$PWD/docker-compose.yaml" -f "$PWD/tests/browser-tls.compose.yaml" \
+    -f "$PWD/tests/native-loopback.compose.yaml" "$@"
+}
 cleanup_failed() {
   printf 'Browser fixture cleanup failed: %s; preserving project=%s work=%s\n' "$1" "$project" "$work" >&2
   exit 1
@@ -18,7 +26,14 @@ cleanup() {
   [[ "$project" =~ ^fc-browser-security-[a-f0-9-]{36}$ ]] || cleanup_failed 'unexpected project identity'
   [[ -d "$work" && ! -L "$work" ]] || cleanup_failed 'work is missing or a symlink'
   resolved=$(readlink -f -- "$work") || cleanup_failed 'work cannot be resolved'
-  [[ "$resolved" = "$work" && "$resolved" =~ ^/tmp/fc-browser-security-[a-zA-Z0-9]{8}$ ]] || cleanup_failed 'work is outside its exact temporary directory'
+  [[ "$resolved" = "$work" && "$resolved" =~ ^/var/tmp/fc-browser-security-[a-zA-Z0-9]{8}$ ]] || cleanup_failed 'work is outside its exact temporary directory'
+  if [[ -n "$fault_pid" ]]; then
+    touch "$work/crypto-results/cancel"
+    wait "$fault_pid" || true
+  fi
+  if [[ "$fleet_active" == 1 ]]; then
+    python3 tests/isolated_storage_fleet.py down || cleanup_failed 'storage project down did not complete'
+  fi
   compose down --volumes --remove-orphans >/dev/null || cleanup_failed 'project down did not complete'
   remaining=$(docker ps -aq --filter "label=com.docker.compose.project=$project") || cleanup_failed 'container inventory failed'
   [[ -z "$remaining" ]] || cleanup_failed 'project containers remain'
@@ -54,30 +69,46 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 export COMPOSE_PROJECT_NAME="$project" FRONTIERCLOUD_REVISION="$revision"
-export DATA_DIRECTORY="$work/data" DB_TYPE=sqlite TLS_ENABLED=true SERVER_NAME=business.fixture.localhost
-export PUBLIC_BIND_ADDRESS=127.0.0.1 WEBRTC_STUN_PORT=0
-export FRONTIERCLOUD_TEST_TLS_WORK="$work"
+export DATA_DIRECTORY="$work/data" DB_TYPE=sqlite TLS_ENABLED=true SERVER_NAME=business.fixture.test
+export FRONTIERCLOUD_TEST_TLS_WORK="$work" FRONTIERCLOUD_TEST_WORK="$work"
 export SECURITY_CONTACT=https://reports.example.test/security
-export PUBLIC_ORIGIN=
-mkdir -p "$work/private" "$work/published" "$work/data/media/music/security-fixture"
+base=https://business.fixture.test
+export PUBLIC_ORIGIN="$base"
+mkdir -p "$work/private" "$work/published"
 mkdir -p "$work/crypto/encrypted-fixture" "$work/crypto/encrypted-video" "$work/crypto-results"
-command -v ffmpeg >/dev/null
+test_python=${FRONTIERCLOUD_TEST_PYTHON:-python3}
+browser_image=${FRONTIERCLOUD_TEST_BROWSER_IMAGE:-}
+for tool in openssl curl; do command -v "$tool" >/dev/null; done
+if [[ -n "$browser_image" ]]; then
+  browser_image=$(docker image inspect --format '{{.Id}}' "$browser_image")
+  fixture_tool() {
+    docker run --rm --pull never --network none --cpus=0.60 --memory=384m --memory-swap=384m \
+      --cap-drop ALL -v "$work:$work" "$browser_image" "$@"
+  }
+  ffmpeg() { fixture_tool ffmpeg "$@"; }
+  certutil() { fixture_tool certutil "$@"; }
+  fixture_tool python3 -c 'import playwright.sync_api,sys; sys.exit(0 if __debug__ else "Python assertions must be enabled")'
+else
+  for tool in ffmpeg certutil unshare; do command -v "$tool" >/dev/null; done
+  "$test_python" -c 'import playwright.sync_api,sys; sys.exit(0 if __debug__ else "Python assertions must be enabled")'
+fi
+# Leave the datastore empty. Silent media enters through authenticated Admin uploads.
 for spec in '01-first:90' '02-second:8'; do
   name=${spec%:*}; duration=${spec#*:}
-  ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=$duration" \
+  ffmpeg -hide_banner -loglevel error -f lavfi -i "anullsrc=r=44100:cl=stereo" -t "$duration" \
     -c:a libmp3lame -b:a 128k -y "$work/crypto/encrypted-fixture/$name.mp3"
 done
-ffmpeg -hide_banner -loglevel error -f lavfi -i 'sine=frequency=660:sample_rate=16000:duration=1' \
-  -c:a pcm_s16le -y "$work/crypto/plain.wav"
+ffmpeg -hide_banner -loglevel error -f lavfi -i 'anullsrc=r=16000:cl=mono' -t 1 \
+  -c:a pcm_s16le -y "$work/crypto/silence.wav"
 ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=320x180:rate=15:duration=10' \
-  -an -c:v libx264 -preset ultrafast -pix_fmt yuv420p -movflags +faststart -y "$work/crypto/encrypted-video/clip.mp4"
+  -an -c:v libx264 -threads 1 -preset ultrafast -pix_fmt yuv420p -movflags +faststart -y "$work/crypto/encrypted-video/clip.mp4"
 printf '[00:00.10]浏览器解密歌词\n[00:01.00]会话复用多个文件\n' > "$work/crypto/crypto-lyrics.lrc"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
   -keyout "$work/ca.key" -out "$work/ca.pem" -subj '/CN=Disposable browser fixture CA' \
   -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign >/dev/null 2>&1
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-  -keyout "$work/key.pem" -out "$work/request.pem" -subj /CN=business.fixture.localhost >/dev/null 2>&1
-printf '%s\n' 'subjectAltName=DNS:business.fixture.localhost,DNS:nginx' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' > "$work/extensions"
+  -keyout "$work/key.pem" -out "$work/request.pem" -subj /CN=business.fixture.test >/dev/null 2>&1
+printf '%s\n' 'subjectAltName=DNS:business.fixture.test,DNS:nginx' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' > "$work/extensions"
 openssl x509 -req -in "$work/request.pem" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
   -days 1 -extfile "$work/extensions" -out "$work/cert.pem" >/dev/null 2>&1
 chmod 600 "$work/ca.key" "$work/key.pem"
@@ -91,14 +122,6 @@ for name in ('private','published'):
         path=target/dest;path.write_bytes((root/source).read_bytes());path.chmod(0o640);os.chown(path,0,10001)
     pointer=directory/'current.json';pointer.write_text(json.dumps({'generation':generation}));pointer.chmod(0o640);os.chown(pointer,0,10001)
 PY
-python3 - "$work/data/media/music/security-fixture" <<'PY'
-import math,pathlib,struct,sys,wave
-root=pathlib.Path(sys.argv[1])
-data=b''.join(struct.pack('<h',round(2000*math.sin(i*440*2*math.pi/16000))) for i in range(16000*20))
-for name in ('01-first.wav','02-second.wav'):
-    with wave.open(str(root/name),'wb') as out:
-        out.setnchannels(1);out.setsampwidth(2);out.setframerate(16000);out.writeframes(data)
-PY
 assert_web_cpu() {
   local web_id resources
   web_id=$(compose ps -q web)
@@ -107,79 +130,144 @@ assert_web_cpu() {
   test "$resources" = 1000000000
   printf 'Verified browser fixture Web %s: NanoCpus=%s (1 CPU)\n' "${web_id:0:12}" "$resources"
 }
-FRONTIERCLOUD_IMAGE_SOURCE=local bash scripts/build-native-images.sh "$revision"
-docker run --rm --cpus=1 --memory=1g --memory-swap=1g -e GOMAXPROCS=1 -e CGO_ENABLED=0 \
-  -v /root/frontiercloud-dev/tools/go:/usr/local/go:ro -v "$PWD:/src:ro" -v /root/go/pkg/mod:/go/pkg/mod \
-  -v "$work:/out" -w /src golang:1.26-bookworm go test -c -p=1 -o /out/certificate.test ./internal/certmanager
+prepare_loopback_images
+if [[ -n "${FRONTIERCLOUD_TEST_CERTIFICATE_BINARY:-}" ]]; then
+  cp -- "$FRONTIERCLOUD_TEST_CERTIFICATE_BINARY" "$work/certificate.test"
+else
+  docker run --rm --cpus=1 --memory=1g --memory-swap=1g -e GOMAXPROCS=1 -e CGO_ENABLED=0 \
+    -v "$PWD:/src:ro" -v "$work:/out" -w /src "golang:$(awk '$1=="go" {print $2}' go.mod)-bookworm" \
+    go test -c -p=1 -o /out/certificate.test ./internal/certmanager
+fi
 chmod 755 "$work/certificate.test"
-compose up -d --no-build --wait --wait-timeout 180
-# This isolated certificate has an extra private SAN for the existing real
-# Master-promotion test. Add its private DNS alias to fixture Nginx only; normal
-# product SERVER_NAME remains a single automatically managed hostname.
-compose exec -T nginx sh -c 'for file in /etc/nginx/nginx.conf /etc/nginx/runtime/extra-servers.conf /etc/nginx/runtime/business.conf.automatic-template /etc/nginx/runtime/extra-servers.conf.automatic-template; do sed -i "s/server_name business.fixture.localhost;/server_name business.fixture.localhost nginx;/g" "$file"; done; nginx -t && nginx -s reload'
+check_loopback_compose
+compose up -d --pull never --no-build --wait --wait-timeout 180
 assert_web_cpu
 compose exec -T nginx nginx -t
-test "$(compose port nginx 443)" = 127.0.0.1:443
-base=https://business.fixture.localhost
-address=business.fixture.localhost:443
-# Configure the canonical origin and exact private Nginx peer. Docker can choose
-# a bridge outside the application's default trusted-proxy network range.
-export PUBLIC_ORIGIN="$base"
+# Use the current address only to reach the public side of the private edge.
 nginx_id=$(compose ps -q nginx)
 proxy=$(docker inspect --format "{{with index .NetworkSettings.Networks \"${project}_default\"}}{{.IPAddress}}{{end}}" "$nginx_id")
 [[ "$proxy" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
-export FRONTIERCLOUD_TEST_TRUSTED_PROXY_NETWORKS="$proxy/32"
-compose up -d --no-build --no-deps --wait --wait-timeout 90 web
-assert_web_cpu
-test "$(compose ps -q nginx)" = "$nginx_id"
-test "$(docker inspect --format "{{with index .NetworkSettings.Networks \"${project}_default\"}}{{.IPAddress}}{{end}}" "$nginx_id")" = "$proxy"
-curl --fail --silent --show-error --cacert "$work/ca.pem" "$base/health/ready" >/dev/null
+compose exec -T web sh -ec 'test -S /run/frontiercloud-edge/web.sock
+  test "$(stat -c %a:%u:%g /run/frontiercloud-edge/web.sock)" = 660:10001:10001'
+fixture_curl() {
+  curl --silent --show-error --max-time 15 --noproxy '*' --resolve "$SERVER_NAME:443:$proxy" --cacert "$work/ca.pem" "$@"
+}
+fixture_curl --fail --retry 10 --retry-delay 1 --retry-all-errors "$base/health/ready" >/dev/null
 for asset in media-crypto-common.js media-crypto.js media-crypto-sw.js; do
-  test "$(curl --silent --show-error --cacert "$work/ca.pem" -o /dev/null -w '%{http_code}' "$base/static/js/$asset")" = 404
-  curl --fail --silent --show-error --cacert "$work/ca.pem" "$base/static/js/compiled/$asset" -o "$work/$asset"
+  test "$(fixture_curl -o /dev/null -w '%{http_code}' "$base/static/js/$asset")" = 404
+  fixture_curl --fail "$base/static/js/compiled/$asset" -o "$work/$asset"
   cmp "static/js/compiled/$asset" "$work/$asset"
 done
 for protocol in 1.2 1.3; do
-  curl --fail --silent --show-error --cacert "$work/ca.pem" --tlsv1."${protocol#1.}" --tls-max "$protocol" "$base/health/ready" >/dev/null
+  fixture_curl --fail --tlsv1."${protocol#1.}" --tls-max "$protocol" "$base/health/ready" >/dev/null
 done
 for old in tls1 tls1_1; do
-  timeout 10 openssl s_client -connect "$address" -servername 127.0.0.1 -"$old" -cipher 'ALL:@SECLEVEL=0' </dev/null > "$work/$old.log" 2>&1 || true
+  timeout 10 openssl s_client -connect "$proxy:443" -servername "$SERVER_NAME" -"$old" -cipher 'ALL:@SECLEVEL=0' </dev/null > "$work/$old.log" 2>&1 || true
   grep -q 'alert protocol version' "$work/$old.log"
 done
-curl --silent --show-error --cacert "$work/ca.pem" --http2 -D "$work/headers" -o /dev/null "$base/api/v1/media"
+fixture_curl --http2 -D "$work/headers" -o /dev/null "$base/api/v1/media"
 grep -q '^HTTP/2 200' "$work/headers"
-! grep -qi 'server: nginx/' "$work/headers"
+if grep -qi 'server: nginx/' "$work/headers"; then exit 1; fi
 test "$(grep -ci '^content-security-policy:' "$work/headers")" = 1
 for route in /api/v1/media/music /api/v1/media/video /karaoke/; do
-  curl --fail --silent --show-error --cacert "$work/ca.pem" -D "$work/public-headers" -o /dev/null "$base$route"
+  fixture_curl --fail -D "$work/public-headers" -o /dev/null "$base$route"
   for header in content-security-policy x-content-type-options x-frame-options referrer-policy permissions-policy strict-transport-security; do
     test "$(grep -ci "^$header:" "$work/public-headers")" = 1
   done
 done
-curl --fail --silent --show-error --cacert "$work/ca.pem" -H 'Range: bytes=0-43' -D "$work/range-headers" \
-  "$base/api/v1/media/stream?file_path=music%2Fsecurity-fixture%2F01-first.wav" -o "$work/range-body"
-grep -q ' 206' "$work/range-headers"
-test "$(wc -c < "$work/range-body")" = 44
-python3 -m venv "$work/tools"
-"$work/tools/bin/pip" -q install 'playwright>=1.55,<2'
-# Reuse an installed Chromium; do not download another browser per test.
-browser=${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-}
-if [[ -z "$browser" ]]; then
-  browser=$(find /root/.cache/ms-playwright -maxdepth 4 -type f -name chrome-headless-shell -print | sort | tail -1)
-fi
-test -x "$browser"
-export PLAYWRIGHT_CHROMIUM_EXECUTABLE="$browser"
+# HTTPS Range checks use the current authorized encrypted object in media_crypto_browser.py.
+# Keep trust and name resolution private to this test. Neither /etc/hosts nor
+# the user/system CA stores change outside the disposable browser.
+printf '127.0.0.1 localhost\n%s %s\n' "$proxy" "$SERVER_NAME" > "$work/hosts"
+browser_home="$work/browser"
+mkdir -p "$browser_home/.pki/nssdb" "$browser_home/.local/share/pki"
+ln -s "$browser_home/.pki/nssdb" "$browser_home/.local/share/pki/nssdb"
+certutil -N -d "sql:$browser_home/.pki/nssdb" --empty-password
+certutil -A -d "sql:$browser_home/.pki/nssdb" -n fixture -t 'C,,' -i "$work/ca.pem"
+run_browser() {
+  if [[ -n "$browser_image" ]]; then
+    # The Chromium process only needs the two tests, the public CAPTCHA glyphs,
+    # disposable input/output, trust store and CA certificate. No node state.
+    docker run --rm --pull never --network "${project}_default" --cpus=0.75 \
+      --memory=720m --memory-swap=720m --shm-size=128m --pids-limit=256 --cap-drop ALL \
+      -e ADMIN_KEY -e HOME="$browser_home" -e NODE_EXTRA_CA_CERTS="$work/ca.pem" -e NO_PROXY='*' \
+      -e PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/chromium \
+      -v "$PWD/tests:/src/tests:ro" -v "$PWD/internal/karaoke/captcha.go:/src/internal/karaoke/captcha.go:ro" \
+      -v "$work/crypto:$work/crypto:ro" -v "$work/crypto-results:$work/crypto-results" \
+      -v "$work/ca.pem:$work/ca.pem:ro" -v "$browser_home:$browser_home" -w /src \
+      "$browser_image" python3 "$@"
+  else
+    PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
+      HOME="$browser_home" NODE_EXTRA_CA_CERTS="$work/ca.pem" NO_PROXY='*' \
+      unshare --mount --propagation private -- sh -ec '
+        mount --bind "$1" /etc/hosts
+        shift
+        exec "$@"
+      ' sh "$work/hosts" "$test_python" "$@"
+  fi
+}
 ADMIN_KEY=$(compose exec -T web sh -c 'cat /run/frontiercloud-secrets/admin_key')
 export ADMIN_KEY
-"$work/tools/bin/python" tests/browser_security_smoke.py --base-url "$base"
-"$work/tools/bin/python" tests/media_crypto_browser.py --base-url "$base" --fixtures "$work/crypto" --output "$work/crypto-results"
+if [[ "${FRONTIERCLOUD_TEST_STORAGE_FLEET:-}" == 1 ]]; then
+  fleet_active=1
+  python3 tests/isolated_storage_fleet.py up
+  cp "$work/fleet-public.json" "$work/crypto/"
+  python3 - "$work/fleet-public.json" >> "$work/hosts" <<'PY'
+import json,sys
+for nodes in json.load(open(sys.argv[1])).values():
+    for node in nodes:
+        print(node['ip'], node['host'])
+PY
+  for i in 1 2 3 4; do
+    mkdir "$work/crypto/owner-$i"
+    cp "$work/crypto/encrypted-fixture/02-second.mp3" "$work/crypto/owner-$i/track-$i.mp3"
+  done
+  # Only the parent controls Docker. The browser can signal fixed events.
+  (
+    trap - EXIT
+    for action in recreate-master stop-direct start-direct stop-relay start-relay; do
+      deadline=$((SECONDS + 240))
+      while [[ ! -f "$work/crypto-results/$action" ]]; do
+        [[ ! -f "$work/crypto-results/cancel" && "$SECONDS" -lt "$deadline" ]] || exit 1
+        sleep 1
+      done
+      if [[ "$action" == recreate-master ]]; then
+        old_master=$(compose ps -q web)
+        compose up -d --no-build --pull never --wait --wait-timeout 90 --force-recreate --no-deps web
+        test -n "$old_master" && test "$(compose ps -q web)" != "$old_master"
+        test "$(compose ps -q nginx)" = "$nginx_id"
+        fixture_curl --fail --retry 10 --retry-delay 1 --retry-all-errors "$base/health/ready" >/dev/null
+        python3 tests/isolated_storage_fleet.py verify
+      else
+        python3 tests/isolated_storage_fleet.py "$action"
+      fi
+      touch "$work/crypto-results/$action.done"
+    done
+  ) &
+  fault_pid=$!
+  run_browser tests/storage_fleet_browser.py --fixtures "$work/crypto" --output "$work/crypto-results"
+  wait "$fault_pid"
+  fault_pid=
+  relay=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["relay"][1]["member_id"])' "$work/fleet-public.json")
+  run_browser tests/encrypted_queue_browser.py --base-url "$base" --site relay --member-id "$relay" \
+    --audio "$work/crypto/encrypted-fixture/02-second.mp3" --output "$work/crypto-results/relay-queue"
+elif [[ "${FRONTIERCLOUD_TEST_ADMIN_PRIORITY:-}" == 1 ]]; then
+  run_browser tests/admin_priority_browser.py --base-url "$base" --fixtures "$work/crypto"
+elif [[ "${FRONTIERCLOUD_TEST_AUDIO_QUEUE:-}" == 1 ]]; then
+  run_browser tests/encrypted_queue_browser.py --base-url "$base" \
+    --audio "$work/crypto/encrypted-fixture/02-second.mp3" --output "$work/crypto-results/queue"
+elif [[ "${FRONTIERCLOUD_TEST_LONG_AUDIO:-}" == 1 ]]; then
+  mkdir "$work/crypto/long-audio"
+  for i in 0 1; do
+    ffmpeg -hide_banner -loglevel error -f lavfi -i "anullsrc=r=48000:cl=stereo" -t "$((900 + 7*i))" \
+      -c:a libmp3lame -b:a 320k -y "$work/crypto/long-audio/$i.mp3"
+  done
+  run_browser tests/audio_long_encrypted_browser.py --base-url "$base" --fixtures "$work/crypto" --output "$work/crypto-results/long"
+else
+  run_browser tests/media_crypto_browser.py --base-url "$base" --fixtures "$work/crypto" --output "$work/crypto-results"
+  run_browser tests/browser_security_smoke.py --base-url "$base"
+  run_browser tests/browser_security_smoke.py --base-url "$base" --maintenance-only
+fi
 unset ADMIN_KEY
-volume="${project}_maintenance_state"
-test "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$volume")" = "$project"
-gate=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
-test "$gate" = "/var/lib/docker/volumes/$volume/_data"
-touch "$gate/enabled"
-"$work/tools/bin/python" tests/browser_security_smoke.py --base-url "$base" --maintenance-only
-rm -- "$gate/enabled"
-curl --fail --silent --show-error --cacert "$work/ca.pem" "$base/health/ready" >/dev/null
-printf '%s\n' 'PASS: real TLS 1.2/1.3, HTTP/2, old TLS rejected, single CSP, no version banner, Range and maintenance recovery'
+fixture_curl --fail "$base/api/v1/media" >/dev/null
+printf '%s\n' 'PASS: private browser scenario, TLS 1.2/1.3, HTTP/2, old TLS rejected, single CSP, no version banner'

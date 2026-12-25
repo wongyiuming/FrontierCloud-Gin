@@ -12,15 +12,15 @@ def main():
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--maintenance-only', action='store_true')
     args = parser.parse_args()
-    parsed = urllib.parse.urlsplit(args.base_url)
-    if parsed.scheme != 'https' or parsed.hostname != 'business.fixture.localhost' or parsed.port not in (None,443):
+    if args.base_url != 'https://business.fixture.test':
         raise SystemExit('Only a fresh loopback HTTPS fixture is allowed')
     base = args.base_url.rstrip('/')
+    admin_key = os.environ.pop('ADMIN_KEY')
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(
             executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE'),
-            headless=True, args=['--no-sandbox', '--autoplay-policy=no-user-gesture-required'])
-        context = browser.new_context(ignore_https_errors=True)
+            headless=True, args=['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required'])
+        context = browser.new_context()
         if not args.maintenance_only:
             sitemap = context.request.get(base + '/sitemap.xml')
             assert sitemap.status == 200
@@ -39,6 +39,15 @@ def main():
         session.send('Network.enable')
         session.on('Network.responseReceived', lambda event: protocols.append(event['response'].get('protocol')))
         if args.maintenance_only:
+            control = browser.new_context()
+            response = control.request.post(base + '/api/v1/media/admin/elevate', form={'token': admin_key})
+            assert response.status == 200
+            admin = control.new_page()
+            admin.goto(base + '/api/v1/media/admin/', wait_until='networkidle')
+            toggle = """async enabled => (await api('/api/v1/media/admin/site/maintenance', {
+                method:'POST', headers:requestHeaders(), body:JSON.stringify({enabled})
+            })).maintenance"""
+            assert admin.evaluate(toggle, True) is True
             response = page.goto(base + '/api/v1/media', wait_until='load')
             assert response.status == 503
             before = page.locator('#countdown').inner_text()
@@ -47,7 +56,9 @@ def main():
             assert errors == []
             assert 'sha256-' in response.headers['content-security-policy']
             assert response.headers['x-frame-options'] == 'DENY'
-            print('PASS: hashed maintenance script and CSS, security headers on real 503')
+            assert admin.evaluate(toggle, False) is False
+            assert page.reload(wait_until='load').status == 200
+            print('PASS: Admin maintenance on/off, hashed maintenance script and CSS, security headers on real 503')
             browser.close()
             return
         for route in ('/api/v1/media', '/api/v1/media/music'):
@@ -56,7 +67,8 @@ def main():
             assert "'nonce-" in response.headers['content-security-policy']
             assert page.evaluate('window.cspViolations') == [], (route, page.evaluate('window.cspViolations'))
         page.locator('#categoryGrid .card').first.wait_for(state='visible')
-        page.goto(base + '/api/v1/media/music/category?path=music%2Fsecurity-fixture', wait_until='networkidle')
+        # Playback prefetch can keep the network busy after the UI is ready.
+        page.goto(base + '/api/v1/media/music/category?path=music%2Fencrypted-fixture', wait_until='domcontentloaded')
         page.locator('#mediaList .media-item').nth(1).wait_for(state='visible')
         assert page.evaluate('window.cspViolations') == []
 
@@ -72,19 +84,19 @@ def main():
         }""")
         page.wait_for_function('() => window.cspViolations.length >= 3')
         assert page.evaluate('!!window.injectedScriptExecuted || !!window.injectedHandlerExecuted || !!window.injectedMarkerExecuted') is False
-        catalog = context.request.get(base + '/api/v1/media/catalog/media?media_type=music&path=music%2Fsecurity-fixture&playback_session_id=security-smoke').json()
-        media_id = catalog['entries'][0]['karaoke_id']
+        media_id = page.evaluate('currentMediaList[0].karaoke_id')
+        assert media_id
         page.goto(base + '/karaoke/?media=' + urllib.parse.quote(media_id), wait_until='networkidle')
         assert 'no-store' in context.request.get(base + '/karaoke/').headers['cache-control']
         assert page.evaluate('window.cspViolations') == []
         assert page.evaluate("(document.permissionsPolicy||document.featurePolicy).allowsFeature('microphone')") is True
-        response = context.request.post(base + '/api/v1/media/admin/elevate', form={'token': os.environ['ADMIN_KEY']})
+        response = context.request.post(base + '/api/v1/media/admin/elevate', form={'token': admin_key})
         if response.status != 200:
             try:
                 detail = str(response.json().get('detail', 'missing error detail'))
             except Exception:
                 detail = 'non-JSON error response'
-            detail = detail.replace(os.environ['ADMIN_KEY'], '<redacted>')[:512]
+            detail = detail.replace(admin_key, '<redacted>')[:512]
             raise AssertionError(('Admin elevation', response.status, detail))
         # Follow the real login destination. A relative canonical redirect
         # must preserve the ephemeral public HTTPS port.

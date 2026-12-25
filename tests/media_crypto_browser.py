@@ -40,27 +40,44 @@ def recording_footer(data):
     return json.loads(data[end - size:end])
 
 
-def open_upload_choice(page, button):
-    # The media module and hover/focus upload menu follow the normal Admin UI.
+def choose_files(page, button, files, expected_success):
     page.locator('#uploadBtn').click()
-    page.locator(button).click()
-    dialog = page.locator('dialog.upload-storage-mode-dialog')
-    dialog.wait_for(state='visible')
-    return dialog
-
-
-def choose_files(page, button, mode, files, expected_success):
-    dialog = open_upload_choice(page, button)
-    assert dialog.locator('div button').all_text_contents() == ['加密落盘', '明文落盘']
-    # A new picker must never inherit the previous selection's mode.
-    assert page.evaluate("() => [...document.querySelectorAll('input[type=file]')].every(input => !input.dataset.storageMode)")
     with page.expect_file_chooser() as chooser:
-        dialog.get_by_role('button', name=mode, exact=True).click()
+        page.locator(button).click()
     chooser.value.set_files(files)
+    name = files['name'] if isinstance(files, dict) else pathlib.Path(files).name
     page.wait_for_function(
-        "count => document.getElementById('uploadSummary').textContent === `完成：成功 ${count}，失败 0`",
-        arg=expected_success, timeout=90000)
-    assert page.evaluate("() => [...document.querySelectorAll('input[type=file]')].every(input => !input.dataset.storageMode)")
+        "name => !uploadRunning && document.getElementById('uploadResults').textContent.includes(name)",
+        arg=name, timeout=90000)
+    summary = page.locator('#uploadSummary').text_content()
+    assert summary == f'完成：成功 {expected_success}，失败 {int(not expected_success)}', summary
+
+
+def selected_targets(admin, paths):
+    return admin.evaluate("""async paths => Promise.all(paths.map(async path => {
+        const parent = path.slice(0,path.lastIndexOf('/'));
+        const tree = await api('/api/v1/media/admin/tree?path='+encodeURIComponent(parent));
+        const item = tree.items.find(entry => entry.path === path);
+        if (!item?.media_id) throw new Error('Missing resource identity for '+path);
+        return {path, resource_id:item.media_id, kind:item.kind};
+    }))""", paths)
+
+
+def download_plan(admin, *paths):
+    return admin.evaluate("""async targets=>api('/api/v1/media/admin/download/plan', {
+        method:'POST', headers:requestHeaders(), body:JSON.stringify({targets})
+    })""", selected_targets(admin, paths))
+
+
+def delete_file(admin, path):
+    target, = selected_targets(admin, [path])
+    assert target.pop('kind') == 'file'
+    result = admin.evaluate("""async target=>api('/api/v1/media/admin/delete', {
+        method:'POST', headers:requestHeaders(), body:JSON.stringify({targets:[target]})
+    })""", target)
+    deleted, = result['items']
+    assert deleted['state'] == 'deleted' and deleted['path'] == path
+    assert deleted['resource_id'] == target['resource_id']
 
 
 def main():
@@ -69,8 +86,7 @@ def main():
     parser.add_argument('--fixtures', required=True)
     parser.add_argument('--output', required=True)
     args = parser.parse_args()
-    parsed = urllib.parse.urlsplit(args.base_url)
-    if parsed.scheme != 'https' or parsed.hostname != 'business.fixture.localhost' or parsed.port not in (None,443):
+    if args.base_url != 'https://business.fixture.test':
         raise SystemExit('Only a fresh loopback HTTPS fixture is allowed')
     base = args.base_url.rstrip('/')
     fixtures = pathlib.Path(args.fixtures).resolve()
@@ -81,37 +97,46 @@ def main():
     assert len(expected['01-first.mp3']) > 1048576, 'first MP3 must cross an authenticated chunk boundary'
     lyric = fixtures / 'crypto-lyrics.lrc'
     lyric_text = lyric.read_text(encoding='utf-8')
+    admin_key = os.environ.pop('ADMIN_KEY')
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(
             executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE'), headless=True,
-            args=['--no-sandbox', '--ignore-certificate-errors', '--autoplay-policy=no-user-gesture-required',
-                  '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
-        context = browser.new_context(ignore_https_errors=True, accept_downloads=True)
-        context.add_init_script("""(() => {
+            args=['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required',
+                  '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+                  '--use-file-for-fake-audio-capture=' + str(fixtures / 'silence.wav')])
+        admin_context = browser.new_context(accept_downloads=True)
+        context = browser.new_context(accept_downloads=True)
+        admin_context.add_init_script("""(() => {
             const now=Date.now.bind(Date);
             window.cryptoTestClockOffset=7*60*60*1000;
             Date.now=()=>now()+window.cryptoTestClockOffset;
         })();""")
         context.add_init_script("window.cspViolations=[];document.addEventListener('securitypolicyviolation',e=>window.cspViolations.push(e.effectiveDirective));")
-        context.add_init_script("window.cryptoTestPageHides=0;addEventListener('pagehide',()=>window.cryptoTestPageHides++);")
+        admin_context.add_init_script("window.cspViolations=[];document.addEventListener('securitypolicyviolation',e=>window.cspViolations.push(e.effectiveDirective));")
+        admin_context.add_init_script("window.cryptoTestPageHides=0;addEventListener('pagehide',()=>window.cryptoTestPageHides++);")
         requests = []
         grants = []
+        key_statuses = []
         recording_tickets = []
+        admin_context.on('request', lambda request: requests.append({'url': request.url, 'method': request.method}))
         context.on('request', lambda request: requests.append({'url': request.url, 'method': request.method}))
         context.on('request', lambda request: recording_tickets.append(json.loads(request.post_data))
                    if request.url.endswith('/recordings/ticket') else None)
 
         def record_grant(response):
-            if response.url.split('?')[0].endswith('/crypto/key') and response.status == 200:
-                grants.append(response.json())
+            if response.url == base + '/api/v1/media/crypto/key':
+                key_statuses.append(response.status)
+                if response.status == 200:
+                    grants.append(response.json())
 
         context.on('response', record_grant)
-        login = context.request.post(base + '/api/v1/media/admin/elevate', form={'token': os.environ['ADMIN_KEY']})
+        login = admin_context.request.post(base + '/api/v1/media/admin/elevate', form={'token': admin_key})
         assert login.status == 200
-        admin = context.new_page()
+        assert context.request.get(base + '/api/v1/media/admin/storage-pool', max_redirects=0).status in (401, 403)
+        admin = admin_context.new_page()
         worker_errors = []
         worker_versions = {}
-        inspector = context.new_cdp_session(admin)
+        inspector = admin_context.new_cdp_session(admin)
         inspector.on('ServiceWorker.workerErrorReported', lambda event: worker_errors.append(event['errorMessage']))
         inspector.on('ServiceWorker.workerVersionUpdated', lambda event: worker_versions.update(
             {value['versionId']: value for value in event['versions']}))
@@ -136,15 +161,24 @@ def main():
         assert registered_worker['scope'] == base + '/' and worker_errors == []
         admin.locator('.admin-module[data-admin-module="media"] .module-heading').click()
         admin.locator('#uploadSiteType').wait_for(state='visible')
-        admin.wait_for_function("() => [...document.getElementById('uploadSiteType').options].some(option => option.value === 'primary' && !option.disabled)")
-        admin.locator('#uploadSiteType').select_option('primary')
+        admin.wait_for_function("() => uploadPoolReady")
+        pool = admin.evaluate("() => refreshUploadSiteTypes()")
+        assert any(d['site_type'] == 'primary' and d['writable'] for d in pool['upload_destinations']), (
+            'Missing writable primary', pool['standalone'],
+            [(d['site_type'], bool(d['address'])) for d in pool['upload_destinations']],
+            [{k: m.get(k) for k in ('member_kind', 'writable', 'health', 'allocated_bytes',
+                                    'available_bytes', 'physical_free_bytes')} for m in pool['members']])
+        primary = admin.evaluate("() => [...uploadDestinations.values()].find(d => d.site_type === 'primary' && d.writable).member_id")
+        assert re.fullmatch('[0-9a-f]{32}', primary)
+        assert admin.locator('#uploadSiteType').input_value() == '' and admin.locator('#uploadFolder').is_disabled()
+        admin.locator('#uploadSiteType').select_option(primary)
         admin.locator('.tree-row[data-path="music"]').dblclick()
         admin.wait_for_function("() => currentPath === 'music'")
-        choose_files(admin, '#uploadFolder', '加密落盘', str(folder), 2)
+        choose_files(admin, '#uploadFolder', str(folder), 2)
         admin.locator('.tree-row[data-path="music/encrypted-fixture"]').dblclick()
         admin.locator('.tree-row[data-path="music/encrypted-fixture/01-first.mp3"]').wait_for()
-        admin.wait_for_function("() => [...document.querySelectorAll('.media-encryption-badge')].map(item=>item.textContent).join(',') === '加密落盘,加密落盘'")
-        assert admin.locator('.media-encryption-badge').all_text_contents() == ['加密落盘', '加密落盘']
+        admin.wait_for_function("() => document.querySelectorAll('.media-site-badge.site-primary').length === 2")
+        assert admin.locator('.media-site-badge').all_text_contents() == ['主站', '主站']
         assert sum(item['url'].endswith('/admin/crypto/session') for item in requests) == 1
         # Another file must reuse the same deadline even after a wall-clock jump.
         admin.evaluate('window.cryptoTestClockOffset=-7*60*60*1000')
@@ -154,39 +188,35 @@ def main():
             let count=0;for await(const entry of directory.entries())count++;return count;
         }""") == 0
 
-        # Every subsequent file/lyric choice independently asks for its mode.
-        open_upload_choice(admin, '#uploadFiles').get_by_role('button', name='取消', exact=True).click()
-        choose_files(admin, '#uploadFiles', '明文落盘', str(fixtures / 'plain.wav'), 1)
-        choose_files(admin, '#uploadLyrics', '加密落盘', str(lyric), 1)
+        choose_files(admin, '#uploadFiles', str(fixtures / 'silence.wav'), 1)
+        choose_files(admin, '#uploadLyrics', str(lyric), 1)
         admin.evaluate("async()=>{currentPath='vido';clearMediaSelection();await renderTree()}")
-        choose_files(admin, '#uploadFolder', '加密落盘', str(fixtures / 'encrypted-video'), 1)
+        choose_files(admin, '#uploadFolder', str(fixtures / 'encrypted-video'), 1)
         admin.evaluate("""async () => await api('/api/v1/media/admin/lyrics/relations', {
-            method:'POST', headers:requestHeaders(), body:JSON.stringify({origin_kind:'track',
-            origin_path:'music/encrypted-fixture/01-first.mp3',linked_paths:['lyrics/crypto-lyrics.lrc']})
+            method:'POST', headers:requestHeaders(), body:JSON.stringify({origin_kind:'lyric',
+            origin_path:'lyrics/crypto-lyrics.lrc',linked_paths:['music/encrypted-fixture/01-first.mp3'],unlinked_paths:[]})
         })""")
         assert sum(item['url'].endswith('/admin/crypto/session') for item in requests) == 1
 
         # Artificially fail the encryption component; the upload path must stop
-        # before a multipart request and must not switch to plaintext.
-        before_uploads = sum(item['url'].endswith('/upload/item') for item in requests)
-        admin.evaluate("() => {window.testOriginalEncrypt=FrontierMediaCrypto.encryptFile;FrontierMediaCrypto.encryptFile=async()=>{throw new Error('acceptance encryption failure')};}")
-        dialog = open_upload_choice(admin, '#uploadFiles')
-        with admin.expect_file_chooser() as chooser:
-            dialog.get_by_role('button', name='加密落盘', exact=True).click()
-        chooser.value.set_files({'name': 'must-not-publish.wav', 'mimeType': 'audio/wav', 'buffer': b'must not leave browser as plaintext'})
-        admin.wait_for_function("() => document.getElementById('uploadSummary').textContent === '完成：成功 0，失败 1'")
-        assert sum(item['url'].endswith('/upload/item') for item in requests) == before_uploads
-        admin.evaluate('FrontierMediaCrypto.encryptFile=window.testOriginalEncrypt;delete window.testOriginalEncrypt')
+        # before preparing a selected upload and must not switch to plaintext.
+        before_uploads = len(requests)
+        admin.evaluate("() => {window.testOriginalEncrypt=FrontierMediaCrypto.encryptUploadFile;FrontierMediaCrypto.encryptUploadFile=async()=>{throw new Error('acceptance encryption failure')};}")
+        choose_files(admin, '#uploadFiles', {'name': 'must-not-publish.mp4', 'mimeType': 'video/mp4',
+                                             'buffer': b'must not leave browser as plaintext'}, 0)
+        assert 'acceptance encryption failure' in admin.locator('#uploadResults').text_content()
+        assert not any('/upload/' in item['url'] for item in requests[before_uploads:])
+        admin.evaluate('FrontierMediaCrypto.encryptUploadFile=window.testOriginalEncrypt;delete window.testOriginalEncrypt')
 
         # Download the actual stored ciphertext via the same authorized source
         # used by playback; compare its size/hash with the uploaded plaintext.
-        plan = admin.evaluate("async()=>await api('/api/v1/media/admin/download/plan?paths='+encodeURIComponent(JSON.stringify(['music/encrypted-fixture','lyrics/crypto-lyrics.lrc','vido/encrypted-video'])))")
+        plan = download_plan(admin, 'music/encrypted-fixture', 'lyrics/crypto-lyrics.lrc', 'vido/encrypted-video')
         encrypted_items = [item for item in plan['items'] if item.get('encryption')]
-        assert len(encrypted_items) == 4
+        assert len(encrypted_items) == len(plan['items']) == 5
         admin_download_url = admin.url
         with admin.expect_download(timeout=90000) as event:
             admin.evaluate('items=>FrontierMediaCrypto.downloadPlan(items)', plan['items'])
-        archive_path = output / 'encrypted-and-plain.zip'
+        archive_path = output / 'encrypted.zip'
         event.value.save_as(archive_path)
         assert event.value.failure() is None
         assert admin.url == admin_download_url and admin.evaluate('window.cryptoTestPageHides') == 0
@@ -195,7 +225,7 @@ def main():
             for name, original in expected.items():
                 assert digest(archive.read('music/encrypted-fixture/' + name)) == digest(original)
             assert archive.read('lyrics/crypto-lyrics.lrc').decode('utf-8') == lyric_text
-            assert digest(archive.read('music/encrypted-fixture/plain.wav')) == digest((fixtures / 'plain.wav').read_bytes())
+            assert digest(archive.read('music/encrypted-fixture/silence.wav')) == digest((fixtures / 'silence.wav').read_bytes())
             assert digest(archive.read('vido/encrypted-video/clip.mp4')) == digest((fixtures / 'encrypted-video/clip.mp4').read_bytes())
         with admin.expect_download(timeout=90000) as event:
             single_item = next(item for item in encrypted_items if item['path'].endswith('.mp3'))
@@ -219,7 +249,7 @@ def main():
             admin.wait_for_timeout(100)
         assert worker_versions[active_version['versionId']].get('runningStatus') == 'stopped'
         restart_sessions = sum(item['url'].endswith('/media/admin/crypto/session') for item in requests)
-        restart_plan = admin.evaluate("async()=>await api('/api/v1/media/admin/download/plan?paths='+encodeURIComponent(JSON.stringify(['music/encrypted-fixture'])))")
+        restart_plan = download_plan(admin, 'music/encrypted-fixture')
         with admin.expect_download(timeout=90000) as event:
             admin.evaluate('items=>FrontierMediaCrypto.downloadPlan(items)', restart_plan['items'])
         restarted_path = output / 'worker-restarted.zip'
@@ -229,7 +259,7 @@ def main():
             assert archive.testzip() is None
             for name, original in expected.items():
                 assert digest(archive.read('music/encrypted-fixture/' + name)) == digest(original)
-            assert digest(archive.read('music/encrypted-fixture/plain.wav')) == digest((fixtures / 'plain.wav').read_bytes())
+            assert digest(archive.read('music/encrypted-fixture/silence.wav')) == digest((fixtures / 'silence.wav').read_bytes())
         assert sum(item['url'].endswith('/media/admin/crypto/session') for item in requests) == restart_sessions
         assert admin.url == admin_download_url and admin.evaluate('window.cryptoTestPageHides') == 0
 
@@ -253,18 +283,27 @@ def main():
         renamed_video.wait_for_function('() => art && art.video.currentTime > 0.05', timeout=30000)
         assert renamed_video.evaluate('currentMediaList[0].encryption.file_id') == video_id
         assert renamed_video.evaluate("currentMediaList[0].media_path === 'vido/renamed-video/clip.mp4'")
+        delete_file(admin, 'vido/renamed-video/clip.mp4')
+        before_delete_read = len(key_statuses)
+        denied = renamed_video.evaluate("""async () => {
+            const item = currentMediaList[0];
+            try {
+                const response=await fetch(item.url, {headers:{Range:'bytes=0-43'}});
+                if (response.status === 503) return true;
+                if (response.status !== 206) return false;
+                // A streaming Range can send headers before the worker asks the
+                // Master for permission to decrypt its first cached chunk.
+                await response.body.getReader().read();
+                return false;
+            } catch (error) { return error instanceof TypeError; }
+        }""")
+        # An absent sealed listing fails closed with the same 503 as an
+        # inaccessible one. Verify independently that the Admin tree removed the entry.
+        assert denied and 503 in key_statuses[before_delete_read:], (
+            'Deleted object returned bytes or no fresh denial', key_statuses[before_delete_read:])
+        assert admin.evaluate("""async()=>!(await api('/api/v1/media/admin/tree?path=vido%2Frenamed-video'))
+            .items.some(item=>item.path==='vido/renamed-video/clip.mp4')""")
         renamed_video.close()
-        deleted = admin.evaluate("""async()=>await api('/api/v1/media/admin/delete', {
-            method:'POST',headers:requestHeaders(),body:JSON.stringify({paths:['vido/renamed-video/clip.mp4']})
-        })""")
-        assert deleted.get('deleted', 0) == 1
-        admin.evaluate("FrontierMediaCrypto.resetFault('vido/renamed-video/clip.mp4')")
-        denied = admin.evaluate("""async id=>{
-            await FrontierMediaCrypto.ensureWorker();
-            const response=await fetch(FrontierMediaCrypto.virtualUrl('vido/renamed-video/clip.mp4',false,id));
-            return response.status;
-        }""", video_id)
-        assert denied == 404, f'deleted encrypted object still authorized: HTTP {denied}'
 
         audio_url = base + '/api/v1/media/music/category?path=music%2Fencrypted-fixture'
         audio_session_baseline = sum(item['url'].endswith('/media/crypto/session') for item in requests)
@@ -275,6 +314,7 @@ def main():
         first_entry = next(item for item in state['entries'] if item['media_path'].endswith('01-first.mp3'))
         assert first_entry.get('encryption')
         assert '/__fc_media/' in first_entry['url']
+        assert 'encrypted-fixture' not in urllib.parse.unquote(first_entry['url'])
         crossing = player.evaluate("""async url=>{
             const response=await fetch(url,{credentials:'same-origin',headers:{Range:'bytes=1048541-1048619'}});
             const bytes=new Uint8Array(await response.arrayBuffer());
@@ -292,12 +332,26 @@ def main():
             if grant['encryption']['file_id'] != first_entry['encryption']['file_id']:
                 continue
             source_url = urllib.parse.urljoin(base, grant['source_url'])
-            raw = context.request.get(source_url)
-            assert raw.status == 200
-            assert raw.headers.get('content-type', '').split(';', 1)[0].strip() == 'application/octet-stream', raw.headers
-            assert 'no-store' in raw.headers.get('cache-control', '').lower(), raw.headers
-            assert len(raw.body()) == grant['encryption']['ciphertext_size']
-            assert digest(raw.body()) != digest(expected['01-first.mp3'])
+            assert grant['source_transport'] == 'Local' and grant['source_owner_id'] == primary
+            assert re.fullmatch(re.escape(base) + '/api/v1/media/master-local/[a-f0-9]{64}', source_url)
+            assert set(grant['source_headers']) == {'X-Media-Capability'}
+            assert context.request.get(source_url, headers={'Range': 'bytes=0-43'}).status == 401
+            size = grant['encryption']['ciphertext_size']
+            chunk = grant['encryption']['chunk_size'] + 16
+
+            def read_cipher(start, stop):
+                headers = {**grant['source_headers'], 'Range': f'bytes={start}-{stop-1}'}
+                raw = context.request.get(source_url, headers=headers)
+                assert raw.status == 206 and raw.headers['content-range'] == f'bytes {start}-{stop-1}/{size}'
+                assert raw.headers['content-type'].split(';', 1)[0].strip() == 'application/octet-stream'
+                assert 'no-store' in raw.headers.get('cache-control', '').lower()
+                assert len(raw.body()) == stop - start
+                return raw.body()
+
+            prefix = read_cipher(0, 44)
+            cipher = b''.join(read_cipher(i, min(i+chunk, size)) for i in range(0, size, chunk))
+            assert len(cipher) == size and cipher[:44] == prefix
+            assert digest(cipher) != digest(expected['01-first.mp3'])
             break
         else:
             raise AssertionError('actual encrypted source grant not observed')
@@ -319,7 +373,8 @@ def main():
 
         # Read the encrypted lyric through both standalone and karaoke paths.
         lyrics_page = context.new_page()
-        lyrics_page.goto(base + '/api/v1/media/lyrics?track=music%2Fencrypted-fixture%2F01-first.mp3', wait_until='networkidle')
+        lyrics_page.goto(base + '/api/v1/media/lyrics?' + urllib.parse.urlencode({
+            'track': first_entry['media_path'], 'resource_id': first_entry['resource_id']}), wait_until='networkidle')
         lyrics_page.wait_for_function("() => document.getElementById('lyricsBoard').textContent.includes('浏览器解密歌词')", timeout=15000)
         assert lyrics_page.evaluate('window.cspViolations') == []
         karaoke_id = first_entry['karaoke_id']
@@ -329,16 +384,7 @@ def main():
         assert karaoke.evaluate("state.context.stream_url.includes('/__fc_media/')")
         assert karaoke.evaluate('window.cspViolations') == []
 
-        # Save only the browser-encrypted snapshot, including the audio footer.
-        # The supported TLS promotion/account APIs prepare a real local pool.
-        promoted = admin.evaluate("""async () => {
-            const nodes=await api('/api/v1/media/admin/nodes');
-            if(nodes.role==='Standalone')return api('/api/v1/media/admin/nodes/promote', {
-                method:'POST',headers:requestHeaders(),body:JSON.stringify({role:'Master',endpoint:'https://nginx',local_capacity_gib:2})
-            });
-            return nodes;
-        }""")
-        assert promoted['role'] == 'Master'
+        assert admin.evaluate("async () => (await api('/api/v1/media/admin/nodes')).role") == 'Master'
         context.grant_permissions(['microphone'], origin=base)
         karaoke_session_baseline = sum(item['url'].endswith('/media/crypto/session') for item in requests)
         karaoke.locator('#record').click()
@@ -361,44 +407,52 @@ def main():
             'challenge': challenge['challenge'], 'captcha': visible_captcha_answer(image.text()), 'webrtc_addresses': []})
         assert registered.status == 200, (registered.status, registered.json().get('detail'))
         karaoke.evaluate('async()=>await refreshAccount()')
-        karaoke.evaluate("state.recordingSnapshot.title=' \\u0085 '+state.recordingSnapshot.title+' \\u0085 '")
-        karaoke.locator('#upload').click()
-        karaoke.wait_for_function("() => document.getElementById('status').textContent === '录音已上传到个人空间。'", timeout=60000)
-        assert len(recording_tickets) == 1
-        submitted = recording_tickets[0]
-        assert submitted['lyrics'] == [] and submitted['preparation_token']
-        assert submitted['title'] == karaoke.evaluate('recordingTitle(state.recordingSnapshot.title)')
-        assert '浏览器解密歌词' not in json.dumps(submitted, ensure_ascii=False)
-        assert set(submitted['encrypted_lyrics']) == {'encryption', 'ciphertext'}
-        saved = karaoke.evaluate("async()=>await accountApi('/recordings')")['items']
-        assert len(saved) == 1 and saved[0]['lyrics'] == []
-        assert saved[0]['encrypted_lyrics'] == submitted['encrypted_lyrics']
-        recording_id = saved[0]['recording_id']
-        stored = context.request.get(base + '/api/v1/karaoke/account/recordings/' + recording_id + '/download')
-        assert stored.status == 200
-        opaque_footer = recording_footer(stored.body())
-        assert opaque_footer['lyrics'] == [] and opaque_footer['encrypted_lyrics'] == submitted['encrypted_lyrics']
-        assert opaque_footer['title'] == submitted['title']
-        assert 'preparation_token' not in opaque_footer
-        assert '浏览器解密歌词'.encode() not in stored.body()
-        assert len(stored.body()) == submitted['size_bytes']
-        deleted_lyric = admin.evaluate("""async()=>await api('/api/v1/media/admin/delete', {
-            method:'POST',headers:requestHeaders(),body:JSON.stringify({paths:['lyrics/crypto-lyrics.lrc']})
-        })""")
-        assert deleted_lyric.get('deleted', 0) == 1
-        karaoke.evaluate('state.lyrics=[];state.activeLyric=-2')
-        karaoke.locator('#account').click()
-        karaoke.locator('.recording-item').get_by_role('button', name='试听', exact=True).click()
-        karaoke.wait_for_function("() => state.lyrics.some(entry=>entry.text==='浏览器解密歌词') && document.getElementById('preview').currentTime > 0", timeout=30000)
-        assert sum(item['url'].endswith('/media/crypto/session') for item in requests) == karaoke_session_baseline
-        assert karaoke.evaluate('window.cspViolations') == []
-        karaoke.locator('#account').click()
-        with karaoke.expect_download(timeout=30000) as event:
-            karaoke.locator('.recording-item').get_by_role('button', name='下载', exact=True).click()
-        recording_path = output / 'encrypted-lyric-recording.webm'
-        event.value.save_as(recording_path)
-        assert event.value.failure() is None
-        assert recording_footer(recording_path.read_bytes()) == opaque_footer
+        assert karaoke.evaluate("() => state.account && sealedRecordingUpload()")
+        assert context.request.get(base + '/api/v1/media/admin/storage-pool', max_redirects=0).status in (401, 403)
+        assert karaoke.locator('#upload').is_disabled()
+        destinations = karaoke.evaluate("recordingDestinations()")
+        if not destinations:
+            # Only a paired Direct storage follower can accept sealed recordings.
+            # A fresh single-Master fixture must never fall back to local plaintext.
+            assert karaoke.evaluate("state.accountStatus.storage_available === false && state.accountStatus.recording_destinations.length === 0")
+            assert not recording_tickets
+            print('PASS: recording upload disabled without Direct storage. Upload, history and recording download not exercised.')
+        else:
+            karaoke.locator('#account').click()
+            karaoke.locator('#bindStorage').select_option(destinations[0]['member_id'])
+            karaoke.locator('#accountClose').click()
+            karaoke.evaluate("state.recordingSnapshot.title=' \\u0085 '+state.recordingSnapshot.title+' \\u0085 '")
+            karaoke.locator('#upload').click()
+            karaoke.wait_for_function("() => document.getElementById('status').textContent === '录音已上传到个人空间。'", timeout=60000)
+            assert len(recording_tickets) == 1
+            submitted = recording_tickets[0]
+            assert submitted['storage_member_id'] == destinations[0]['member_id']
+            assert submitted['preparation_token'] and submitted['cipher_sha256'] and submitted['encryption']
+            assert submitted['title'] == karaoke.evaluate('recordingTitle(state.recordingSnapshot.title)')
+            assert 'lyrics' not in submitted and '浏览器解密歌词' not in json.dumps(submitted, ensure_ascii=False)
+            saved = karaoke.evaluate("async()=>await accountApi('/recordings')")['items']
+            assert len(saved) == 1 and saved[0]['recording_id'] == submitted['recording_id']
+            assert '浏览器解密歌词' not in json.dumps(saved, ensure_ascii=False)
+            delete_file(admin, 'lyrics/crypto-lyrics.lrc')
+            karaoke.evaluate('state.lyrics=[];state.activeLyric=-2')
+            karaoke.locator('#account').click()
+            karaoke.locator('.recording-item').get_by_role('button', name='试听', exact=True).click()
+            karaoke.wait_for_function("() => state.lyrics.some(entry=>entry.text==='浏览器解密歌词') && document.getElementById('preview').currentTime > 0", timeout=30000)
+            assert sum(item['url'].endswith('/media/crypto/session') for item in requests) == karaoke_session_baseline
+            assert karaoke.evaluate('window.cspViolations') == []
+            karaoke.locator('#account').click()
+            with karaoke.expect_download(timeout=30000) as event:
+                karaoke.locator('.recording-item').get_by_role('button', name='下载', exact=True).click()
+            recording_path = output / 'encrypted-lyric-recording.webm'
+            event.value.save_as(recording_path)
+            assert event.value.failure() is None
+            # The authorized browser decrypts both recording and footer together.
+            data = recording_path.read_bytes()
+            footer = recording_footer(data)
+            assert len(data) == submitted['encryption']['plaintext_size']
+            assert footer['title'] == submitted['title'] and 'preparation_token' not in footer
+            assert any(entry['text'] == '浏览器解密歌词' for entry in footer['lyrics'])
+            print('PASS: sealed recording ticket, history and decrypted download after lyric deletion')
         karaoke.close()
         lyrics_page.close()
         player.close()
@@ -415,7 +469,10 @@ def main():
             tampered_requests.append(route.request.url)
             route.fulfill(response=original, body=bytes(payload))
 
-        context.route(base + '/api/v1/media/stream**', tamper)
+        context.close()
+        context = browser.new_context()
+        context.add_init_script("window.cspViolations=[];document.addEventListener('securitypolicyviolation',e=>window.cspViolations.push(e.effectiveDirective));")
+        context.route(base + '/api/v1/media/master-local/**', tamper)
         broken = context.new_page()
         broken.goto(audio_url, wait_until='networkidle')
         broken.wait_for_function("""() => currentMediaList.length &&
@@ -427,7 +484,7 @@ def main():
         assert len(tampered_requests) <= count + 1, 'authenticated decryption failure entered a network retry loop'
         assert broken.evaluate('window.cspViolations') == []
         browser.close()
-        print('PASS: real Chromium explicit storage choices; bounded encrypted upload; OPFS cleanup; plaintext failure refused; authenticated Range/seek/continuous MP3; native MP4 seek; rename/delete authorization; session reuse; encrypted lyric/karaoke; opaque recorded lyric ticket/footer/history/download after source deletion; ZIP64/single downloads; tamper held')
+        print('PASS: real Chromium explicit Master storage selection; bounded encrypted upload; OPFS cleanup; plaintext failure refused; authenticated Range/seek/continuous MP3; native MP4 seek; rename/delete authorization; session reuse; encrypted lyric/karaoke; ZIP64/single downloads; tamper held')
 
 
 if __name__ == '__main__':
