@@ -23,6 +23,7 @@ docker build -t "$FRONTIERCLOUD_TEST_BROWSER_IMAGE" - < tests/browser.Dockerfile
 FRONTIERCLOUD_IMAGE_SOURCE=local bash scripts/build-native-images.sh "$FRONTIERCLOUD_REVISION"
 export FRONTIERCLOUD_TEST_LOCAL_IMAGES=1
 docker pull redis:7.4.11-alpine
+docker pull coturn/coturn:4.17.2-r0-alpine
 bash scripts/test-native-default.sh
 bash scripts/test-browser-security.sh
 bash scripts/test-native-matrix.sh
