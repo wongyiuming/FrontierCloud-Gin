@@ -374,8 +374,15 @@ certification. See docs/validation-and-promotion.md for
 the exact budgets and release-scoped security evidence.
 
 Heavy acceptance runs only on the prepared development host: five native nodes (one Master, two Direct storage nodes, two Relay storage nodes), all using embedded SQLite. No mixed Python/Go fleet or Python application acceptance remains. Hosted test CI has an explicit three-minute hard limit per parallel job, no serial test-job chains, Docker builds, fleet, real database, or real-browser jobs. A timeout is a failure, not permission to extend the limit. A separate exact-test-success-gated compilation workflow publishes public exact-SHA Web/Nginx runtime images, with parallel ten-minute jobs and no acceptance work. Fresh-install alias promotion waits for verified public component publication. Deployers pin manifest digests and validate runtime/schema/source/platform before use.
-Production pull/proof failures stop and never compile. Explicit immutable-source
-development builds are separate from installation and upgrade.
+On a fresh online install, the deployment script resolves an empty revision to
+the current main commit once. It checks publication before saving the SHA and
+digest lock. A failed pull or proof stops installation. Raw Compose requires
+an explicit SHA. Restarts use the saved revision and images without lookup.
+
+An explicitly selected offline installation builds from one trusted Git
+snapshot and its prepared dependencies with build networking disabled.
+Record and reuse the local image IDs separately from GHCR releases.
+The product runtime never builds images or contacts the Docker daemon.
 
 Wiki operations guidance is maintained in the separate GitHub Wiki repository. Do not track docs/wiki in this repository.
 
@@ -522,10 +529,11 @@ required evidence and public-network limits.
 
 ## Fresh-start configuration baseline
 
-Compose requires FRONTIERCLOUD_REVISION, the full 40-character commit SHA
-of the published Web and Nginx images. For HTTPS also set TLS_ENABLED=true
-and SERVER_NAME. The default graph pulls pinned images and starts product
-services and initializers. HTTP startup still requires the image revision.
+The deployment script supplies FRONTIERCLOUD_REVISION to Compose. It selects
+a published commit online or the trusted source snapshot offline. Direct
+use of the repository Compose files requires the full 40-character published
+commit SHA. For HTTPS also set TLS_ENABLED=true and SERVER_NAME. Fresh
+HTTP startup creates a standalone instance without Master promotion.
 Certificate paths and the ACME webroot are managed by the application. A valid DNS or public-IP identity and reachable standard
 validation/listening ports are prerequisites; DNS resolution is required only
 for DNS identities. Fresh installations never require prepared certificates.
