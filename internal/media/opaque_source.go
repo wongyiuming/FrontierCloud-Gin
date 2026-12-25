@@ -107,7 +107,7 @@ func (s *Service) opaqueIngressSource(ctx context.Context, tree *sealedtree.SQLS
 			return "", "", "", ErrUnavailable
 		}
 		policy, policyErr := routing.NativeTransport(ctx, placement.OwnerID)
-		if policyErr != nil || policy.MemberID != placement.OwnerID || policy.State != "applied" || policy.Revision < 1 || policy.ConfiguredTransport != policy.AppliedTransport || policy.AppliedTransport != "Direct" && policy.AppliedTransport != "Relay" {
+		if policyErr != nil || policy.MemberID != placement.OwnerID || !policy.PlaybackAcknowledged || policy.Revision < 1 || policy.ConfiguredTransport != policy.AppliedTransport || policy.AppliedTransport != "Direct" && policy.AppliedTransport != "Relay" {
 			return "", "", "", ErrUnavailable
 		}
 		transport = policy.AppliedTransport
@@ -115,9 +115,6 @@ func (s *Service) opaqueIngressSource(ctx context.Context, tree *sealedtree.SQLS
 	switch {
 	case placement.OwnerID == assertion.NodeID:
 		origin = assertion.PublicOrigin
-		if s.control.VerifyFollowerOpaqueReadiness(ctx, relation, origin) != nil {
-			return "", "", "", ErrUnavailable
-		}
 		token, err = s.control.MediaOpaqueIngressCapability(ctx, relation.ID, placement.OwnerID, placement.ReadAlias, placement.BlobID, placement.Bytes, sessionExpiresAt, placement.SHA256, placement.Encryption)
 	case transport == "Direct":
 		origin, token, err = s.control.MediaFollowerDirectOpaqueCapability(ctx, relation.ID, placement.OwnerID, placement.ReadAlias, placement.BlobID, placement.Bytes, sessionExpiresAt, placement.SHA256, placement.Encryption)

@@ -134,6 +134,9 @@ type PeerIngressRepository interface {
 }
 
 type NativeTransportPolicy struct {
+	// PlaybackAcknowledged binds the saved policy to the current receipt and
+	// address. A lost heartbeat changes readiness, not this acknowledgement.
+	PlaybackAcknowledged  bool   `json:"-"`
 	MemberID              string `json:"member_id"`
 	ConfiguredTransport   string `json:"configured_transport"`
 	AppliedTransport      string `json:"applied_transport"`

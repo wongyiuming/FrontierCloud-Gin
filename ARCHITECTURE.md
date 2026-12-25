@@ -145,6 +145,15 @@ Premaster recovery is independent of the Compose deployment lifecycle. See the
 
 Heartbeats report node health and applied storage configuration.
 
+For public encrypted-tree playback, the Master issues the key envelope and
+short-lived read capability locally. Reader probes belong to policy application
+and ingress selection. A lost heartbeat or unavailable reader must not prevent
+reauthorization of cached ciphertext. The active relationship, exact policy
+revision, confirmed Direct origin, ingress, browser session and authenticated
+placement still bind the grant. A changed origin or unacknowledged policy
+cannot inherit a grant. An uncached read waits for its original transport.
+Upload admission and Admin download authorization have separate requirements.
+
 ## 5. Managed media mutation
 
 Managed filesystem paths and database metadata form one business object lifecycle. Direct filesystem changes are not a supported substitute for FrontierCloud mutations.

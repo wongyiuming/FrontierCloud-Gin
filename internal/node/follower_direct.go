@@ -22,7 +22,7 @@ func (s *Service) MediaFollowerDirectPlainCapability(ctx context.Context, relati
 	return s.mediaFollowerDirectCapability(ctx, relationshipID, owner, objectID, resourceID, size, sessionExpiresAt, nil, digest, "")
 }
 
-// MediaFollowerDirectOpaqueCapability additionally requires v5 owner proof.
+// The signed transport acknowledgement pins the previously verified origin.
 // The caller must resolve the blob under the active encrypted-tree lease.
 func (s *Service) MediaFollowerDirectOpaqueCapability(ctx context.Context, relationshipID, owner, alias, blob string, size, sessionExpiresAt int64, digest string, meta *mediacrypto.Metadata) (string, string, error) {
 	if !resourceIdentifier.MatchString(blob) || !resourceIdentifier.MatchString(alias) || alias == blob || !resourceIdentifier.MatchString(digest) {
@@ -49,22 +49,21 @@ func (s *Service) mediaFollowerDirectCapability(ctx context.Context, relationshi
 		return "", "", ErrCapability
 	}
 	policy, err := repository.NativeTransport(ctx, owner)
-	if err != nil || policy.MemberID != owner || policy.State != "applied" || policy.Revision < 1 || policy.ConfiguredTransport != "Direct" || policy.AppliedTransport != "Direct" || policy.AppliedOrigin == "" {
+	if err != nil || policy.MemberID != owner || policy.Revision < 1 || policy.ConfiguredTransport != "Direct" || policy.AppliedTransport != "Direct" || policy.AppliedOrigin == "" {
 		return "", "", ErrCapability
 	}
 	var origin string
 	if blob != "" {
-		// The encrypted-tree admission already holds the Owner and ingress
-		// fences. One v5 proof authenticates both the pinned peer and its
-		// encrypted reader at the applied address.
-		origin, err = s.ObservedFollowerResourceOrigin(ctx, relationshipID)
-		if err != nil || origin != policy.AppliedOrigin || s.VerifyFollowerOpaqueReadiness(ctx, relation, origin) != nil {
-			return "", "", ErrCapability
-		}
-		if current, err := s.ObservedFollowerResourceOrigin(ctx, relationshipID); err != nil || current != origin {
+		// Key issuance is local to the Master. The browser may already hold
+		// authenticated ciphertext when the owner is completely offline.
+		origin = policy.AppliedOrigin
+		if !policy.PlaybackAcknowledged || ValidateFollowerResourceOrigin(origin) != nil {
 			return "", "", ErrCapability
 		}
 	} else {
+		if policy.State != "applied" {
+			return "", "", ErrCapability
+		}
 		origin, err = s.VerifyFollowerResourceIdentity(ctx, relationshipID)
 		if err != nil || origin != policy.AppliedOrigin || s.nativeTransportReady(ctx, relation, "Direct") != nil ||
 			digest != "" && s.VerifyFollowerPlainReadiness(ctx, relation, origin) != nil {

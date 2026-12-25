@@ -2,7 +2,10 @@ package node
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
@@ -219,6 +224,63 @@ func testFollowerDirectHandshake(t *testing.T, automatic bool) {
 	if p := policy(); p.State == "applied" {
 		t.Fatal("stale Direct observation remained applied", p)
 	}
+	if err := md.Nodes().RecordHeartbeat(ctx, id, false, 0, nil, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	offline, err := master.repo.Relationship(ctx, id)
+	if err != nil || offline.Status != "offline" || !policy().PlaybackAcknowledged || policy().EffectiveTransport != "Direct" {
+		t.Fatal("offline owner lost its confirmed playback route", err)
+	}
+	// No control transport or reader is available during reauthorization.
+	master.transport = nil
+	current, err := routing.PublicIngress(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, admission := network.WithPublicAdmission(ctx)
+	defer admission.Abort()
+	admitted, err = network.WithLocalPublicIngress(admitted, network.LocalPublicIngress{
+		NodeID: current.NodeID, PublicOrigin: current.PublicOrigin, Generation: current.Generation,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted = store.WithIngressPrerequisite(admitted, opaqueProbeFixtureLease{})
+	manager, err := mediacrypto.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := "browser:v2:" + strings.Repeat("c", 64)
+	session, err := manager.NewSession(binding, base64.StdEncoding.EncodeToString(client.PublicKey().Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err = manager.WithDirectSession(admitted, binding, session.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := mediacrypto.NewMetadata(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := func() (string, string, error) {
+		return master.MediaFollowerDirectOpaqueCapability(admitted, id, rel.PeerID, strings.Repeat("1", 64), strings.Repeat("2", 64), meta.CiphertextSize, time.Now().Unix()+60, strings.Repeat("3", 64), &meta)
+	}
+	origin, token, err := issue()
+	if err != nil || origin != "https://resource.test" {
+		t.Fatal("offline playback authorization", err)
+	}
+	credential, err := master.identity.vault.Unseal(offline.Credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = protocol.VerifyOpaqueIngressMediaToken(credential, token, time.Now().Unix()); err != nil {
+		t.Fatal("pinned owner cannot verify offline grant", err)
+	}
 	if _, err := md.Database().Exec("UPDATE node_relationships SET last_heartbeat=? WHERE relationship_id=?", time.Now().Unix(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +289,9 @@ func testFollowerDirectHandshake(t *testing.T, automatic bool) {
 	}
 	if p := policy(); p.State == "applied" || p.AppliedOrigin != "https://resource.test" {
 		t.Fatal("changed origin retained Direct application", p)
+	}
+	if _, _, err := issue(); err == nil || policy().PlaybackAcknowledged {
+		t.Fatal("a changed origin reused playback authorization")
 	}
 	record := md.Nodes().(interface {
 		RecordNativeDirectApplication(context.Context, string, int64, string) error

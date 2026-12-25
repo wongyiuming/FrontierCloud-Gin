@@ -106,6 +106,15 @@ video and the existing continuous MP3 MediaSource path use the same adapter.
 Interrupted network reads retry from the delivered offset. Local, Direct and
 Relay storage still transport opaque ciphertext through existing capabilities.
 
+Public encrypted-tree grants use the Master's authenticated placement and
+the acknowledged transport revision. Both the wrapped key and the read
+capability remain available when an otherwise paired storage owner is
+offline. Direct uses only the confirmed HTTPS origin. A new advertisement,
+revocation or policy change invalidates the old binding. Policy application
+still verifies the reader. Reissuing a playback grant sends no probe to the
+owner. Only a cache miss needs an actual ciphertext read. This behavior does
+not promise access when the Master or the active public ingress is down.
+
 Single-file downloads decrypt in the browser. Mixed folders use a bounded
 download plan and browser-streamed ZIP64 with CRC32, including plaintext and
 encrypted objects. ZIP entries retain full managed paths even when their
