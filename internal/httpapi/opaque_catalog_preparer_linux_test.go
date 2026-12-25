@@ -407,6 +407,11 @@ func TestOpaqueCatalogPreparerUsesRealGinAndTree(t *testing.T) {
 	if decoded.Entries[0].HasLyrics == nil || !*decoded.Entries[0].HasLyrics {
 		t.Fatal("native default lyric relation lost")
 	}
+	for _, entry := range decoded.Entries {
+		if entry.URL != "" {
+			t.Fatal("encrypted catalog advertised a legacy stream URL")
+		}
+	}
 	all, err := preparer.PrepareCatalog(request(true))
 	if err != nil {
 		t.Fatal(err)

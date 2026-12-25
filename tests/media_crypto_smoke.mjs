@@ -1081,6 +1081,8 @@ localEncryptedMedia.opaqueMedia = {resource_id: plainResource, object_id: plainO
 const encryptedLocalMediaCatalog = [{media_path: 'music/encrypted-opaque-local.mp3', native_source: true, source_identity_version: 1, resource_id: plainResource,
     object_id: plainObject, size_bytes: localEncryptedMedia.meta.ciphertext_size, encryption: localEncryptedMedia.meta}];
 await page.FrontierMediaCrypto.prepareCatalog(encryptedLocalMediaCatalog);
+assert.match(decodeURIComponent(encryptedLocalMediaCatalog[0].url), /^\/__fc_media\/[0-9a-f]{32}\/@sealed\/[0-9a-f]{32}\?object=[0-9a-f]{32}$/);
+assert(!decodeURIComponent(encryptedLocalMediaCatalog[0].url).includes('music/'));
 response = await workerFetch(encryptedLocalMediaCatalog[0].url);
 assert.deepEqual(new Uint8Array(await response.arrayBuffer()), plainBytes);
 assert.equal(cipherRequests.at(-1).url, opaqueLocalMediaURL);
@@ -1140,7 +1142,7 @@ let announceBothAcknowledgements;
 const bothAcknowledgements = new Promise(resolve => { announceBothAcknowledgements = resolve; });
 try {
     controller.postMessage = function(data, ports = []) {
-        if (data.type === 'fc-crypto-invalidate' && data.file_path === changedDescriptorPath) {
+        if (data.type === 'fc-crypto-invalidate' && data.file_path.startsWith('@sealed/')) {
             const port = ports[0];
             return originalPostMessage.call(this, data, [{postMessage(value) {
                 heldAcknowledgements.push(() => port.postMessage(value));

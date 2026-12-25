@@ -4,8 +4,10 @@
     const common = window.FrontierCryptoCommon;
     const admin = Boolean(document.getElementById('uploadFiles'));
     const apiBase = admin ? '/api/v1/media/admin/crypto' : '/api/v1/media/crypto';
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    const randomHandle = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
         byte => byte.toString(16).padStart(2, '0')).join('');
+    const token = randomHandle();
+    const workerPaths = new Map();
     let session = null;
     let sessionPromise = null;
     let workerPromise = null;
@@ -389,16 +391,28 @@
             return;
         }
         if (data.type !== 'fc-crypto-grant' || !event.ports[0]) return;
-        try { event.ports[0].postMessage({...await fileGrant(data.file_path, data.file_id, data.revalidate === true),
+        const path = workerPaths.get(data.file_path) || data.file_path;
+        try { event.ports[0].postMessage({...await fileGrant(path, data.file_id, data.revalidate === true),
             revalidated: data.revalidate === true}); }
         catch (error) { event.ports[0].postMessage({error: error.message,
             status: error.status || (error.name === 'OperationError' ? 422 : undefined)}); }
     });
+    // Only the owning page resolves a sealed media handle to its logical path.
+    // The worker can restart without needing a persistent path registry.
+    function workerPath(path) {
+        const descriptor = sources.get(path);
+        if (descriptor?.source_identity_version !== 1 || descriptor.download_snapshot) return path;
+        if (!descriptor.handle) {
+            descriptor.handle = '@sealed/' + randomHandle();
+            workerPaths.set(descriptor.handle, path);
+        }
+        return descriptor.handle;
+    }
     function virtualUrl(filePath, download = false, fileId = '') {
         const query = new URLSearchParams();
         if (download) query.set('download', '1');
         if (fileId) query.set('object', fileId);
-        return `/__fc_media/${token}/${encodeURIComponent(filePath)}${query.size ? '?' + query : ''}`;
+        return `/__fc_media/${token}/${encodeURIComponent(workerPath(filePath))}${query.size ? '?' + query : ''}`;
     }
     async function prepareCatalog(entries) {
         for (const media of entries || []) {
@@ -424,9 +438,13 @@
                 sourceVersions.set(path, version);
                 if (previous) {
                     envelopes.delete(path);
-                    await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: path});
+                    await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: workerPath(path)});
                 }
                 if (sourceVersions.get(path) !== version) throw new Error('媒体目录已更新，请重新选择');
+                if (previous?.handle) {
+                    descriptor.handle = previous.handle;
+                    faults.delete(previous.handle);
+                }
                 descriptor.catalogVersion = version;
                 sources.set(path, descriptor);
             }
@@ -471,8 +489,10 @@
                 || old.track_resource_id !== data.track_resource_id || old.source_identity_version !== data.source_identity_version || !sameEncryptionDescriptor(old.encryption, encryption))) {
                 await ensureWorker();
                 envelopes.delete(data.file_path);
-                await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: data.file_path});
+                await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: workerPath(data.file_path)});
+                faults.delete(old.handle);
             }
+            if (old?.handle) descriptor.handle = old.handle;
             if (sourceVersions.get(data.file_path) !== version) throw new Error('歌词目录已更新，请重新选择');
             sources.set(data.file_path, descriptor);
             return textFor(data.file_path, encrypted ? encryption.file_id : data.object_id);
@@ -774,9 +794,10 @@
         } catch (_) { return null; }
     }
     function resetFault(filePath) {
-        faults.delete(filePath);
+        const handle = workerPath(filePath);
+        faults.delete(handle);
         envelopes.delete(filePath);
-        navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-invalidate', token, file_path: filePath});
+        navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-invalidate', token, file_path: handle});
     }
 
     // Stored ZIP entries avoid compression and retain a one-chunk memory bound.
@@ -845,6 +866,7 @@
         navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-revoke', token});
         session = null;
         envelopes.clear();
+        workerPaths.clear();
         recordingSources.clear();
         if (temporaryNames.size) void temporaryDirectory().then(async directory => {
             for (const name of temporaryNames) await directory.removeEntry(name).catch(() => {});
