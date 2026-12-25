@@ -77,6 +77,38 @@ body { background-color: #0f0f0f; color: #fff; font-family: -apple-system, Blink
 .player-controls { padding: 12px 15px; background: #1f1f1f; display: flex; gap: 10px; border-bottom: 1px solid #282828; }
 .control-btn { flex: 1; background: #2a2a2a; color: #fff; border: 1px solid #3a3a3a; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; text-align: center; transition: background 0.2s; user-select: none; }
 .control-btn:hover { background: #3a3a3a; }
+.player-controls:has(.voice-launch) .control-btn { padding-inline: 5px; white-space: nowrap; }
+.voice-launch, #voiceListen { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.voice-launch svg, #voiceListen svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.voice-launch { color: #9de4ff; }
+#voicePanel {
+    width: min(410px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 32px);
+    padding: 20px; border: 1px solid #414449; border-radius: 16px; color: #f7f9fb;
+    background: #191b1e; box-shadow: 0 20px 65px #0009; overscroll-behavior: contain;
+    font-size: 14px; line-height: 1.5; color-scheme: dark;
+}
+#voicePanel::backdrop { background: #0009; }
+#voicePanel header, #voicePanel form, .voice-examples { display: flex; align-items: center; gap: 8px; }
+#voiceTitle { margin: 0; font-size: 19px; }
+#voicePanel header span { color: #9de4ff; background: #203742; font-size: 12px; padding: 1px 7px; border-radius: 5px; }
+#voicePanel button, #voiceText { color: inherit; font: inherit; padding: 7px 12px; border: 1px solid #414449; border-radius: 8px; }
+#voicePanel button { cursor: pointer; background: #292c30; }
+#voicePanel button:hover { background: #373c42; }
+#voicePanel :focus-visible, .voice-launch:focus-visible { outline: 2px solid #9de4ff; outline-offset: 2px; }
+#voicePanel #voiceClose { margin-left: auto; background: transparent; border: 0; font-size: 24px; line-height: 1; padding: 6px 10px; }
+#voicePanel #voiceListen { width: 100%; margin: 16px 0 8px; height: 46px; color: #082032; background: #9de4ff; font-weight: 600; font-size: 16px; border: none; }
+#voicePanel #voiceListen[aria-pressed="true"] { background: #ffb5ac; color: #40130d; }
+#voicePanel #voiceListen:disabled { display: none; }
+#voicePrivacy { font-size: 13px; margin: 10px 0 16px; color: #b8bec7; }
+#voiceText { min-width: 0; flex: 1; background: #101214; font-size: 16px; }
+#voiceText::placeholder { color: #939ca8; font-size: 13px; }
+#voiceStatus { color: #9de4ff; margin: 12px 0; min-height: 1.5em; overflow-wrap: anywhere; }
+.voice-examples { flex-wrap: wrap; padding-top: 14px; border-top: 1px solid #373a3e; }
+#voicePanel .voice-examples button { padding: 7px 10px; font-size: 13px; }
+@media (max-width: 380px) {
+    #voicePanel { padding: 14px; }
+    #voicePanel .voice-examples button { padding-inline: 7px; }
+}
 .lyrics-link { text-decoration: none; }
 .lyrics-link.unavailable { pointer-events: none; opacity: .35; }
 .fullscreen-lyrics { --fullscreen-lyric-font-size: 24px; position: fixed; inset: 0; z-index: 2147483600; display: grid; place-items: stretch; overflow: hidden; padding: clamp(20px, 3vw, 54px); color: #fff; background: radial-gradient(circle at 50% 45%, #17212a, #05080c 72%); cursor: pointer; touch-action: manipulation; user-select: none; }

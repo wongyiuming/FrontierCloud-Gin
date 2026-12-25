@@ -27,9 +27,39 @@ and [verified image lock](public-image-delivery.md) together.
 | OCSP stapling | Let's Encrypt has retired OCSP. Do not configure a nonfunctional responder. |
 
 The direct Go surface, including `only_stroge`, has restrictive CSP, nosniff,
-frame denial and permissions headers even without Nginx. Karaoke alone grants
-same-origin microphone use. Camera and geolocation remain denied. No broad
+frame denial and permissions headers even without Nginx. Karaoke and rendered
+audio/video player pages allow same-origin microphone use. Category listings
+on the same routes retain the default denial. The edge requires both a
+successful player route and the exact upstream permission. Camera and
+geolocation remain denied. No broad
 script `unsafe-inline`/`unsafe-eval` exception is added.
+
+### Experimental player commands
+
+Use the microphone button in the playlist or press `V` to open the panel.
+Only the separate `说一句` button starts a single Mandarin recognition session.
+The [browser speech service](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
+can process audio online. The panel states this before activation. The app
+does not record audio or send transcripts to its servers. Typed input and
+example buttons use the same local command parser without microphone access.
+Text is cleared on close. Cancel, hide, navigation, timeout (12 seconds)
+and the first final result all end the session. Late results are ignored.
+
+| Intent | Examples |
+| --- | --- |
+| Previous and next | `上一首`, `下一首`, `换一首`, `上一集`, `下一个视频` |
+| Playback | `暂停`, `继续播放`, `从头播放` |
+| Current queue | `播放第三首`, `播放《标题》` (unique exact title) |
+| Track time | `快进十秒`, `后退两分钟`, `跳到一分三十秒` |
+| Volume | `大声点`, `把音量调到百分之四十`, `静音`, `取消静音` |
+| Navigation | `回退到主页`, `返回分类`, `打开音乐`, `打开视频` |
+| Audio layout | `全屏歌词`, `退出全屏歌词`, `展开队列`, `收起队列` (wide layout for queue controls) |
+
+Navigation uses fixed site destinations or the existing parent link. Selection
+and seeking use the current player and its track-local timeline. No additional
+microphone or recognition service runs on the Master, Direct or Relay nodes.
+
+### Other browser policies
 
 Inline CSS supports dynamic player sizing. HTTPS connect, media and image
 sources support operator-selected direct storage endpoints. Blob media

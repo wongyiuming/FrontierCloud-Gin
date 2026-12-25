@@ -152,7 +152,8 @@ class GinHTTPTests(unittest.TestCase):
             self.assertIn('no-store', headers['Cache-Control'])
             for tag in re.findall(rb'<script\b[^>]*>', body):
                 self.assertIn(f'nonce="{nonce}"'.encode(), tag)
-            self.assertEqual('microphone=(self)' in headers['Permissions-Policy'], route == '/karaoke/')
+            self.assertEqual('microphone=(self)' in headers['Permissions-Policy'],
+                             route in ('/karaoke/', '/api/v1/media/music/category?path=music%2Ffixture'))
 
     def test_real_gin_public_standards_and_error_headers(self):
         for route in ('/robots.txt', '/sitemap.xml', '/.well-known/security.txt'):

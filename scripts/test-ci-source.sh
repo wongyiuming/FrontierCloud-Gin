@@ -28,6 +28,7 @@ node tests/business_navigation_smoke.mjs
 node tests/lyrics_window_smoke.mjs
 node tests/music_metadata_smoke.mjs
 node tests/player_cache_smoke.mjs
+node tests/player_voice_smoke.mjs
 node tests/network_observation_smoke.mjs
 node tests/audio_continuous_stream_smoke.mjs
 node tests/audio_continuous_fetch_retry_smoke.mjs

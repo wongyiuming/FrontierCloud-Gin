@@ -16,6 +16,7 @@ const restrictiveCSP = "default-src 'none'; object-src 'none'; base-uri 'none'; 
 // from the public origin or an authorized HTTPS storage node.
 const mediaCryptoWorkerCSP = "default-src 'none'; script-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'"
 const htmlNonceKey = "frontiercloud_html_nonce"
+const microphonePolicy = "camera=(), microphone=(self), geolocation=()"
 
 // Keep the direct Go surface (including storage) protected without Nginx.
 func browserSecurity(resolver *network.Resolver) gin.HandlerFunc {
@@ -26,7 +27,7 @@ func browserSecurity(resolver *network.Resolver) gin.HandlerFunc {
 		c.Header("Referrer-Policy", "same-origin")
 		permissions := "camera=(), microphone=(), geolocation=()"
 		if c.Request.URL.Path == "/karaoke/" {
-			permissions = "camera=(), microphone=(self), geolocation=()"
+			permissions = microphonePolicy
 		}
 		c.Header("Permissions-Policy", permissions)
 		if resolver.SecureAdmin(c.Request) {

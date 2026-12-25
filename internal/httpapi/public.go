@@ -78,7 +78,7 @@ func registerPublic(router *gin.Engine, settings config.Config, service *media.S
 		return nil, err
 	}
 	p := &Public{settings: settings, media: service, static: root, assets: map[string]string{}, opaqueTree: tree}
-	for _, name := range []string{"js/player.js", "css/player.css", "js/lyrics.js", "css/lyrics.css", "js/lyrics-window.js", "css/lyrics-window.css", "js/media-browser.js", "js/business-navigation.js", "js/directory-globe.js", "js/music-metadata.js", "css/directory-globe.css", "js/network-observation.js", "js/player-directory-label.js", "js/audio-continuous-stream.js", "css/karaoke.css", "js/karaoke.js", "js/upload-sha256.js", "js/compiled/media-crypto-common.js", "js/compiled/media-crypto.js", "js/compiled/media-crypto-sw.js"} {
+	for _, name := range []string{"js/player.js", "js/player-voice.js", "css/player.css", "js/lyrics.js", "css/lyrics.css", "js/lyrics-window.js", "css/lyrics-window.css", "js/media-browser.js", "js/business-navigation.js", "js/directory-globe.js", "js/music-metadata.js", "css/directory-globe.css", "js/network-observation.js", "js/player-directory-label.js", "js/audio-continuous-stream.js", "css/karaoke.css", "js/karaoke.js", "js/upload-sha256.js", "js/compiled/media-crypto-common.js", "js/compiled/media-crypto.js", "js/compiled/media-crypto-sw.js"} {
 		content, err := root.ReadFile(name)
 		if err != nil {
 			root.Close()
@@ -558,7 +558,7 @@ func (p *Public) template(c *gin.Context, name string) (string, error) {
 		return "", err
 	}
 	content := string(bytes)
-	for _, asset := range []string{"css/lyrics-window.css", "js/lyrics-window.js"} {
+	for _, asset := range []string{"css/lyrics-window.css", "js/lyrics-window.js", "js/player-voice.js"} {
 		content = strings.ReplaceAll(content, `"/static/`+asset+`"`, `"`+p.assets[asset]+`"`)
 	}
 	cryptoScripts := `<script src="` + p.assets["js/compiled/media-crypto-common.js"] + `"></script>` + "\n" + `<script src="` + p.assets["js/compiled/media-crypto.js"] + `"></script>` + "\n"
@@ -607,6 +607,11 @@ func (p *Public) page(c *gin.Context, name string, extra map[string]string) {
 	}
 	for key, value := range values {
 		content = strings.ReplaceAll(content, "{{"+key+"}}", value)
+	}
+	// A category URL can also render a directory listing. Only player documents
+	// may ask for microphone access after an explicit user action.
+	if name == "audio-player.html" || name == "video-player.html" {
+		c.Header("Permissions-Policy", microphonePolicy)
 	}
 	serveHTML(c, content, false)
 }

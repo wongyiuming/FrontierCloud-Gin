@@ -364,8 +364,10 @@ OCR resistance is not assumed. Redis noeviction protects security counters and
 sessions under a bounded memory limit. See docs/validation-and-promotion.md for
 the complete contract. Public HTML has a fresh script CSP nonce bound to trusted
 template source before user substitutions. Inline event attributes and eval are
-forbidden; player DOM listeners, HTTPS direct storage, blob playback and
-same-origin karaoke microphone access remain supported. Nginx preserves one CSP
+forbidden; player DOM listeners, HTTPS direct storage and blob playback remain
+supported. Only Karaoke and rendered audio/video players may request same-origin
+microphone access. The experimental player listens for one command per explicit
+activation and sends no voice input to FrontierCloud. Nginx preserves one CSP
 and protects maintenance/errors; direct Go storage has its own restrictive
 headers. TLS servers share a TLS 1.2/1.3 AEAD policy and negotiate HTTP/2.
 See docs/public-security-baseline.md for verified scope, explicit compatibility

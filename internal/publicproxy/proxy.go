@@ -253,7 +253,7 @@ var publicAssets = map[string]struct{}{
 	"/static/css/player.css": {}, "/static/css/lyrics.css": {},
 	"/static/css/lyrics-window.css": {}, "/static/css/directory-globe.css": {},
 	"/static/css/karaoke.css": {},
-	"/static/js/player.js":    {}, "/static/js/lyrics.js": {},
+	"/static/js/player.js":    {}, "/static/js/player-voice.js": {}, "/static/js/lyrics.js": {},
 	"/static/js/karaoke.js": {}, "/static/js/karaoke-audio-quality.js": {}, "/static/js/karaoke-ui.js": {}, "/static/js/upload-sha256.js": {},
 	brandLogoPrefix + "entertainment": {}, brandLogoPrefix + "music": {}, brandLogoPrefix + "media": {},
 	"/static/js/lyrics-window.js": {}, "/static/js/media-browser.js": {},

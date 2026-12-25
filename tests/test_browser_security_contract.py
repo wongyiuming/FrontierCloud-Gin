@@ -100,7 +100,7 @@ class BrowserSecurityContractTests(unittest.TestCase):
     def test_browser_waits_do_not_require_unsafe_eval(self):
         driver = (ROOT / 'tests/browser_security_smoke.py').read_text(encoding='utf-8')
         expressions = re.findall(r'wait_for_function\(([^\n]+)', driver)
-        self.assertEqual(len(expressions), 3)
+        self.assertEqual(len(expressions), 7)
         for expression in expressions:
             self.assertIn('=>', expression)
 
