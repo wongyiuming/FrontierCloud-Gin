@@ -9,8 +9,20 @@ const require = createRequire(import.meta.url);
 const option = name => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i+1] : null; };
 const {chromium} = require(option('--playwright') || 'playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const fixtures = path.resolve(option('--fixtures') || '');
-for (const id of ['07','08']) assert(fs.existsSync(path.join(fixtures,id+'.mp3')), 'Supply private 07.mp3 / 08.mp3 fixtures; never commit real media');
+const fixtures = path.resolve(option('--fixtures') || '.cache/audio');
+const silent = process.argv.includes('--silent');
+if (silent) fs.mkdirSync(fixtures, {recursive: true});
+else for (const id of ['07','08']) assert(fs.existsSync(path.join(fixtures,id+'.mp3')), 'Supply private fixtures or use --silent');
+// MPEG-1 Layer III at 48 kHz, 128 kb/s. Empty side information and zero
+// spectral data yield silent 24 ms frames, without private media or codecs.
+function silentFrames(count) {
+    const result = Buffer.alloc(count * 384);
+    for (let i = 0; i < count; i++) result.writeUInt32BE(0xfffb9400, i * 384);
+    return result;
+}
+const silence = silent ? {'07': silentFrames(1600), '08': silentFrames(10089)} : {};
+const stall = process.argv.includes('--stall');
+const rapid = process.argv.includes('--rapid');
 const noPrune = process.argv.includes('--no-prune');
 const manual = process.argv.includes('--manual');
 const disconnect = process.argv.includes('--disconnect');
@@ -29,21 +41,27 @@ const server = http.createServer((req,res) => {
         const id = url.searchParams.get('id');
         if (!['07','08'].includes(id)) {res.writeHead(404);res.end();return;}
         const file = fixtures+'/'+id+'.mp3';
-        const size = fs.statSync(file).size;
+        const size = silent ? silence[id].length : fs.statSync(file).size;
         const start = Number(/^bytes=(\d+)-$/.exec(req.headers.range || '')?.[1] || 0);
         requests.push({id,start});
         if (disconnect && id === '08' && interrupted && Date.now() < outageUntil) {
             res.writeHead(503); res.end('temporary outage'); return;
         }
         res.writeHead(start ? 206 : 200,{'Content-Type':'audio/mpeg','ETag':`"fixture-${id}"`,'Content-Length':size-start,...(start ? {'Content-Range':`bytes ${start}-${size-1}/${size}`} : {})});
-        if (disconnect && id === '08' && !interrupted) {
+        if ((disconnect || stall) && id === '08' && !interrupted) {
             interrupted = true;
-            outageUntil = Date.now()+8000;
+            outageUntil = Date.now() + (stall ? 30000 : 8000);
+            if (silent) {
+                res.write(silence[id].subarray(start, 131072));
+                if (!stall) setTimeout(() => res.destroy(), 50);
+                return;
+            }
             const broken = fs.createReadStream(file,{start,end:131071,highWaterMark:32768});
             broken.pipe(res,{end:false});
-            broken.on('end',()=>setTimeout(()=>res.destroy(),50));
+            if (!stall) broken.on('end',()=>setTimeout(()=>res.destroy(),50));
             return;
         }
+        if (silent) {res.end(silence[id].subarray(start));return;}
         fs.createReadStream(file,{start,highWaterMark:32768}).pipe(res);return;
     }
     if (url.pathname.startsWith('/static/')) {
@@ -67,47 +85,62 @@ const browser = await chromium.launch({executablePath:option('--browser') || und
 try {
     const page = await browser.newPage();
     const errors = [];
+    page.on('crash', () => errors.push('renderer crashed'));
     page.on('console',message => {if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text());});
     page.on('pageerror',error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/`,{waitUntil:'domcontentloaded'});
     await page.waitForFunction(() => typeof art !== 'undefined' && art?.video?.currentTime > 0.05,{timeout:30000});
+    if (rapid) {
+        await page.evaluate(() => {
+            for (let i = 1; i <= 30; i++) selectMedia(i % 2);
+        });
+        await page.waitForFunction(() => currentIndex === 0 && art.video.currentTime > 0.05 && !art.video.paused);
+    }
+    await page.evaluate(() => { window.initialVideo = art.video; window.initialSource = art.video.currentSrc; });
     let state;
     const hold = [];
-    for (let i=0;i<100;i++) {
+    for (let i=0;i<(stall ? 220 : 100);i++) {
         await page.waitForTimeout(250);
         state = await page.evaluate(() => {
             const video = art.video;
             const status = window.frontierCloudContinuousAudio.status();
             if (video.buffered.length && video.buffered.end(video.buffered.length-1) > video.currentTime+4) video.currentTime = video.buffered.end(video.buffered.length-1)-2;
-            return {index:currentIndex,time:video.currentTime,state:status,error:video.error?.message,warnings:currentMediaList.map(v=>v.continuous_stream_skip_reason),retry:window.frontierCloudContinuousFetchRetry?.status()};
+            return {index:currentIndex,time:video.currentTime,state:status,ready:video.readyState,
+                sameSource: video === window.initialVideo && video.currentSrc === window.initialSource,
+                error:video.error?.message,warnings:currentMediaList.map(v=>v.continuous_stream_skip_reason),retry:window.frontierCloudContinuousFetchRetry?.status()};
         });
-        if (disconnect && interrupted && Date.now() < outageUntil && state.index === 1) {
-            hold.push({index:state.index,end:state.state.active_segment?.end,warnings:state.warnings});
+        if ((disconnect || stall) && interrupted && Date.now() < outageUntil && state.index === 1) {
+            hold.push({index:state.index,end:state.state.active_segment?.end,warnings:state.warnings,ready:state.ready});
         }
         if (state.index === (manual ? 0 : 1) && (state.warnings.some(Boolean) || state.state.active_segment?.end !== null)) break;
     }
-    const result = {mode:{baseline,noPrune,manual,disconnect},state,hold,errors,requests};
+    const result = {mode:{baseline,noPrune,manual,disconnect,stall,rapid,silent},state,hold,errors,requests};
     if (baseline && !noPrune && !manual) {
         assert(state.warnings.some(Boolean), 'Baseline must reproduce the truncated-track warning');
         assert(errors.some(v => v.includes('InvalidStateError')), 'Baseline must expose the append/remove conflict');
     } else {
         assert.equal(state.state.active_segment.partial,false);
+        assert.equal(state.sameSource, true, 'automatic continuation must retain the same MSE session');
+        assert.equal(state.index, manual ? 0 : 1);
+        assert(!state.state.pipeline_error && !state.error);
         assert(Math.abs(state.state.active_segment.duration-242.136)<1, 'Second fixture must contain the complete track');
         assert(state.warnings.every(v=>!v), 'No runtime warning or skip is allowed');
-        const unexpected = disconnect
+        const unexpected = disconnect || stall
             ? errors.filter(v=>!/^Failed to load resource:.*(?:503|net::ERR_)/.test(v))
             : errors;
         assert.deepEqual(unexpected,[], 'No unexpected browser/pipeline errors allowed');
-        if (disconnect) {
+        if (disconnect || stall) {
             assert(hold.length>0, 'Observe the active track during the outage');
+            if (stall) assert(hold.some(v => v.ready <= 2), 'the browser must run out of buffered audio');
             assert(hold.every(v=>v.index===1 && v.end===null && v.warnings.every(x=>!x)), 'Outage must hold the unfinished track');
             assert(requests.some(v=>v.id==='08' && v.start===131072), 'Resume at the exact delivered offset');
             assert(state.retry.resume_count>0, 'The network failure must actually be recovered');
         }
     }
-    fs.writeFileSync(path.join(fixtures, `browser-${baseline ? 'baseline' : 'fixed'}${noPrune ? '-no-prune' : ''}${manual ? '-manual' : ''}${disconnect ? '-disconnect' : ''}.json`),JSON.stringify(result,null,2));
+    fs.writeFileSync(path.join(fixtures, `browser-${baseline ? 'baseline' : 'fixed'}${noPrune ? '-no-prune' : ''}${manual ? '-manual' : ''}${disconnect ? '-disconnect' : ''}${stall ? '-stall' : ''}${rapid ? '-rapid' : ''}.json`),JSON.stringify(result,null,2));
     console.log(JSON.stringify(result));
 } finally {
     await browser.close();
+    server.closeAllConnections();
     server.close();
 }

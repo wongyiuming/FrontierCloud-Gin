@@ -96,6 +96,20 @@ no retry-count limit that automatically skips the track. Already buffered audio
 may continue until it runs out; then playback waits in place. Finite buffering
 cannot guarantee uninterrupted audio during an arbitrarily long outage.
 
+Each HTTP attempt aborts after 30 seconds without headers or without progress
+on an outstanding body read. The timer stops between reads, including during
+MSE backpressure. A manual selection cancels the entire old transfer, its
+retry delay and pending media events. An interruption before the first byte
+still pins the original strong ETag and total length.
+
+For a repeatable loopback test, supply Playwright and a Chromium executable
+to `node tests/audio_continuous_browser.mjs --silent --browser <path>`.
+Run separately with `--disconnect`, `--stall`, `--rapid` and `--manual`.
+The silent fixture serves real MPEG frames and accelerates time by seeking
+inside decoded ranges. It exercises a reset and eight-second outage, a hung
+body through buffer exhaustion, thirty selections and manual startup.
+It does not reproduce a public network or real-time listening.
+
 This retry adapter covers GET requests without Range or with a valid open-ended
 `bytes=N-` Range. Finite and suffix ranges, malformed ranges and HEAD requests
 retain the native response boundaries and headers. Request headers and abort

@@ -104,8 +104,8 @@ const context = {
     DOMException,
     AbortController,
     console,
-    setTimeout(callback) { callback(); return 1; },
-    clearTimeout() {},
+    setTimeout: (callback, delay) => setTimeout(callback, delay >= 30000 ? delay : 1),
+    clearTimeout,
 };
 context.window = context;
 vm.runInNewContext(source, context);
@@ -139,7 +139,7 @@ assert.equal(requests.at(-1).range, null, 'non-media fetches must never receive 
 
 async function isolatedRetry(fetchImpl) {
     const box = {...context, fetch: fetchImpl, playerSwitchSequence: 1,
-        setTimeout: (callback) => setTimeout(callback, 2), clearTimeout};
+        setTimeout: (callback, delay) => setTimeout(callback, delay >= 30000 ? delay : 2), clearTimeout};
     delete box.frontierCloudContinuousFetchRetry;
     box.window = box;
     vm.runInNewContext(source, box);
@@ -157,6 +157,39 @@ const recovered = await outage.fetch('/api/v1/media/stream', {credentials: 'same
 assert.deepEqual([...new Uint8Array(await recovered.arrayBuffer())], [9]);
 assert.equal(attempts, 5, 'repeated HTTP outage must wait rather than reject or advance');
 assert.equal(outage.playerSwitchSequence, 1);
+
+// Exercise both kinds of indefinite stalls. Only the individual HTTP
+// attempt is aborted, so the same playback generation can resume.
+const stalledRanges = [];
+const stalled = await isolatedRetry(async (_input, init) => {
+    stalledRanges.push(init.headers.get('Range'));
+    if (stalledRanges.length === 1) return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), {once: true});
+    });
+    if (stalledRanges.length === 2) return new Response(new ReadableStream({
+        start(c) {
+            c.enqueue(new Uint8Array([1, 2]));
+            init.signal.addEventListener('abort', () => c.error(init.signal.reason), {once: true});
+        },
+    }), {headers: {'Content-Length': '4', ETag: '"same"'}});
+    return new Response(new Uint8Array([3, 4]), {status: 206,
+        headers: {'Content-Range': 'bytes 2-3/4', ETag: '"same"'}});
+});
+stalled.setTimeout = (callback, delay) => setTimeout(callback, delay >= 30000 ? 10 : 1);
+const afterStalls = await stalled.fetch('/__fc_media/session/file', {credentials: 'same-origin'});
+assert.deepEqual([...new Uint8Array(await afterStalls.arrayBuffer())], [1, 2, 3, 4]);
+assert.deepEqual(stalledRanges, [null, null, 'bytes=2-']);
+
+let zeroRetries = 0;
+const beforeFirstByte = await isolatedRetry(async () => {
+    zeroRetries++;
+    if (zeroRetries === 1) return new Response(new Uint8Array(), {headers: {'Content-Length': '1', ETag: '"first"'}});
+    return new Response(new Uint8Array([zeroRetries]), {headers: {
+        'Content-Length': '1', ETag: zeroRetries === 2 ? '"different"' : '"first"',
+    }});
+});
+const zeroRetry = await beforeFirstByte.fetch('/api/v1/media/stream', {credentials: 'same-origin'});
+assert.deepEqual([...new Uint8Array(await zeroRetry.arrayBuffer())], [3], 'byte-zero retries must also preserve identity');
 
 let mismatchAttempts = 0;
 let cancelledMismatches = 0;
