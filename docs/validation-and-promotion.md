@@ -31,8 +31,14 @@ Required scopes are:
 | scripts/test-go-deployment.sh | Actual Compose selection, commands, permissions and immutable image identity |
 | scripts/test-native-default.sh | Fresh default bootstrap/restart, native processes, persistent identities and upstream address changes |
 | scripts/test-native-matrix.sh | Five Go nodes using SQLite: one Master, two Direct, two Relay |
+| scripts/test-browser-security.sh | Encrypted uploads, playback, revocation, security boundaries and maintenance in Chromium |
+| scripts/test-admin-priority.sh | Encrypted priority ordering, pagination, conflicts, touch and navigation |
+| scripts/test-audio-netem.sh | Sealed playback under delay, jitter, loss, connection reset and transient authorization failure |
 | tests/browser_ui_regression.py and tests/*browser.mjs | Real Chromium UI, cache, continuous playback and disconnect recovery |
 | tests/player_touch_seek_browser.py | Native touch seeking over short/wrapped lyrics and the player background, vertical lyric scrolling, mouse and control ownership at phone/tablet/desktop sizes |
+
+See [private browser acceptance](private-browser-acceptance.md) for setup,
+isolation, fault conditions and cleanup.
 
 Run the focused touch regression on the development host with its installed
 Playwright Python and Chromium: `python tests/player_touch_seek_browser.py
