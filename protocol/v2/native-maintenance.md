@@ -1,48 +1,63 @@
 # Native offline maintenance fence
 
-This is infrastructure for safe recovery, not a restore command. It fences
-native Go processes sharing one **local** `DATA_ROOT`. It does not prove that
-legacy Python workers, remote nodes, direct SQL clients or other processes with
-another data directory have stopped. Do not run it against a deployed mixed
-runtime and interpret its success as permission to replace SQL or media.
+The native fence drains participating Go processes sharing one **local**
+`DATA_ROOT`. Remote nodes, direct SQL clients and writers using a different
+data directory need separate isolation. A successful check grants no
+permission to replace SQL or media. Use Admin maintenance for a public
+maintenance page while keeping Admin reachable.
 
 ## Operator commands
 
-Use the same environment and volume mounts as the native application:
+Use an initialized project. From the [README installation](../../README.md)
+directory, keep `compose.yaml`, `compose.override.yaml` and `.env` together.
+For the original repository filenames use the [matching Compose prefix](../../docs/compose-rebuild.md).
+Run a one-off Web command with the existing image and mounts. The serving
+process can exit during the drain and interrupt an interactive session in
+its container.
 
 ```sh
-frontiercloud maintenance enter --wait-seconds 30
-frontiercloud maintenance status --wait-seconds 30
-frontiercloud maintenance resume --wait-seconds 30
+docker compose run --rm --no-deps --pull never web maintenance enter --wait-seconds 30 &&
+docker compose run --rm --no-deps --pull never web maintenance status --wait-seconds 30
+```
+
+Check the report before proceeding. Once the offline work is complete and
+all writers are accounted for, reopen the native gate and verify the project.
+
+```sh
+docker compose run --rm --no-deps --pull never web maintenance resume --wait-seconds 30 &&
+docker compose up -d --no-build --pull never --wait --wait-timeout 600 &&
+docker compose ps
 ```
 
 The optional wait is 1–300 seconds. A successful command emits a JSON report
-with `enabled`, `native_quiescent`, `scope`, logical database diagnostics and
-`restore_ready=false`. No report exposes identity keys or business rows.
-Diagnostics reject missing stores, unknown roles and unsupported generations;
-they do not initialize a schema. SQLite inspection uses `mode=ro`, which cannot
+with `enabled`, `native_quiescent`, `scope`, `pending_gates` and
+`restore_ready=false`. The optional `database` field contains logical
+diagnostics. No report exposes identity keys or business rows.
+Diagnostics reject missing stores, unknown roles and unsupported generations.
+They never initialize a schema. SQLite inspection uses `mode=ro`, which cannot
 create a missing database or admit SQL writes.
 
 `status` with an open fence reports no quiescence or database snapshot. With a
 closed fence it waits for exclusive native lifecycle ownership before inspecting
 SQL. `resume` checks the existing store while stopped, durably removes the fence
 and permits **normal native startup**. It does not restart a container itself.
-It deliberately preserves pending durable intents so normal recovery can run;
-`logical_idle=false` is not permission to discard an upload or reservation.
+It preserves pending durable intents so normal recovery can run.
+`logical_idle=false` never permits discarding an upload or reservation.
+A bootstrap-owned fence or a pending owner import or tree recovery hold
+blocks the operator's `resume`. Do not delete the marker or hold files.
 
-`native_quiescent` describes the check performed under an exclusive lease, not
-a transferable authorization token. After `resume` returns, a runtime can
-already be starting. Even after `enter` succeeds, a separate future recovery
-operation must acquire and retain its own offline lease throughout publication.
+`native_quiescent` describes a check under an exclusive lease. The command
+releases that lease on exit. After `resume` a runtime can already be starting.
+Any offline operation must hold its own lease throughout publication.
 
 ## Drain and failure behavior
 
-Two persistent OS lock files serialize operator control and cover the entire
-native lifecycle. They must never be unlinked or replaced to break a live lease:
-doing so can create two independent lock inodes. The runtime lease is shared by
-native processes; offline checks require exclusive ownership. Local Windows and
-Unix use the existing cross-process file-lease implementations; network-volume
-lock semantics and other-host database ownership are not established here.
+The persistent `.native-maintenance-control.lock` file serializes operator
+commands. Native processes share `.native-runtime.lock` throughout their
+lifecycle. Offline checks require exclusive ownership. Never unlink or
+replace a lock file to break a live lease. This can create two independent
+lock inodes. The leases cover local filesystems. They provide no assurance
+of network-volume locking or exclusive ownership across hosts.
 
 `enter` writes and syncs `.frontiercloud-native-maintenance`, including its
 directory, **before** waiting for running native processes. The exact marker
@@ -53,47 +68,52 @@ and GID so the normal application account can observe and lock them.
 Native processes check this marker before initialization or schema mutation,
 before each HTTP admission, and periodically during their lifecycle. A closed
 or unsafe marker cancels the runtime context. HTTP requests, startup recovery,
-security publication, global delete, and recording workers are drained;
-handlers and background workers finish cleanup before service resources close
+security publication, global delete, and recording workers are drained.
+Handlers and background workers finish cleanup before service resources close
 and the lifecycle lease is released. A handler that ignores cancellation keeps
 the offline command waiting rather than producing a false successful proof.
-Initializers and migrations acquire the same lifecycle lease.
+The `init-secrets` and `init-media` commands acquire the same
+lifecycle lease.
 
-Timeout, cancellation, inspection failure or process crash leaves the fence
-closed. OS process death releases leases, but the marker persists across
-restart. An invalid marker, symlink or unexpected lock type fails closed; the
-command does not erase malformed state to repair it. If reopening cannot be
-durably acknowledged, it attempts to reinstate the fence and reports failure.
-An unsuccessful command does not emit a successful JSON proof. Do not remove
+After the marker is durable, a drain timeout, cancellation, inspection failure
+or process crash leaves the fence closed. OS process death releases leases.
+An invalid marker, symlink or unexpected lock type fails closed. The command
+does not erase malformed state to repair it. If reopening cannot be durably
+acknowledged, it attempts to reinstate the fence and reports failure.
+Treat a failed command as inconclusive and recheck status. Never remove
 the marker automatically in a health check or restart loop.
 
-When the Nginx data mount corresponds to this `DATA_ROOT`, its hard fence takes
-precedence over the existing manual/release `force-open` and Admin, cluster
-update, health and static exemptions. A fixed internal maintenance page remains
-read-only and prevents recursive 503 handling. This Nginx rule still does **not**
-stop legacy Python background workers. The Go HTTP layer also refuses traffic
-that bypasses Nginx with 503, `Cache-Control: no-store` and `Retry-After: 5`.
+In the Master project, Nginx reads the same data directory. Its native fence
+takes precedence over manual maintenance exemptions for Admin, static assets,
+health, metrics and selected node control routes. Only the internal maintenance
+page remains available to render the 503 response. While the Go HTTP layer
+is draining it also refuses new admissions with 503, `Cache-Control: no-store`
+and `Retry-After: 5`. A stopped listener cannot answer requests.
 
-## Remaining recovery gates
+## Scope of the report
 
 The SQL snapshot counts unresolved media mutation, upload, placement, recording,
-account, reserved storage, cold transfer and worker states without changing them.
-`rename_done` is reported separately as native completed history, not proof of
-physical manifest validity. Old Python recovery cannot safely consume that native
-rename history; use the explicit validated history drainage below before rollback.
+account, reserved storage and worker lease states without changing them.
+`rename_done` entries appear separately as `completed_native_renames`.
+The count cannot establish physical manifest validity. The native fence
+does not isolate all writers, remap identities and relationships, publish
+a recovered database and filesystem atomically, or change node roles.
 
-No current command establishes all-writer isolation, remaps identities and relationships, publishes a
-recovered database/filesystem atomically, or grants Master/Follower promotion.
-The existing startup refusal for incomplete cluster roles remains unchanged.
-Restore, recording-ledger adoption, operator upgrades and native five-node acceptance are
-separate unfinished gates.
+Changing releases requires a [fresh deployment](../../docs/compose-rebuild.md).
+Keep each release's locked images and matching data together for rollback.
+The Python runtime and in-place upgrades are retired.
 
 ## Completed native rename history
 
-With all writers stopped and the native fence closed, run:
+`drain-rename-history` is a separate, destructive history cleanup operation.
+It is unnecessary for normal startup, restart or release changes. Before
+using it, preserve a recoverable snapshot, stop all writers and verify the
+native fence is closed and the store reports `logical_idle=true`. Set
+`NODE_ID` to the exact current local node ID.
 
 ```sh
-frontiercloud drain-rename-history --confirm-node-id <current-node-id> --wait-seconds 300
+docker compose run --rm --no-deps --pull never web drain-rename-history \
+  --confirm-node-id "${NODE_ID:?Set the verified current local node ID}" --wait-seconds 300
 ```
 
 This command refuses pending mutations, malformed/duplicate-key manifests,
@@ -101,10 +121,8 @@ missing exact successful rename audits, symlinks, staging and physical recovery
 markers. It removes only completed `rename_done` SQL history in one audited
 transaction, retaining original success audits, media bytes, IDs and counters.
 JSON is compared semantically without allowing unknown or
-lossy fields. Empty native lease files remain in place; live lock inodes are
-never removed. Replay drains zero rows. The fence stays closed on either outcome.
+lossy fields. All native lease files remain in place. Replay drains zero rows. The fence stays closed on either outcome.
 
 Terminal Follower recording/owner tombstones are retained to reject old upload
-capabilities; `deleted` is not a pending operation. Drainage reports do not grant
-Python rollback or restore authority. Other native ledgers, schema compatibility
-and independent all-writer isolation still require their own checks.
+capabilities. `deleted` is not a pending operation. A successful report
+still has `python_rollback_ready=false` and `restore_ready=false`.

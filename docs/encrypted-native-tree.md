@@ -1,8 +1,15 @@
-# Encrypted native media tree — development contract
+# Encrypted native media tree design notes
 
-Status: **under development**. The empty SQLite Master can prepare its
-authenticated namespace in maintenance. Normal startup and the complete
-upload, read and recovery paths still require acceptance before deployment.
+These notes record the December 2026 prototype, including isolated experiments
+and constraints on legacy data migration. Their startup and tooling descriptions
+apply only to that prototype. For the shipped paths see the
+[architecture](../ARCHITECTURE.md), [upload lifecycle](upload-lifecycle.md),
+[browser reads](browser-media-encryption.md) and [rebuild procedure](compose-rebuild.md).
+
+## Historical scope
+
+The original experiment prepared the authenticated namespace of an empty
+SQLite Master in maintenance. It did not establish deployment readiness.
 
 The in-memory migration path preflight is bounded and detects ambiguous exact
 paths without returning names. It is not connected to a complete, reconciled,

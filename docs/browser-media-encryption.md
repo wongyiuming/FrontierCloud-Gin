@@ -56,11 +56,12 @@ video directory filters the default list. An exact address or the reveal gesture
 uses the same playback authorization. A public session is limited to its own cookie
 and public operations.
 
-Public lyric key and ciphertext requests also require a current relation to at
-least one visible, available audio source. An orphan lyric or one referenced
-only by hidden sources is refused. A shared lyric remains accessible through
-a visible source. A hidden source alone cannot authorize a lyric or a new
-recording snapshot. These checks run again for each request.
+On the sealed tree, the Master checks the exact audio track and its current
+link to the requested lyric. Hiding the track's directory removes it from
+ordinary listings but preserves playback and linked lyrics at its exact
+address. An orphan lyric or a link from a different track cannot authorize
+the request. The built-in fallback is available only when the tree selects
+it. A failed read of an explicitly linked lyric never triggers that fallback.
 
 The session has a fixed 15-minute lifetime. Multiple files, Range requests,
 seeks and continuous playback reuse its wrapping key; file requests do not
@@ -109,8 +110,9 @@ matches both before resolving the current association. The worker maps plaintext
 Range requests to whole ciphertext chunks, authenticates before exposing each
 chunk, trims the requested range and returns plaintext-sized headers. Native
 video and the existing continuous MP3 MediaSource path use the same adapter.
-Interrupted network reads retry from the delivered offset. Local, Direct and
-Relay storage still transport opaque ciphertext through existing capabilities.
+The continuous MP3 reader retries interrupted network reads from the delivered
+offset. Local, Direct and Relay storage transport opaque ciphertext through
+the authorized route.
 
 Public encrypted-tree grants use the Master's authenticated placement and
 the acknowledged transport revision. Both the wrapped key and the read
@@ -121,13 +123,15 @@ still verifies the reader. Reissuing a playback grant sends no probe to the
 owner. Only a cache miss needs an actual ciphertext read. This behavior does
 not promise access when the Master or the active public ingress is down.
 
-Single-file downloads decrypt in the browser. Mixed folders use a bounded
-download plan and browser-streamed ZIP64 with CRC32, including plaintext and
-encrypted objects. ZIP entries retain full managed paths even when their
+Admin downloads decrypt in the browser. The sealed download plan binds each
+file to its identity and snapshot and allows up to 5000 files. Folder downloads
+use browser-streamed ZIP64 with CRC32. ZIP entries retain full managed paths even when their
 attachment basenames match. An encrypted or mixed download plan records one
 canonical Admin download audit before it is returned; an audit failure refuses
 the plan. Subsequent chunk/Range requests do not add per-file download audits.
-Plaintext entries in those plans bind the issued durable media ID and a small
+
+The legacy mixed-file path also accepts plaintext entries. They bind the
+issued durable media ID and a small
 digest of source identity/version, rather than reopening an unqualified path.
 A renamed/deleted/replaced source fails closed; equal byte counts do not permit
 substitution. Local reads retain a mutation lease through the pinned descriptor
@@ -138,6 +142,7 @@ The server checks the complete selection in metadata batches before choosing
 the download path; all-plaintext selections retain the existing uncapped ZIP
 path, including directories larger than that browser limit. Invalid metadata
 or a later encrypted entry cannot trigger plaintext fallback.
+
 Plaintext is not cached by the worker. Authenticated ciphertext chunks may be
 reused from a worker-memory cache bounded to 32 MiB and five minutes, with LRU
 eviction. This cache contains no keys, plaintext, credentials or signed URLs.
@@ -172,7 +177,7 @@ identity and descriptors; delete/recovery journals and backup validation include
 the metadata. Admin trees and search results carry the same descriptor, so
 encrypted media and lyrics retain their status after rename.
 
-Virtual encrypted downloads and ZIP downloads use attachment navigation and the
+Admin virtual encrypted downloads and ZIP downloads use attachment navigation and the
 worker's `Content-Disposition` filename. They omit the link's `download`
 attribute so Chromium dispatches the worker fetch; the live page remains open
 to provide its existing keys.
@@ -182,36 +187,34 @@ Encrypted lyrics use the same LRC parsing and normalization contract as server
 Unicode line boundaries, trimming and deduplication. Shared regression vectors
 cover both implementations; invalid UTF-8 and invalid timelines fail closed.
 
-Karaoke decrypts lyrics in the browser. Saving an account recording with
-encrypted source lyrics creates an independent encrypted snapshot of its lyric
-entries. The browser encrypts their JSON with a fresh file ID, key and nonce;
-the ticket, recording footer, SQL metadata and storage receipts contain only
-the descriptor and ciphertext. The preparation token is account-, browser-
-and source-bound and is never persisted in the footer or database. Plaintext
-lyric entries cannot replace a reserved encrypted snapshot.
-Preparation and ticket issuance recheck the original source's current
-visibility and its lyric relation, even when another visible source shares
-the same lyric.
+### Personal recordings
 
-Snapshots are limited to 1400 KiB of plaintext JSON within the existing 2 MiB
-recording-metadata limit. Direct and Relay signed upload capabilities carry
-only the descriptor and canonical metadata SHA-256; the recording footer
-transports the ciphertext. Storage validates that footer against the durable
-reservation before publication. Snapshot file IDs share the global uniqueness
-registry with media file IDs, using a separate `recording_lyric` object namespace.
-Cancel and delete retain consumed IDs as tombstones.
+Karaoke decrypts linked lyrics in the browser. When recording starts, the
+page captures the available lyrics. A guest preview keeps encrypted-source
+lyrics in page memory and omits them from the preview file. To save the
+recording to an account, sign in and select a writable Direct storage member.
+Without one, the upload stays unavailable.
 
-History replay obtains the snapshot key only for the current authenticated
-recording owner, reusing the existing fixed-lifetime browser authorization.
-For a sealed personal recording download the authorized tab fetches the
-worker response itself, checks the full length, and saves a temporary Blob.
-This keeps the worker's client check in effect. Saving requires browser
-space for the complete file. The object URL is revoked after handoff.
-It remains available after the original lyric is renamed or deleted. Guest
-recordings keep encrypted-source lyric entries only in browser memory until
-account save; their audio preview and download do not embed plaintext lyrics.
-Ordinary plaintext lyric snapshots retain the existing server-authoritative
-behavior.
+For a sealed recording the browser appends the captured lyric entries and
+title in a footer with a 2 MiB JSON limit. It then encrypts the entire
+recording, including that footer. The ticket carries the recording identity,
+destination, title, ciphertext digest, encryption descriptor and preparation
+credentials. The lyric text stays out of the ticket and the account listing.
+The Master verifies the owner's receipt before publishing the recording.
+
+History playback authorizes the current recording owner and reads the
+encrypted footer through the worker. The snapshot survives renaming or
+deleting the original lyric. For a download the authorized tab fetches the
+worker response itself, checks the full length and account identity, and
+saves a temporary Blob. Saving requires browser space for the complete file.
+The page revokes the object URL after handoff.
+
+The separate legacy recording path encrypts lyric JSON independently, with
+a 1400 KiB plaintext limit and a dedicated `recording_lyric` key namespace.
+Its preparation and ticket checks bind the original source and lyric
+relation. These limits and checks concern the legacy snapshot format.
+
+### Premaster recovery
 
 The premaster lives at `DATA_ROOT/media-keys/media-premaster.key`, separate from
 node signing credentials, and requires regular-file ownership/permissions.

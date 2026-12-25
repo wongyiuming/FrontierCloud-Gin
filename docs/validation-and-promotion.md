@@ -126,10 +126,11 @@ The catalog rollback fault test runs against an isolated SQLite store.
    Repeat [candidate acceptance](staging-cd.md) on the frozen tree. Resolve
    blockers on dev, refreeze and retest. After explicit release confirmation,
    promote pre-release to main. Verify exact push CI and tree equality at each step.
-5. Production requires separate authorization. On each registered host use
-   Docker Compose. Verify the published digest, existing data and schema
-   preparation before verified opening. Staged commands remain available.
-   Production never builds an absent image or performs implicit DDL rollback.
+5. Production requires separate authorization. On each host use the
+   [published Compose instructions](../README.md) for a fresh installation
+   or the [rebuild procedure](compose-rebuild.md) for an existing deployment.
+   Check image digests, data and schema before allowing writes. A missing
+   release image stops deployment. Keep the previous database for rollback.
 6. Verify HTTPS, relationships and representative managed reads, retain recovery
    evidence, then fast-forward the source branch to the release merge without rewriting history.
 

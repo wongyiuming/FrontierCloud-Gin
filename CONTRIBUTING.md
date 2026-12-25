@@ -10,7 +10,7 @@ Never force-push or commit directly to a promotion target.
 ## Change discipline
 
 1. Read `ARCHITECTURE.md` before changing a cross-cutting subsystem.
-2. Start from the selected profile's development HEAD. Synchronize it with a just-promoted release first as described above.
+2. Start from `dev`. After promotion, fast-forward the source branch to the reviewed merge when safe. Never rewrite branch history.
 3. Change the smallest coherent surface. Do not revive retired compatibility/product features to make a test pass.
    If a request would materially increase implementation, validation, or
    maintenance cost, explain the expected cost and what scope can be
@@ -51,7 +51,7 @@ Never weaken an existing regression merely to make a new implementation pass. If
 
 - Frontend code MUST remain HTML, CSS and native JavaScript across public pages, players and Admin GUI. Do not introduce frontend frameworks, framework-based components or rendering engines in place of native browser APIs. Follow the [frontend baseline](ARCHITECTURE.md#frontend-baseline--html-css-and-native-javascript) when adding dependencies or redesigning UI; build/test tooling is not permission to change the shipped frontend stack.
 - A cluster has one business Master. storage nodes are resource nodes, not independent business authorities.
-- Product services are built and run by Docker Compose. Certificate control uses its private persistent volumes. Product containers have no Docker socket, host PID or privileged mode.
+- Docker Compose runs the published images. Production hosts never compile product services. Certificate control uses its private persistent volumes. Product containers have no Docker socket, host PID or privileged mode.
 - Master-owned business state (lyrics, lyric relations, playback/business facts, users, audit facts) must not silently migrate to storage nodes.
 - One managed media object is complete and belongs to exactly one storage member. Do not split one logical object across storage members.
 - Compute Worker is retired. Do not add worker slots, compute scheduling, worker UI, or worker product configuration back without an explicit architecture decision.
@@ -66,29 +66,34 @@ Never weaken an existing regression merely to make a new implementation pass. If
 
 ## Validation workflow
 
-Hosted **test CI** is restricted to lightweight source/policy/JavaScript smoke checks and three-minute parallel jobs; scripts/check_ci_budget.py rejects heavyweight acceptance and serial test-job chains. Do not raise this budget or use background jobs to evade it. The normal delivery exception is the separate default-main `publish-images.yml`: a completed successful exact-source CI event gates its trusted plan, parallel compilation without package-write credentials (ten minutes per component job) and isolated trusted publication (three minutes per component job), followed by a three-minute verified main alias promotion. Only these explicit delivery dependencies are allowed, not serial test chains. No tests/fleet/databases/browser acceptance belong in compilation workflows. Normal credential-bearing jobs never execute candidate code. See [image delivery](docs/public-image-delivery.md).
+Hosted **test CI** is limited to lightweight source, policy and JavaScript
+checks. Parallel test jobs have a three-minute budget. `scripts/check_ci_budget.py`
+rejects heavyweight acceptance and serial test-job chains. Do not raise the
+budget or use background jobs to evade it.
 
-The historical PR5-only `bootstrap-images.yml` workflow and its dedicated driver
-are removed. Historical authorization and acceptance remain evidence, never a
-current publication exception. Only the completed main-CI trusted publisher may
-publish product releases. Record development-host runs and all skipped gates.
+After the reviewed main push passes CI, `publish-images.yml` verifies the source,
+compiles missing components in parallel without package-write credentials
+(ten minutes per job), publishes verified components (three minutes per job)
+and promotes the verified main aliases (three minutes). These delivery
+dependencies do not allow serial test chains or acceptance in compilation jobs.
+Only publish and alias jobs receive `GITHUB_TOKEN` with `packages: write`.
+They never execute candidate code. Public packages must grant this repository
+Actions Write and allow anonymous pulls. Workflow writers remain trusted.
+Confirm external permissions and record actual publication proofs separately.
+The PR5 bootstrap workflow and external CD are retired.
+See [image delivery](docs/public-image-delivery.md).
 
-Only exact publish jobs and main-only alias promotion receive automatic `GITHUB_TOKEN` `packages: write`; plan,
-compile jobs do not. Public packages must grant `FrontierCloud-Gin`
-Actions Write while anonymous image pulls require no credentials. Personal PATs
-and a publisher Environment are not required; old unreferenced ones may remain
-without being used or triggering deployments. Repository workflow writers are
-trusted to request package write permissions in other workflows: do not present
-this model as preventing every dev-authored workflow from replacing old tags.
-No publication job accesses deployment signing secrets or an external CD receiver.
-External permissions must be verified separately from source tests. Record
-actual bootstrap CI completion and public image proofs before claiming initial
-activation. Do not direct-write main or reuse the historical bootstrap exception
-to bypass current exact-source validation, review or owner authorization.
+Run native unit and race tests, actual SQLite business and Gin API tests,
+fresh installation, restart and recreation on the development host. Keep
+Python for `scripts/` and `tests/` drivers. Application tests target Gin HTTP
+or native source. Do not import `app`, `main`, FastAPI or SQLAlchemy, or
+restore the Python application or updater.
 
-Run native unit/race, actual SQLite business/API, deployment upgrade tests on the development host. Python remains a test/script language, but application tests target Gin HTTP/native source; importing app, main, FastAPI or SQLAlchemy in tests is prohibited. Retired app/, main.py and Python updater references are removed. Preserve scripts/ and tests/ Python drivers; their use does not authorize a Python product runtime.
-
-The fleet is exactly five Go nodes: one Master, two Direct, two Relay. scripts/test-native-matrix.sh covers the SQLite fleet; Master-only upgrade/rollback must leave storage versions and identities unchanged; whole-fleet release synchronization is retired. These and real browser tests are development-host-only. Legacy data/token golden vectors are retained independently of Python runtime support.
+The `scripts/test-native-matrix.sh` fixture runs five SQLite nodes with one
+Master, two Direct and two Relay. Run this fixture, Chromium and fault injection
+only on the isolated development host. Use one revision throughout the fixture.
+Check that recreation preserves node identities and data. Keep legacy data and
+token test vectors independent of Python runtime support.
 
 ## Release evidence
 
@@ -98,21 +103,37 @@ Redis/Engine/fleet gates. Preserve legacy-case replacement ledgers and never
 claim assertion-equivalence from matching total counts. See
 [validation scopes and promotion](docs/validation-and-promotion.md).
 
-A release is valid only when the exact development commit has successful CI and the production tree is identical to the reviewed source tree. The release PR must originate from the frozen pre-release branch. Post-merge proof is an additional guard, not a replacement for review. A local tested commit is not an already-published production release.
+Review `dev` into `pre-release`, freeze the candidate and repeat the
+[candidate checks](docs/staging-cd.md) on the development host. Resolve
+blockers on `dev` and repeat the freeze. There is no public staging service.
+Record unverified public-network behavior, remaining risks and rollback
+steps. Obtain explicit release confirmation before merging the frozen
+`pre-release` PR into `main`. Verify the newest successful push CI for the
+exact PR source and equality of reviewed and merged trees at each transition.
 
-The complete local baseline and CI composition are maintained in the separate [Engineering and CI Wiki](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Engineering-and-CI). Deployment, rollback, and migration procedures are maintained in the [Release and Database Migrations Wiki](https://github.com/wongyiuming/FrontierCloud-Gin/wiki/Release-and-Database-Migrations).
+Tag the accepted main commit and publish the release notes. Verify the
+published Web and Nginx digests and record the matching raw Compose file
+checksums. Deployment requires separate authorization. To change releases,
+use a [fresh project and matching data](docs/compose-rebuild.md).
+In-place upgrades, schema migrations and fleet release synchronization are retired.
 
 ### Startup-default regression gate
 
-Render business and storage Compose using an explicit published image
-revision. Test missing and empty revisions as failures. Verify pinned images,
-SQLite, persistent initialization, ports, project identity and absence of
-local builds. Exercise both fresh startup and recreation with the same data.
-Run a fresh HTTPS startup on the development host
-with one CPU and isolated networks/IPs/volumes using ports 80/443; no random
-public port override may bypass startup validation. Fixture image aliases may stand in for
-unreleased main/latest bytes, but that is not evidence that remote latest exists.
-Verify trusted latest promotion rejects dev, stale main, incomplete publisher
-jobs, digest drift and partial proof before writes. Only main publication after
-an authorized merge activates the new default aliases; do not create them by
-an ad-hoc dev push or treat the source checkout HEAD as a published release.
+Render both original Compose files from the published commit using the
+[README procedure](README.md). Test missing and empty `FRONTIERCLOUD_REVISION`
+as failures. For each fresh project, check the raw YAML checksum, use the full
+40-character commit for the GHCR tags and generate `compose.override.yaml`
+with `docker compose config --lock-image-digests -o compose.override.yaml`.
+Check `docker compose config --images` against the published Web digest on
+all nodes and Nginx on the Master. Record Redis and coturn pins on the Master.
+Keep the base YAML and lock together for all commands. Verify SQLite, persistent
+initialization, ports, project identity, absence of local builds and recreation
+with the same data.
+
+Run a fresh HTTPS startup on the development host with one CPU and isolated
+networks, addresses and volumes using ports 80/443. Do not use random public
+ports to bypass startup validation. Isolated candidate builds
+can exercise startup before publication. Record their provenance separately.
+Verify that the alias publisher rejects dev, stale main, incomplete publisher
+jobs, digest drift and partial proof before writes. Only verified main
+publication may update `latest`. Always install the locked release.

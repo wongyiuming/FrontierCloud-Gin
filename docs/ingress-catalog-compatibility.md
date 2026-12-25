@@ -1,8 +1,8 @@
 # Public catalog compatibility for the encrypted tree
 
-This matrix records the existing behavior that the new catalog must preserve.
-It is not an authorization decision, an implementation claim, or permission to
-activate a non-Master public ingress. The Master remains the sole authority.
+This matrix describes the public catalog on the encrypted tree. The Master
+remains the sole authority. Changing [public ingress](public-ingress.md)
+requires separate readiness checks and an explicit administrator selection.
 
 | Surface | Existing scope and selection | Existing order |
 | --- | --- | --- |
@@ -17,26 +17,19 @@ entries are displayed. Playback is available through an exact address and
 follows the same object authorization checks regardless of listing visibility.
 A continuation cursor carries no user privileges.
 
-Directory preference comes from directory objects and
-`media_playback_stats.preference`; media preference comes from the same stats
-by media ID. Preference is bounded by the existing -7..500000 rule. Playback
-score is returned but does **not** participate in `sortTracks`. Existing
-priority edits, drag ordering, path moves, insertion, removal, visibility changes
-and ancestor changes must atomically update or invalidate the relevant sorted
-index and continuation state. Playback accounting still needs a consistent
-snapshot of its returned value, without invalidating sorted order solely because
-the score changed.
+The encrypted tree stores directory and media preferences in the playback
+facts of the corresponding objects. The allowed range is -7 through 500000.
+The catalog returns the playback score, but `sortTracks` ignores it.
+Renaming a directory preserves its preference and the identities of its tracks.
 
 Relevant regression baselines include `TestPublicPagesAndCatalogContract`,
 `TestDirectoryCaseFoldTiesMatchPublicAdminAndDrag`, and
-`TestEqualPriorityCatalogStableAcrossSessionsAndCache`. The old path and audit
-tables contain plaintext names: a production encrypted-tree implementation must
-replace or protect those records and coordinate all writers and recovery.
+`TestEqualPriorityCatalogStableAcrossSessionsAndCache`. The encrypted catalog
+and artwork paths are covered by `TestOpaqueCatalogPreparerUsesRealGinAndTree`.
 
-The present tree listing is an isolated primitive, not a product catalog. Its
-keyed order is not the product order. Production still needs bounded resumable
-sorted indices for both display ranges, atomic mutation/recovery, authenticated
-scope-bound cursors, and one-core/memory validation on large directories. It
-must not silently truncate entries or treat a scan budget as a permanent empty
-directory. Tree-mode legacy catalog and artwork readers remain fail closed until
-their replacements meet these conditions.
+The Master reads bounded tree pages internally, gathers the selected entries
+and sorts them for display before returning the catalog. Tree traversal order
+does not determine display order. Before publishing the response, the Master
+rechecks the owner, ingress and tree state. Exhausting a scan or response
+budget fails the request with HTTP 503. The client must never interpret that
+failure as an empty directory or a complete partial listing.
