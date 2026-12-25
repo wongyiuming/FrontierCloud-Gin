@@ -267,6 +267,7 @@ else
   run_browser tests/media_crypto_browser.py --base-url "$base" --fixtures "$work/crypto" --output "$work/crypto-results"
   run_browser tests/browser_security_smoke.py --base-url "$base"
   run_browser tests/browser_security_smoke.py --base-url "$base" --maintenance-only
+  run_browser tests/browser_ui_regression.py --base-url "$base" --fixtures "$work/crypto"
 fi
 unset ADMIN_KEY
 fixture_curl --fail "$base/api/v1/media" >/dev/null
