@@ -112,6 +112,9 @@ printf '%s\n' 'subjectAltName=DNS:business.fixture.test,DNS:nginx' 'basicConstra
 openssl x509 -req -in "$work/request.pem" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
   -days 1 -extfile "$work/extensions" -out "$work/cert.pem" >/dev/null 2>&1
 chmod 600 "$work/ca.key" "$work/key.pem"
+# Compose mounts only the public CA into the unprivileged Web containers.
+# Root's restrictive umask must not make this trust file unreadable.
+chmod 644 "$work/ca.pem"
 python3 - "$work" <<'PY'
 import json,os,pathlib,sys,uuid
 root=pathlib.Path(sys.argv[1]); generation=uuid.uuid4().hex
