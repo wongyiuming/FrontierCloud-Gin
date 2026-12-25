@@ -23,6 +23,8 @@ __pycache__
 # Exclude local Go build artifacts and caches.
 frontiercloud.exe
 .gocache
+.cache/
+storage-data/
 
 # Exclude IDE configuration.
 .idea
@@ -30,6 +32,10 @@ frontiercloud.exe
 
 # Exclude local sensitive data.
 .env
+.env.*
+*.ppk
+*.pem
+*.key
 certs/
 
 # Guard against reintroduced Python application sources; script/test drivers are not runtime assets.
