@@ -73,7 +73,9 @@ executable native regressions, not restored runnable FastAPI tests.
 [The frozen ledger](legacy-test-ledger.csv) contains all 552 original identifiers,
 including retained names. Four cache contracts have reviewed, explicitly adapted
 native replacements; five audio-profile rows retain reviewed original assertions.
-The remaining 543 rows are pending assertion review, not certified equivalent.
+Three playback transaction contracts use native SQLite fault tests for
+commit isolation, expired event replacement and cleanup scheduling.
+The remaining 540 rows are pending assertion review, not certified equivalent.
 Do not overwrite reviewed rows by regenerating the CSV. Use
 `python scripts/test_inventory.py` to inspect current definitions and
 `python scripts/test_inventory.py --legacy-csv` only to generate a fresh comparison

@@ -27,11 +27,12 @@ var ErrNameOccupied = fmt.Errorf("%w: name already occupied", ErrConflict)
 // until legacy tables, journals, backups and node protocols are migrated too.
 // Only opaque tags and ciphertext are provided as SQL arguments.
 type SQLStore struct {
-	db         *sql.DB
-	tree       *Tree
-	rootID     string
-	fenceMu    sync.RWMutex
-	fence      *TreeFence
+	db            *sql.DB
+	tree          *Tree
+	rootID        string
+	fenceMu       sync.RWMutex
+	fence         *TreeFence
+	playbackPrune playbackPruneSchedule
 	// Set only by same-package synthetic tests. Production constructors leave
 	// this false and all mutation methods then require an attached OS fence.
 	unsafePrototype bool
