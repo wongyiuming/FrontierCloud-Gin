@@ -218,6 +218,9 @@ from its project directory. To change versions use a separate, freshly prepared 
 
 ## Documentation
 
+Docker keeps local logs. To send selected Web and Nginx events to a collector,
+see [Optional OTLP log export](docs/log-export.md). Export is off by default.
+
 - [Current capabilities](docs/current-capabilities.md) · [Deployment](protocol/v2/native-deployment.md) · [Storage](docs/storage-appliance.md)
 - [Public ingress](docs/public-ingress.md) · [Security](docs/public-security-baseline.md) · [Certificates](docs/storage-certificate-control.md)
 - [Continuous audio](docs/audio-continuous-stream.md) · [Browser media encryption](docs/browser-media-encryption.md) · [Upload recovery](docs/upload-lifecycle.md)

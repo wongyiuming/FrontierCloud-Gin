@@ -300,6 +300,18 @@ heartbeats. Missing samples are omitted and cannot affect reachability.
 
 Services write runtime logs to stdout and stderr. Docker manages collection and rotation. Business audit records remain with their owning services.
 
+Web can optionally send selected operational events to an OTLP/HTTP receiver
+over verified HTTPS. Export is off by default. Only Web holds the export
+credentials at runtime. The built-in Nginx edge sends a limited access record
+to Web over a project-private Unix datagram socket. Neither role exposes a
+log reader or accepts remote log queries.
+
+Export uses fixed event names, route categories and bounded fields. It excludes
+raw service output, credentials, client identifiers and business audit records.
+Requests never wait for delivery. The bounded memory queue can drop events.
+Local logging and request handling continue if the receiver goes offline.
+See [log export](docs/log-export.md) for configuration and delivery limits.
+
 ## Deployment version and data ownership
 
 An installation runs one pinned release. Initialization creates only that

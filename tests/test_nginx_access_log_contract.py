@@ -3,6 +3,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +57,50 @@ class NginxAccessLogContract(unittest.TestCase):
         self.assertNotIn("$arg_", self.format)
         self.assertIn("access_log /dev/stdout structured if=$access_loggable;", self.source)
         self.assertIn("error_log /dev/stderr warn;", self.source)
+
+    def test_edge_export_contains_only_fixed_access_categories(self):
+        self.assertIn("log_format edge_export '$edge_method $logged_path $status $request_time';",
+                      self.source)
+        methods = self.source.split("map $request_method $edge_method {", 1)[1].split("}", 1)[0]
+        self.assertIn("default OTHER;", methods)
+        allowed = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT", "OTHER"}
+        self.assertEqual({line.split()[-1].rstrip(";") for line in methods.splitlines() if line.strip()},
+                         allowed)
+        paths = self.source.split("map $request_uri $logged_path {", 1)[1].split("}", 1)[0]
+        categories = {line.split()[-1].rstrip(";") for line in paths.splitlines() if line.strip()}
+        reader = (ROOT / "internal/logexport/edge.go").read_text(encoding="utf-8")
+        for path in categories:
+            self.assertRegex(path, r"^/[a-z0-9/*-]+$")
+            self.assertIn('"' + path + '"', reader)
+        compose = (ROOT / "docker-compose.yaml").read_text(encoding="utf-8")
+        nginx = compose.split("\n  nginx:\n", 1)[1].split("\n  stun:\n", 1)[0]
+        self.assertIn("web_edge:/run/frontiercloud-edge:ro", nginx)
+        self.assertEqual([s.strip() for s in nginx.splitlines() if "OTEL_" in s],
+                         ['EDGE_LOG_EXPORT: "${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:+1}"'])
+
+    @unittest.skipUnless(shutil.which("sh"), "template selection requires a POSIX shell")
+    def test_edge_export_is_opt_in_and_reversible_on_restart(self):
+        script = (ROOT / "nginx/15-select-tls.sh").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as work:
+            templates = Path(work) / "templates"
+            templates.mkdir()
+            template = templates / "nginx.conf.template"
+            template.write_text(self.source, encoding="utf-8", newline="\n")
+            shutil.copytree(ROOT / "nginx/transport", Path(work) / "transport")
+            for switch in ("", "1", "1", "", "unexpected"):
+                with self.subTest(switch=switch):
+                    env = dict(os.environ, EDGE_LOG_EXPORT=switch, SERVER_NAME="edge.fixture.test",
+                               TLS_ENABLED="false", PUBLIC_BIND_ADDRESS="0.0.0.0",
+                               MASTER_PUBLIC_IPV6="false", MASTER_PUBLIC_IPV6_BIND_ADDRESS="")
+                    subprocess.run(["sh"], input=script.replace("/etc/nginx/", "./"), cwd=work,
+                                   text=True, capture_output=True, env=env, check=True, timeout=10)
+                    lines = [line.strip() for line in template.read_text(encoding="utf-8").splitlines()]
+                    stdout = "access_log /dev/stdout structured if=$access_loggable;"
+                    syslog = ("access_log syslog:server=unix:/run/frontiercloud-edge/log.sock,"
+                              "tag=fcedge,nohostname edge_export if=$access_loggable;")
+                    self.assertEqual(lines.count(stdout), 1)
+                    self.assertEqual([line for line in lines if line.startswith("access_log syslog:")],
+                                     [syslog] if switch == "1" else [])
 
     def test_legacy_capability_routes_do_not_log_error_request_lines(self):
         for marker in ('location ~ "^/_relay_media/', 'location ~ "^/_relay_recording/',
