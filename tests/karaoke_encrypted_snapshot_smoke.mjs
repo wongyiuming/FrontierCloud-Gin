@@ -339,7 +339,7 @@ for (const scenario of ['plain', 'encrypted', 'http-error', 'decrypt-error', 'la
 console.log('karaoke-encrypted-snapshot-smoke-ok: optional account and lyrics, immutable encrypted recording snapshot');
 
 // A pending media.play() may reject after the user has already stopped recording.
-for (const stopped of [true, false]) {
+for (const outcome of ['stopped', 'aborted', 'failed']) {
     let rejectPlay;
     const play = new Promise((_, reject) => { rejectPlay = reject; });
     context.MediaRecorder = class {
@@ -355,9 +355,12 @@ for (const stopped of [true, false]) {
         applyOutputDevice=async()=>{};showLyrics=()=>{};`, context);
     await vm.runInContext('startRecording()', context);
     assert.equal(vm.runInContext('state.recorder.state', context), 'recording');
-    if (stopped) vm.runInContext("stopRecording();setStatus('stopped')", context);
-    rejectPlay(new Error('play interrupted'));
+    if (outcome === 'stopped') vm.runInContext("stopRecording();setStatus('stopped')", context);
+    const before = nodes.get('status').textContent;
+    const failure = new Error('private playback diagnostic');
+    if (outcome === 'aborted') failure.name = 'AbortError';
+    rejectPlay(failure);
     await new Promise(resolve => setTimeout(resolve, 0));
-    if (stopped) assert.equal(nodes.get('status').textContent, 'stopped');
-    else assert.match(nodes.get('status').textContent, /媒体播放失败/);
+    assert.equal(nodes.get('status').textContent, outcome === 'failed'
+        ? 'Recording continues. Pause and resume to retry playback.' : before);
 }
