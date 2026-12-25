@@ -17,12 +17,24 @@ class DocumentedInstall(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         text = README.read_text(encoding="utf-8")
-        block = re.search(r"^```bash\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
-        if not block:
-            raise AssertionError("Missing README Bash installer")
-        cls.script = block[1]
+        blocks = re.findall(r"^```bash\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
+        cls.default = blocks[0]
+        cls.script = next(b for b in blocks if "rev=" + REVISION in b)
         if sys.platform == "linux":
-            subprocess.run(["bash", "-n"], input=cls.script, text=True, env={}, check=True)
+            for block in blocks:
+                subprocess.run(["bash", "-n"], input=block, text=True, env={}, check=True)
+
+    def test_default_installer_and_offline_commands(self):
+        script = self.default
+        self.assertIn("--branch main https://github.com/wongyiuming/FrontierCloud-Gin.git source", script)
+        self.assertIn(r"FRONTIERCLOUD_REVISION=\nTLS_ENABLED=true\nSERVER_NAME=%s\n", script)
+        self.assertIn("direct|relay) args=(--storage)", script)
+        self.assertIn('python3 source/scripts/deploy.py "${args[@]}"', script)
+        self.assertNotIn("docker compose up", script)
+        self.assertNotIn("--offline", script)
+        readme = README.read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/deploy.py --prepare-offline ../kit", readme)
+        self.assertIn("python3 ../kit/scripts/deploy.py --offline", readme)
 
     def test_v1_release_sources(self):
         self.assertEqual(re.findall(r"^\s*rev=(\S+)", self.script, re.MULTILINE), [REVISION])

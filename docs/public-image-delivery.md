@@ -4,10 +4,73 @@ The main workflow publishes `linux/amd64` Web and Nginx images built from
 one reviewed commit. Web includes the native application, host monitor
 and certificate agent. Publication never deploys a project.
 
+## Online selection
+
+Follow the [fresh project instructions](compose-rebuild.md#image-selection)
+to prepare `.env` in an empty directory. From that directory run
+`python3 /path/to/checkout/scripts/deploy.py` for a Master or
+`python3 /path/to/checkout/scripts/deploy.py --storage` for Direct or Relay.
+
+On first installation a blank `FRONTIERCLOUD_REVISION` resolves GitHub's
+`main` ref once. A full 40-character lowercase commit SHA selects that
+revision directly. The installer retrieves the Compose file and checks
+the required public Web and Nginx images for the selected revision.
+Storage requires only Web. If a new commit is still awaiting publication,
+retry after publication or specify a known published SHA. A failed lookup
+never switches to another revision or a source build.
+
+The installer verifies the Compose digest resolution against the registry
+evidence before pulling. It saves the selected SHA in `.env`, writes
+`compose.yaml` and records the locked images in `compose.override.yaml`.
+Further runs use these files and check local image IDs without tracking
+`main`. Preserve the entire project for a same-revision restart.
+
+## Offline source kit
+
+Use a trusted, clean Git checkout at the intended commit on a connected
+Linux amd64 machine with Git, Python 3.12+, Docker Engine, Buildx and Compose.
+Choose a new destination outside the checkout with an existing writable
+parent directory. Check that `git status --short` is empty and
+`git rev-parse HEAD` shows the intended commit. Run from the checkout root.
+
+```sh
+python3 scripts/deploy.py --prepare-offline /path/to/kit
+```
+
+The kit contains committed source, deployment scripts, environment examples,
+build dependencies and infrastructure images. Transfer the whole directory
+through a trusted channel, including its manifest and archives.
+The archive hashes detect corruption. Verify the origin of the kit before
+executing its scripts.
+
+Use a Linux amd64 target with Python 3.12+, Docker Engine, Buildx, Compose
+and the local Docker builder. Create an empty project directory. Copy the kit's
+`.env.example` or `.env.storage.example` into it as `.env`, configure the
+node and leave `FRONTIERCLOUD_REVISION` blank or set it to the exact kit
+SHA. In this project directory run one of the following commands.
+
+| Role | Command |
+| --- | --- |
+| Master | `python3 /path/to/kit/scripts/deploy.py --offline` |
+| Direct or Relay | `python3 /path/to/kit/scripts/deploy.py --offline --storage` |
+
+The target verifies the archives, loads the supplied inputs and compiles
+the selected services locally with networking disabled for build steps.
+The resulting project locks local image IDs. Preserve these images for
+restart and rollback. A build from the same source can produce different
+image bytes from the published release.
+
+The kit supports building without a package registry. On a completely
+isolated network, the README HTTP example starts in standalone mode without
+Master promotion, secure Admin login or storage pairing. Starting HTTPS
+still requires access to the certificate authority, public HTTP-01
+validation and the node's advertised HTTPS endpoint. See
+[certificate control](storage-certificate-control.md) for renewal requirements.
+
 ## v1.0.0 installation inputs
 
 Use `FRONTIERCLOUD_REVISION=b404ad47aaa6a0b582945643a7169aa3344f936b`
-in `.env` for every role. The [README installer](../README.md) saves one raw
+in `.env` for every role. The [fixed v1.0.0 installer](../README.md) saves one raw
 file from that commit as `compose.yaml` and checks its SHA-256 before use.
 
 | Role | Original YAML | SHA-256 of the downloaded bytes |
@@ -51,8 +114,8 @@ can still replace registry tags.
 
 ## Immutable selection and aliases
 
-Exact 40-character commit tags are discovery references. Deployments pin manifest
-digests after verifying image/config digests, Linux platform, source revision,
+Exact 40-character commit tags are discovery references. Online installations
+pin manifest digests after verifying image/config digests, Linux platform, source revision,
 database generation and Web release contract. Tag text alone is not proof.
 
 The `publish-latest` job validates both successful exact component publication
@@ -69,5 +132,7 @@ confirmation before promotion to main. Deployment is a separate operator action.
 
 `scripts/build-native-images.sh` prepares Web and optionally Nginx for
 development. Its `local` mode builds an exact committed revision for isolated
-acceptance. Production uses published images without host compilation. Use a
-[fresh Compose project](compose-rebuild.md) to change versions.
+acceptance. Online deployment uses published images without host compilation.
+Only an explicit [offline source kit](#offline-source-kit) selects a local
+deployment build. Use a [fresh Compose project](compose-rebuild.md) to
+change versions.

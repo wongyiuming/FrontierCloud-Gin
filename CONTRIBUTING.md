@@ -51,7 +51,7 @@ Never weaken an existing regression merely to make a new implementation pass. If
 
 - Frontend code MUST remain HTML, CSS and native JavaScript across public pages, players and Admin GUI. Do not introduce frontend frameworks, framework-based components or rendering engines in place of native browser APIs. Follow the [frontend baseline](ARCHITECTURE.md#frontend-baseline--html-css-and-native-javascript) when adding dependencies or redesigning UI; build/test tooling is not permission to change the shipped frontend stack.
 - A cluster has one business Master. storage nodes are resource nodes, not independent business authorities.
-- Docker Compose runs the published images. Production hosts never compile product services. Certificate control uses its private persistent volumes. Product containers have no Docker socket, host PID or privileged mode.
+- Online installs use published images. Failed pulls must stop. Only explicit offline installation may compile from a prepared source kit. Certificate control uses its private persistent volumes. Product containers have no Docker socket, host PID or privileged mode.
 - Master-owned business state (lyrics, lyric relations, playback/business facts, users, audit facts) must not silently migrate to storage nodes.
 - One managed media object is complete and belongs to exactly one storage member. Do not split one logical object across storage members.
 - Compute Worker is retired. Do not add worker slots, compute scheduling, worker UI, or worker product configuration back without an explicit architecture decision.
@@ -119,9 +119,15 @@ In-place upgrades, schema migrations and fleet release synchronization are retir
 
 ### Startup-default regression gate
 
-Render both original Compose files from the published commit using the
-[README procedure](README.md). Test missing and empty `FRONTIERCLOUD_REVISION`
-as failures. For each fresh project, check the raw YAML checksum, use the full
+Follow the [README procedure](README.md). Verify that a blank revision on
+fresh online installation resolves main once and a restart never reselects
+it. Test explicit selection and incomplete publication. Prepare the offline
+kit from committed source, then test local compilation on an isolated host
+with no cached images. Check local image IDs and persistent state on restart.
+
+Render both original Compose files directly as well. Test missing and empty
+`FRONTIERCLOUD_REVISION` as failures in raw Compose. For each fresh project
+using published images, check the raw YAML checksum, use the full
 40-character commit for the GHCR tags and generate `compose.override.yaml`
 with `docker compose config --lock-image-digests -o compose.override.yaml`.
 Check `docker compose config --images` against the published Web digest on
