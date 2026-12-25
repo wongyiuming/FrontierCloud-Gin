@@ -1275,10 +1275,13 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 			t.Fatal("default lyric admitted without ingress authority")
 		}
 		if _, e = masterDB.Database().ExecContext(ctx, `UPDATE cluster_storage_members SET health='offline' WHERE member_id=?`, masterID.ID); e != nil {
-			t.Fatal("disable owner", e)
+			t.Fatal("mark owner offline", e)
 		}
-		if response := lyricMetadata("music/category/private-song.mp3", trackID); response.Code == http.StatusOK {
-			t.Fatal("offline owner admitted")
+		if response := lyricMetadata("music/category/private-song.mp3", trackID); response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), defaultResponse.Body.Bytes()) {
+			t.Fatal("owner heartbeat changed the authorized Master lyric response", response.Code)
+		}
+		if response := lyricMetadata("music/category/not-the-track.mp3", trackID); response.Code == http.StatusOK {
+			t.Fatal("offline owner admitted a mismatched track")
 		}
 		if _, e = masterDB.Database().ExecContext(ctx, `UPDATE cluster_storage_members SET health='online' WHERE member_id=?`, masterID.ID); e != nil {
 			t.Fatal("restore owner", e)
