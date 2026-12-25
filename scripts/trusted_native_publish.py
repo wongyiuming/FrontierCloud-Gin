@@ -78,7 +78,7 @@ def identity(event, environ):
     run = event.get('workflow_run', {})
     revision = run.get('head_sha', '')
     require(isinstance(revision, str) and SHA.fullmatch(revision) is not None and
-            run.get('head_branch') in ('dev', 'main') and run.get('event') == 'push' and
+            run.get('head_branch') == 'main' and run.get('event') == 'push' and
             run.get('name') == SOURCE_NAME and run.get('status') == 'completed' and run.get('conclusion') == 'success' and
             run.get('head_repository', {}).get('full_name') == REPOSITORY and
             all(positive(run.get(key)) for key in ('id', 'workflow_id', 'run_number', 'run_attempt')), 'Ineligible source CI')
