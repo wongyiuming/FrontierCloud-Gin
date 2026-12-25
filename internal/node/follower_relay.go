@@ -55,10 +55,6 @@ func (s *Service) IssueOpaqueFollowerRelayCapability(ctx context.Context, relati
 	if s == nil || s.repo == nil || !ok || prerequisite.Check(ctx) != nil || !resourceIdentifier.MatchString(alias) {
 		return "", ErrCapability
 	}
-	relation, err := s.repo.Relationship(ctx, relationshipID)
-	if err != nil || s.VerifyFollowerOpaqueReadiness(ctx, relation, relation.Endpoint) != nil {
-		return "", ErrCapability
-	}
 	token, err := s.issueFollowerRelayCapability(ctx, relationshipID, ownerID, alias, alias, revision, descriptor, "opaque-follower-relay-read")
 	if err != nil || prerequisite.Check(ctx) != nil {
 		return "", ErrCapability
@@ -87,8 +83,8 @@ func (s *Service) issueFollowerRelayCapability(ctx context.Context, relationship
 	if err != nil || relation.ID != relationshipID || relation.PeerID != ownerID || relation.State != "active" || relation.Direction != "downstream" || relation.Protocol != protocol.Version {
 		return "", ErrCapability
 	}
-	// The opaque caller has already obtained a fresh v5 proof under its
-	// tree lease. Legacy grants still need the runtime transport probe.
+	// The opaque reader contacts the owner only for a ciphertext read.
+	// The Master can reauthorize cached chunks under its tree lease.
 	if s.nativeTransportReady == nil || kind == "follower-relay-read" && s.nativeTransportReady(ctx, relation, "Relay") != nil {
 		return "", ErrCapability
 	}

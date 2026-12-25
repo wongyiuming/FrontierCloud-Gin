@@ -24,7 +24,7 @@ type masterIngressBootstrap struct {
 }
 
 func startMasterIngressBootstrap(ctx context.Context, address string, runtime *maintenance.Runtime, control ingressEdgeControl, resolver *network.Resolver) (*masterIngressBootstrap, error) {
-	listener, err := net.Listen("tcp", address)
+	listener, err := listenHTTP(address)
 	if err != nil {
 		return nil, err
 	}

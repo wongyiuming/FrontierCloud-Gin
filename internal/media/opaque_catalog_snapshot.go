@@ -3,7 +3,6 @@ package media
 import (
 	"context"
 	"errors"
-	"net/url"
 	"path"
 	"reflect"
 	"strings"
@@ -143,9 +142,8 @@ func collectOpaqueCatalog(ctx context.Context, tree *sealedtree.SQLStore, lease 
 				return nil, errOpaqueCatalogBudget
 			}
 			bytesUsed += cost
-			params := url.Values{"file_path": {row.Path}, "resource_id": {row.ID}}
 			hasLyrics := row.HasLyrics
-			items = append(items, Track{MediaPath: row.Path, Title: strings.TrimSuffix(path.Base(row.Path), path.Ext(row.Path)), Artist: "前沿娱乐", Type: row.Kind, URL: "/api/v1/media/stream?" + params.Encode(), Cover: "/favicon.ico", MediaID: row.ID, ResourceID: row.ID, ObjectID: row.ObjectID, Transport: row.Transport, SizeBytes: row.Bytes, PlaybackStats: row.PlaybackStats, KaraokeID: handle, HasLyrics: &hasLyrics, Encryption: object.Placement.Encryption, NativeSource: true, SourceIdentityVersion: 1})
+			items = append(items, Track{MediaPath: row.Path, Title: strings.TrimSuffix(path.Base(row.Path), path.Ext(row.Path)), Artist: "前沿娱乐", Type: row.Kind, Cover: "/favicon.ico", MediaID: row.ID, ResourceID: row.ID, ObjectID: row.ObjectID, Transport: row.Transport, SizeBytes: row.Bytes, PlaybackStats: row.PlaybackStats, KaraokeID: handle, HasLyrics: &hasLyrics, Encryption: object.Placement.Encryption, NativeSource: true, SourceIdentityVersion: 1})
 		}
 		if next == "" {
 			break

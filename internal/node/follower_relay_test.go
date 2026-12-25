@@ -92,6 +92,22 @@ func TestFollowerRelayGrantIsDistinctAndFenced(t *testing.T) {
 	// An opaque relay grant has its own signed kind and uses only the random
 	// wire alias. Legacy and opaque readers cannot interchange the grants.
 	alias := strings.Repeat("1", 64)
+	// A paired offline owner cannot answer a probe. Only the byte reader
+	// should need it, including when the browser revalidates cached bytes.
+	r.relation.Status = "offline"
+	offlineCtx := store.WithIngressPrerequisite(admitted, opaqueProbeFixtureLease{})
+	offlineToken, err := s.IssueOpaqueFollowerRelayCapability(offlineCtx, relationID, owner, alias, revision, descriptor)
+	if err != nil {
+		t.Fatal("offline relay authorization", err)
+	}
+	if c, err := s.VerifyOpaqueFollowerRelayCapability(verified, offlineToken, alias); err != nil || c.OwnerID != owner || c.SessionID != session.SessionID {
+		t.Fatal("relay authorization lost owner or session", err)
+	}
+	r.relation.State = "revoked"
+	if _, err := s.IssueOpaqueFollowerRelayCapability(offlineCtx, relationID, owner, alias, revision, descriptor); err == nil {
+		t.Fatal("revoked owner authorized")
+	}
+	r.relation.State = "active"
 	opaque := claim
 	opaque.Kind, opaque.ResourceID, opaque.ObjectID = "opaque-follower-relay-read", alias, alias
 	private, err := s.identity.vault.Unseal(identity.PrivateKey)

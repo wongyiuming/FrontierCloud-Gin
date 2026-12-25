@@ -1,4 +1,4 @@
-FROM golang:1.26.8-bookworm AS tls-edge-builder
+FROM golang:1.26.12-bookworm AS tls-edge-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -36,7 +36,8 @@ RUN rm /etc/nginx/conf.d/default.conf
 
 # Read finalized private recordings through internal authenticated locations.
 # This group matches the native volume owner; the worker keeps its own UID.
-RUN addgroup -g 10001 frontiercloud-media
+RUN addgroup -g 10001 frontiercloud-media && \
+    install -d -m 0750 -o 10001 -g 10001 /run/frontiercloud-edge
 
 # Keep runtime environment substitution in Nginx templates. Avoid BuildKit-only
 # COPY --chmod for compatibility with the bounded development build driver.

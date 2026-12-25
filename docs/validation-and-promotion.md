@@ -31,8 +31,14 @@ Required scopes are:
 | scripts/test-go-deployment.sh | Actual Compose selection, commands, permissions and immutable image identity |
 | scripts/test-native-default.sh | Fresh default bootstrap/restart, native processes, persistent identities and upstream address changes |
 | scripts/test-native-matrix.sh | Five Go nodes using SQLite: one Master, two Direct, two Relay |
+| scripts/test-browser-security.sh | Encrypted uploads, playback, revocation, security boundaries and maintenance in Chromium |
+| scripts/test-admin-priority.sh | Encrypted priority ordering, pagination, conflicts, touch and navigation |
+| scripts/test-audio-netem.sh | Sealed playback under delay, jitter, loss, connection reset and transient authorization failure |
 | tests/browser_ui_regression.py and tests/*browser.mjs | Real Chromium UI, cache, continuous playback and disconnect recovery |
 | tests/player_touch_seek_browser.py | Native touch seeking over short/wrapped lyrics and the player background, vertical lyric scrolling, mouse and control ownership at phone/tablet/desktop sizes |
+
+See [private browser acceptance](private-browser-acceptance.md) for setup,
+isolation, fault conditions and cleanup.
 
 Run the focused touch regression on the development host with its installed
 Playwright Python and Chromium: `python tests/player_touch_seek_browser.py
@@ -67,7 +73,9 @@ executable native regressions, not restored runnable FastAPI tests.
 [The frozen ledger](legacy-test-ledger.csv) contains all 552 original identifiers,
 including retained names. Four cache contracts have reviewed, explicitly adapted
 native replacements; five audio-profile rows retain reviewed original assertions.
-The remaining 543 rows are pending assertion review, not certified equivalent.
+Three playback transaction contracts use native SQLite fault tests for
+commit isolation, expired event replacement and cleanup scheduling.
+The remaining 540 rows are pending assertion review, not certified equivalent.
 Do not overwrite reviewed rows by regenerating the CSV. Use
 `python scripts/test_inventory.py` to inspect current definitions and
 `python scripts/test_inventory.py --legacy-csv` only to generate a fresh comparison
@@ -114,10 +122,10 @@ The catalog rollback fault test runs against an isolated SQLite store.
    Hosted tests remain lightweight with three-minute parallel jobs. Main-only
    trusted publication builds Web and Nginx after successful reviewed source CI,
    with bounded compilation and separate credential-isolated publishing.
-4. External CD is retired. Isolated RN staging may run under its separate
-   authorization and must normally remain stopped. Record actual staging runs
-   or the missing gate explicitly. When authorized, open a same-repository source-branch PR to main,
-   require exact-source review and tree equality, and obtain merge authorization.
+4. Promote dev to pre-release by same-repository PR after successful checks.
+   Repeat [candidate acceptance](staging-cd.md) on the frozen tree. Resolve
+   blockers on dev, refreeze and retest. After explicit release confirmation,
+   promote pre-release to main. Verify exact push CI and tree equality at each step.
 5. Production requires separate authorization. On each registered host use
    Docker Compose. Verify the published digest, existing data and schema
    preparation before verified opening. Staged commands remain available.
@@ -127,7 +135,7 @@ The catalog rollback fault test runs against an isolated SQLite store.
 
 ## Security and runtime bounds
 
-Web builders use Go 1.26.8, including the HTTP/2 and os.Root security
+Web builders use Go 1.26.12, including the HTTP/2 and os.Root security
 fixes missing from 1.26.0. Dependency upgrades require a new binary build; changing
 only an image label or OS package does not replace the embedded standard library.
 

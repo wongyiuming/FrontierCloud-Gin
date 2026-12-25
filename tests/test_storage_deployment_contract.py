@@ -7,6 +7,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class StorageDeploymentContract(unittest.TestCase):
+    def test_builtin_http_edge_is_private_and_initialized_by_either_image(self):
+        root = '/run/frontiercloud-edge'
+        for name in ('Dockerfile', 'Dockerfile.gin', 'ci/Dockerfile.web', 'nginx/Dockerfile'):
+            with self.subTest(dockerfile=name):
+                self.assertIn('install -d -m 0750 -o 10001 -g 10001 ' + root,
+                              (ROOT / name).read_text(encoding='utf-8'))
+        compose = (ROOT / 'docker-compose.yaml').read_text(encoding='utf-8')
+        self.assertIn('HTTP_ADDR: unix:' + root + '/web.sock', compose)
+        self.assertEqual(compose.count('web_edge:' + root), 2)
+        self.assertIn('web_edge:' + root + ':ro', compose.split('  nginx:', 1)[1])
+        self.assertNotIn(root, (ROOT / 'docker-compose.storage.yaml').read_text(encoding='utf-8'))
+        nginx = (ROOT / 'nginx/nginx.conf').read_text(encoding='utf-8')
+        self.assertIn('server unix:' + root + '/web.sock;', nginx)
+        self.assertNotIn('server web:8000', nginx)
+
     def test_built_and_published_web_images_declare_the_same_tls_topology(self):
         for name in ("Dockerfile.gin", "ci/Dockerfile.web", "nginx/Dockerfile"):
             with self.subTest(dockerfile=name):
@@ -38,10 +53,12 @@ class StorageDeploymentContract(unittest.TestCase):
         self.assertIn("requireCertificateVolumes()", code)
         self.assertNotIn('"os/exec"', code)
 
-    def test_native_http_fixture_uses_the_new_repository_release_pair(self):
+    def test_native_http_fixture_uses_the_current_runtime_initializers(self):
         text = (ROOT / "tests/test_gin_http.py").read_text(encoding="utf-8")
-        self.assertIn('RELEASE_BRANCH="main", RELEASE_SOURCE_BRANCH="dev"', text)
-        self.assertNotIn('RELEASE_BRANCH="gin_main"', text)
+        self.assertIn('for command in ("init-secrets", "init-media"):', text)
+        self.assertNotIn('"migrate"', text)
+        self.assertNotIn('RELEASE_BRANCH=', text)
+        self.assertNotIn('RELEASE_SOURCE_BRANCH=', text)
 
     def test_appliance_limits_resident_services_and_isolates_host_monitor(self):
         text = (ROOT / "docker-compose.storage.yaml").read_text(encoding="utf-8")

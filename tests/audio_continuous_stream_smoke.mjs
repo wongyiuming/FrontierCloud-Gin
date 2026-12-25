@@ -153,7 +153,7 @@ const quotaRetryResult = await vm.runInContext(`(async () => {
         },
     };
     const candidate = Object.create(window.__ContinuousAudioSession.prototype);
-    Object.assign(candidate, {closed: false, generation: 7, sourceBuffer, quotaWaitCount: 0});
+    Object.assign(candidate, {closed: false, generation: 7, fetchController: new AbortController(), sourceBuffer, quotaWaitCount: 0});
     const capacityCalls = [];
     candidate.waitUpdateEnd = async () => {};
     candidate.waitForAppendCapacity = async forced => { capacityCalls.push(Boolean(forced)); };
@@ -194,7 +194,7 @@ const target = {
 };
 const serial = Object.create(windowObject.__ContinuousAudioSession.prototype);
 const active = {index: 1, start: 316, end: null};
-Object.assign(serial, {closed: false, generation: 8, sourceBuffer: target, segments: [active], activeSegment: active, lastPrunedBefore: 0});
+Object.assign(serial, {closed: false, generation: 8, fetchController: new AbortController(), sourceBuffer: target, segments: [active], activeSegment: active, lastPrunedBefore: 0});
 serial.waitForAppendCapacity = async () => {};
 context.art = {video: {currentTime: 320}};
 windowObject.__setContinuousSessionForTest(serial);
@@ -215,6 +215,16 @@ assert.equal(active.start, 0, 'pruning must preserve the business timeline');
 context.art.video.currentTime = 402;
 await serial.pruneBeforeActive();
 assert.equal(low, 370, 'avoid frequent tiny SourceBuffer removals');
+target.appendBuffer = () => { throw new DOMException('full', 'QuotaExceededError'); };
+await assert.rejects(serial.appendBufferOnce(new ArrayBuffer(1)), {name: 'QuotaExceededError'});
+assert([...listeners.values()].every(set => !set.size), 'a synchronous append failure must release all event handlers');
+target.appendBuffer = () => {};
+const pendingAppend = serial.appendBufferOnce(new ArrayBuffer(1));
+await new Promise(setImmediate);
+assert.equal(listeners.get('updateend').size, 1);
+serial.fetchController.abort();
+await assert.rejects(pendingAppend, {name: 'AbortError'});
+assert([...listeners.values()].every(set => !set.size), 'a track switch must settle a pending append even without updateend');
 
 // A slow Direct transfer must deliver partial batches while its next read is
 // pending, without consuming that read twice or changing byte order.

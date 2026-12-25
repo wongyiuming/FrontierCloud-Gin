@@ -47,14 +47,10 @@ class GinHTTPTests(unittest.TestCase):
                        SQLITE_PATH=str(cls.work / "data/frontiercloud.db"),
                        HTTP_ADDR=f"127.0.0.1:{port}", DB_TYPE=OPTIONS.database,
                        REDIS_URL=OPTIONS.redis_url, NGINX_MEDIA_ACCEL="false",
-
-
-
                        TLS_ENABLED="false", SERVER_NAME="localhost",
-                       SECURITY_CONTACT="https://reports.example.test/security",
-                       RELEASE_BRANCH="main", RELEASE_SOURCE_BRANCH="dev")
+                       SECURITY_CONTACT="https://reports.example.test/security")
         cls.binary = str(Path(OPTIONS.binary).resolve(strict=True))
-        for command in ("init-secrets", "init-media", "migrate"):
+        for command in ("init-secrets", "init-media"):
             try:
                 subprocess.run([cls.binary, command], env=cls.env, cwd=cls.work,
                                stdout=cls.log, stderr=cls.log, timeout=90, check=True)

@@ -2,11 +2,11 @@
 
 Public releases comprise `ghcr.io/wongyiuming/frontiercloud-gin-web` and
 `ghcr.io/wongyiuming/frontiercloud-gin-nginx`, built from the same explicit main
-commit. Web contains the native application, `fc` and certificate controller.
+commit. Web contains the native application, host monitor and certificate controller.
 No update-daemon image is built, published or required by installation or upgrade.
 ## Reviewed source and CI
 
-The authorized provenance pair is dev -> main in this repository. Release proof
+The reviewed path is dev -> pre-release -> main in this repository. Release proof
 requires exact-source successful CI and equality of reviewed and merged Git trees.
 The immutable-main publication workflow runs only after successful source CI.
 The trusted plan verifies the source run number/attempt, current main head and
@@ -35,12 +35,11 @@ database generation and Web release contract. Tag text alone is not proof.
 The `publish-latest` job validates both successful exact component publication
 jobs in the current workflow attempt, rechecks reviewed main proof and public
 image bytes, then promotes those verified manifests to fresh-install aliases.
-It never builds or runs candidate code. Compose can select a verified
-published release automatically, then pins its exact revision and digests.
-An explicit revision is optional; restart never re-resolves `latest`.
+It never builds or runs candidate code. For both Compose profiles, set FRONTIERCLOUD_REVISION to the full
+published main commit SHA. Verify both digests before the deployment.
 
 The PR5-only bootstrap workflow and driver are removed; their historical
-authorization cannot authorize a new publication. External CD is retired; isolated staging is manual.
+authorization cannot authorize a new publication. External CD is retired. Candidate checks run on the development host.
 Publishing images does not
 authorize source promotion, production deployment or database migration.
 

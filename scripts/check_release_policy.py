@@ -27,8 +27,9 @@ for path in ("scripts/registry_images.py", "scripts/trusted_native_publish.py"):
     require("'web', 'nginx'" in read(path) and "'web', 'updater', 'nginx'" not in read(path),
             f"Publication must require only Web and Nginx: {path}")
 for token in ('promote-main:', 'reviewed.data.commit.tree.sha !== commit.data.commit.tree.sha',
-              'head_sha: source', 'head_sha: context.sha', "pr?.base?.ref === 'main'",
-              "pr?.head?.ref && pr.head.ref !== 'main'", 'listPullRequestsAssociatedWithCommit',
+              'head_sha: source', 'head_sha: context.sha', "pr?.base?.ref === base",
+              "github.ref == 'refs/heads/pre-release'", "base === 'main' ? 'pre-release' : 'dev'",
+              "pr?.head?.ref === expected", 'listPullRequestsAssociatedWithCommit',
               'pr?.head?.repo?.full_name === `${owner}/${repo}`', 'branch: sourceBranch',
               'run?.head_branch === sourceBranch'):
     require(token in workflow, f"Reviewed CI promotion guard missing: {token}")
@@ -50,7 +51,7 @@ for path in ROOT.rglob("*.py"):
         continue
     require(relative.parts[0] in {"scripts", "tests"},
             f"Python is restricted to script/test drivers: {relative}")
-require('FROM golang:1.26.8-bookworm' in web,
+require('FROM golang:1.26.12-bookworm' in web,
         "Native builder base must remain patch-pinned")
 for token, path in (('FROM nginx:1.30.4-alpine', "nginx/Dockerfile"),
                     ('image: redis:7.4.11-alpine', "docker-compose.yaml"),

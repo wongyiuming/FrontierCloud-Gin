@@ -1,78 +1,95 @@
-"""Original encrypted artwork round-trip on the isolated RN HTTPS staging site."""
+"""Original encrypted artwork round-trip on an isolated HTTPS fixture."""
 import argparse
-import base64
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import urllib.parse
 import uuid
 from playwright.sync_api import sync_playwright
+from encrypted_queue_browser import isolated_origin, upload_encrypted
+from media_native_browser import regular
+
+
+def read_ciphertext(request, base, grant, upload):
+    # Use the same opaque Local grant as the worker. Never forward a capability
+    # to a redirect or to a host selected by an unverified response.
+    source = urllib.parse.urljoin(base, grant['source_url'])
+    if (grant['source_transport'] != 'Local' or grant['source_owner_id'] != upload['member_id']
+            or not re.fullmatch(re.escape(base) + '/api/v1/media/master-local/[a-f0-9]{64}', source)
+            or set(grant['source_headers']) != {'X-Media-Capability'}):
+        raise ValueError('unexpected local ciphertext grant')
+    size = grant['encryption']['ciphertext_size']
+    stride = grant['encryption']['chunk_size'] + 16
+    assert size == upload['ciphertext_bytes'] and stride > 16
+    cipher = bytearray()
+    for start in range(0, size, stride):
+        end = min(start + stride, size) - 1
+        headers = {**grant['source_headers'], 'Range': f'bytes={start}-{end}'}
+        raw = request.get(source, headers=headers, max_redirects=0)
+        assert raw.status == 206 and raw.headers['content-range'] == f'bytes {start}-{end}/{size}'
+        assert len(raw.body()) == end - start + 1
+        cipher.extend(raw.body())
+    assert len(cipher) == size and hashlib.sha256(cipher).hexdigest() == upload['ciphertext_sha256']
+    return cipher
 
 
 def run(args):
-    assert args.base_url == 'https://rnlsj.520mall.cc', 'isolated RN staging origin required'
-    base=args.base_url
-    output=Path(args.output)
-    output.mkdir(parents=True,exist_ok=True)
-    payload=Path(args.fixture).read_bytes()
-    assert payload.startswith(b'ID3') and len(payload)<4*1024*1024
+    if not __debug__:
+        raise RuntimeError('browser acceptance requires Python assertions')
+    base = isolated_origin(args.base_url)
+    if not base.startswith('https://') or not re.fullmatch('[a-f0-9]{64}', args.cover_sha256):
+        raise ValueError('isolated HTTPS origin and fixture cover SHA-256 required')
+    key = os.environ.pop('ADMIN_KEY')
+    output = Path(args.output)
+    output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fixture = Path(args.fixture).absolute()
+    payload = regular(fixture, fixture.parent, 4 * 1024 * 1024)
+    assert payload.startswith(b'ID3') and len(payload) >= 10
     folder='music/加密封面验收-'+uuid.uuid4().hex
     uploads=[]
     with sync_playwright() as runtime:
-        browser=runtime.chromium.launch(executable_path=os.environ['PLAYWRIGHT_CHROMIUM_EXECUTABLE'],headless=True,args=['--no-sandbox'])
+        browser = runtime.chromium.launch(executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE'),
+            headless=True, args=['--no-sandbox', '--no-proxy-server', '--disable-background-networking'])
         try:
             context=browser.new_context(viewport={'width':1360,'height':900})
             context.add_init_script("""window.artworkTestBlobs=new Map();
 const createArtworkTestURL=URL.createObjectURL.bind(URL);
 URL.createObjectURL=blob=>{const url=createArtworkTestURL(blob);window.artworkTestBlobs.set(url,blob);return url;};""")
-            assert context.request.post(base+'/api/v1/media/admin/elevate',form={'token':os.environ['ADMIN_KEY']}).status==200
-            assert context.request.get(base+'/api/v1/media/admin/storage-pool').json().get('standalone') is True, 'independent staging role required'
-            page=context.new_page()
-            page.goto(base+'/api/v1/media/admin/',wait_until='networkidle')
-            page.wait_for_function('() => !!window.FrontierMediaCrypto')
+            admin = browser.new_context()
+            login = admin.request.post(base + '/api/v1/media/admin/elevate', form={'token': key}, max_redirects=0)
+            assert login.status == 200
+            assert context.request.get(base + '/api/v1/media/admin/storage-pool', max_redirects=0).status in (401, 403)
+            page = admin.new_page()
+            page.goto(base + '/api/v1/media/admin/', wait_until='networkidle')
+            page.wait_for_function('() => !!window.FrontierMediaCrypto && typeof publishSelectedUpload === "function"')
             def record_upload(request):
-                if request.url.endswith('/upload/item'):
-                    uploads.append({'method':request.method})
-            context.on('request',record_upload)
-            failed_requests=[]
-            page_errors=[]
-            context.on('requestfailed',lambda request:failed_requests.append({'path':urllib.parse.urlsplit(request.url).path,'failure':request.failure}))
-            page.on('pageerror',lambda error:page_errors.append(str(error)))
-            result=page.evaluate("""async ({payload,relative}) => {
-                const bytes=Uint8Array.from(atob(payload),c=>c.charCodeAt(0));
-                const encrypted=await FrontierMediaCrypto.encryptUploadFile(new File([bytes],'01-cover.mp3',{type:'audio/mpeg'}));
-                try {
-                    const form=new FormData();form.append('storage_mode','encrypted');form.append('target_dir','music');form.append('relative_path',relative);
-                    form.append('encryption',JSON.stringify(encrypted.encryption));form.append('preparation_token',encrypted.preparation_token);form.append('file',encrypted.file,'01-cover.mp3');
-                    const cipher=await encrypted.file.arrayBuffer();
-                    const ciphertext_sha256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',cipher))].map(x=>x.toString(16).padStart(2,'0')).join('');
-                    return {result:await uploadOne(form,()=>{}),ciphertext_sha256,ciphertext_bytes:cipher.byteLength};
-                } finally { await encrypted.cleanup(); }
-            }""",{'payload':base64.b64encode(payload).decode(),'relative':folder.removeprefix('music/')+'/Album/01-cover.mp3'})
-            encrypted_upload=result
-            result=encrypted_upload['result']
+                if re.fullmatch(re.escape(base) + '/api/v1/media/admin/upload/selected/[a-f0-9]{32}/bytes', request.url):
+                    uploads.append(request.method)
+            admin.on('request', record_upload)
+            result = upload_encrypted(page, payload, '01-cover.mp3', folder + '/Album', 'primary')
             remaining=page.evaluate("""async () => {
                 const directory=await (await navigator.storage.getDirectory()).getDirectoryHandle('frontiercloud-cipher-upload-v1');
                 const names=[];for await (const [name] of directory.entries()) names.push(name);return names;
             }""")
             assert remaining==[],remaining
             assert result['path']==folder+'/Album/01-cover.mp3',result
-            assert len(uploads)==1,uploads
-            candidates=context.request.get(base+'/api/v1/media/catalog/artwork',params={'path':folder+'/Album'}).json()
-            assert not candidates.get('cover') and len(candidates['metadata_tracks'])==1,candidates
-            entry=candidates['metadata_tracks'][0]
-            assert entry.get('encryption'),entry
-            raw=context.request.get(base+'/api/v1/media/stream',params={'file_path':entry['media_path']})
-            assert raw.status==200 and raw.body()!=payload
-            assert hashlib.sha256(raw.body()).hexdigest()==encrypted_upload['ciphertext_sha256'] and len(raw.body())==encrypted_upload['ciphertext_bytes']
+            assert uploads == ['PUT'], uploads
+            admin.close()
+            candidates = context.request.get(base + '/api/v1/media/catalog/artwork',
+                params={'path': folder + '/Album'}, max_redirects=0).json()
+            assert not candidates.get('cover') and len(candidates['metadata_tracks']) == 1
+            entry = candidates['metadata_tracks'][0]
+            assert entry.get('encryption')
+            grants = []
+            def record_grant(response):
+                if response.url == base + '/api/v1/media/crypto/key' and response.status == 200:
+                    grants.append(response.json())
+            context.on('response', record_grant)
+            page = context.new_page()
             page.goto(base+'/api/v1/media/music/category?'+urllib.parse.urlencode({'path':folder}),wait_until='domcontentloaded')
-            try:
-                page.wait_for_function('() => !!document.querySelector(".card-artwork img")?.naturalWidth',timeout=45000)
-            except Exception:
-                diagnostic=page.evaluate('async entry => { try { return {tags:await FrontierMusicMetadata.metadata(entry)}; } catch(error) { return {error:error.message}; } }',entry)
-                (output/'failure.json').write_text(json.dumps({'failed_requests':failed_requests,'page_errors':page_errors,'metadata_retry':diagnostic,'text':page.locator('body').inner_text()},ensure_ascii=False,indent=2))
-                raise
+            page.wait_for_function('() => !!document.querySelector(".card-artwork img")?.naturalWidth', timeout=45000)
             picture=page.locator('.card-artwork img').evaluate("""async image => {
                 const bytes=await window.artworkTestBlobs.get(image.src).arrayBuffer();
                 return {source:image.src.startsWith('blob:'),sha256:[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join(''),width:image.naturalWidth,height:image.naturalHeight};
@@ -84,9 +101,15 @@ URL.createObjectURL=blob=>{const url=createArtworkTestURL(blob);window.artworkTe
                 const ranged=await fetch(entry.url,{headers:{Range:'bytes=3-9'}});
                 return {status:response.status,sha256:[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join(''),range_status:ranged.status,range:[...new Uint8Array(await ranged.arrayBuffer())]};
             }""",entry)
-            assert roundtrip['sha256']==hashlib.sha256(payload).hexdigest() and roundtrip['range_status']==206 and bytes(roundtrip['range'])==payload[3:10],roundtrip
+            assert roundtrip['status'] == 200 and roundtrip['sha256']==hashlib.sha256(payload).hexdigest() and roundtrip['range_status']==206 and bytes(roundtrip['range'])==payload[3:10],roundtrip
+            grant = next((item for item in grants if item['encryption']['file_id'] == entry['encryption']['file_id']), None)
+            assert grant, 'no matching authorized ciphertext source observed'
+            cipher = read_ciphertext(context.request, base, grant, result)
+            assert cipher != payload
             page.screenshot(path=str(output/'encrypted-album.png'))
-            proof={'real_chromium':True,'verified_public_https':True,'base_url':base,'original_picture':picture,'browser_encrypted_upload':encrypted_upload,'browser_temporary_files_after_upload':remaining,'server_ciphertext_matches_browser':True,'browser_roundtrip':roundtrip,'fixture_path':result['path']}
+            proof = {'real_chromium': True, 'private_https_fixture': True, 'original_picture': picture,
+                     'browser_encrypted_upload': result, 'browser_temporary_files_after_upload': remaining,
+                     'server_ciphertext_matches_browser': True, 'browser_roundtrip': roundtrip, 'fixture_path': result['path']}
             (output/'evidence.json').write_text(json.dumps(proof,ensure_ascii=False,indent=2))
             print(json.dumps(proof,ensure_ascii=False),flush=True)
         finally:

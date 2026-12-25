@@ -2,7 +2,6 @@ package media
 
 import (
 	"context"
-	"reflect"
 	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
@@ -47,8 +46,8 @@ func (s *Service) DescribeOpaqueKaraoke(ctx context.Context, tree *sealedtree.SQ
 	if !okLease || lease.Check(ctx) != nil {
 		return empty, false, ErrUnavailable
 	}
-	kind, id, err := s.identity.ResolveKaraoke(token)
-	if err != nil || kind != "global" {
+	id, err := s.OpaqueTrackID(token)
+	if err != nil {
 		return empty, false, ErrUnavailable
 	}
 	// The signed handle identifies one exact track. Hide controls discovery.
@@ -78,31 +77,32 @@ func (s *Service) DescribeOpaqueKaraoke(ctx context.Context, tree *sealedtree.SQ
 	return result, hasLyric, nil
 }
 
+// OpaqueTrackID authenticates the catalog handle. It conveys no read grant.
+func (s *Service) OpaqueTrackID(token string) (string, error) {
+	if s == nil || s.identity == nil {
+		return "", ErrUnavailable
+	}
+	kind, id, err := s.identity.ResolveKaraoke(token)
+	if err != nil || kind != "global" {
+		return "", ErrUnavailable
+	}
+	return id, nil
+}
+
 // OpaqueKaraokeBuiltinFallback returns only the built-in lyric for an
 // authenticated tree decision. Source decisions require separately authenticated
 // import evidence and therefore remain unavailable. An explicit association
 // never becomes fallback merely because its owner is offline or data is absent.
 func (s *Service) OpaqueKaraokeBuiltinFallback(ctx context.Context, tree *sealedtree.SQLStore, token string) ([]LyricEntry, bool, error) {
-	if s == nil || s.identity == nil || ctx == nil {
+	id, err := s.OpaqueTrackID(token)
+	if err != nil {
 		return nil, false, ErrUnavailable
 	}
-	kind, id, err := s.identity.ResolveKaraoke(token)
-	if err != nil || kind != "global" {
-		return nil, false, ErrUnavailable
-	}
-	return s.opaqueBuiltinFallback(ctx, tree, id, "")
+	return s.OpaqueTrackBuiltinFallback(ctx, tree, id)
 }
 
-// OpaqueTrackBuiltinFallback additionally binds the requested legacy path to
-// the authenticated tree, including for the legacy hidden-track display case.
-func (s *Service) OpaqueTrackBuiltinFallback(ctx context.Context, tree *sealedtree.SQLStore, id, requestedPath string) ([]LyricEntry, bool, error) {
-	if requestedPath == "" {
-		return nil, false, ErrUnavailable
-	}
-	return s.opaqueBuiltinFallback(ctx, tree, id, requestedPath)
-}
-
-func (s *Service) opaqueBuiltinFallback(ctx context.Context, tree *sealedtree.SQLStore, id, requestedPath string) ([]LyricEntry, bool, error) {
+// OpaqueTrackBuiltinFallback checks the exact admitted track, even if hidden.
+func (s *Service) OpaqueTrackBuiltinFallback(ctx context.Context, tree *sealedtree.SQLStore, id string) ([]LyricEntry, bool, error) {
 	if s == nil || s.pool == nil || s.nodes == nil || tree == nil || ctx == nil || id == "" || !network.HasActivePublicAdmission(ctx) {
 		return nil, false, ErrUnavailable
 	}
@@ -116,7 +116,7 @@ func (s *Service) opaqueBuiltinFallback(ctx context.Context, tree *sealedtree.SQ
 		return nil, false, ErrUnavailable
 	}
 	track, err := lease.ReadListingObject(ctx, tree, id, true)
-	if err != nil || track.Entry.ObjectID != id || track.Entry.Kind != "audio" || requestedPath != "" && track.Path != requestedPath || s.checkOpaqueKaraokePlacement(ctx, lease, id, track.Placement) != nil {
+	if err != nil || track.Entry.ObjectID != id || track.Entry.Kind != "audio" || s.checkOpaqueKaraokePlacement(ctx, lease, id, track.Placement) != nil {
 		return nil, false, ErrUnavailable
 	}
 	return opaqueBuiltinLyricDecision(ctx, lease, tree, id)
@@ -157,21 +157,11 @@ func (s *Service) checkOpaqueKaraokePlacement(ctx context.Context, lease ingress
 		return ErrUnavailable
 	}
 	defer release()
+	// The Master serves track metadata and built-in lyrics from its tree.
+	// Fence the same durable owner and route as the catalog, independently
+	// of whether this owner can currently deliver ciphertext.
 	view, err := s.nativeCatalogView(ctx, repo, routing, placement.OwnerID)
-	member, memberErr := repo.NativeCatalogMember(ctx, placement.OwnerID)
-	if err != nil || view.ingress.NodeID != ingress.NodeID || view.ingress.Generation != ingress.Generation || view.ingress.PublicOrigin != ingress.PublicOrigin || memberErr != nil || member.ID != placement.OwnerID || member.Health != "online" {
-		return ErrUnavailable
-	}
-	var relation store.Relationship
-	var deadline time.Time
-	if view.relation != "" {
-		relation, err = s.nodes.Relationship(ctx, view.relation)
-		age := time.Now().Unix() - relation.LastHeartbeat
-		if err != nil || relation.ID != view.relation || relation.State != "active" || relation.Direction != "downstream" || relation.PeerID != placement.OwnerID || relation.Status != "online" || relation.LastHeartbeat <= 0 || age < 0 || age >= 120 {
-			return ErrUnavailable
-		}
-		deadline = time.Unix(relation.LastHeartbeat+120, 0)
-	} else if view.master != placement.OwnerID || view.kind != "MasterLocal" {
+	if err != nil || view.ingress.NodeID != ingress.NodeID || view.ingress.Generation != ingress.Generation || view.ingress.PublicOrigin != ingress.PublicOrigin {
 		return ErrUnavailable
 	}
 	registrar, ok := lease.(interface {
@@ -189,16 +179,9 @@ func (s *Service) checkOpaqueKaraokePlacement(ctx context.Context, lease ingress
 		// The enclosing admission checks the held Owner and tree leases after
 		// callbacks. Re-entering that busy admission here would fail.
 		latestView, e := s.nativeCatalogView(c, repo, routing, placement.OwnerID)
-		latestMember, memberErr := repo.NativeCatalogMember(c, placement.OwnerID)
-		if e != nil || latestView != view || memberErr != nil || latestMember.ID != member.ID || latestMember.Health != "online" {
+		if e != nil || latestView != view {
 			return ErrUnavailable
 		}
-		if view.relation != "" {
-			latest, e := s.nodes.Relationship(c, view.relation)
-			if e != nil || !reflect.DeepEqual(latest, relation) || !time.Now().Before(deadline) {
-				return ErrUnavailable
-			}
-		}
 		return c.Err()
-	}, deadline)
+	}, time.Time{})
 }

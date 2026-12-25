@@ -144,11 +144,11 @@ services:
         required: false
     environment:
       <<: *app-environment
+      HTTP_ADDR: unix:/run/frontiercloud-edge/web.sock
       HOST_SECURITY_STATUS_FILE: /run/frontiercloud-host-security/status.json
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    expose: ["8000"]
     ports:
       - target: ${WEBRTC_STUN_PORT:-3478}
         published: "${WEBRTC_STUN_PORT:-3478}"
@@ -163,6 +163,7 @@ services:
       - host_port_status:/run/frontiercloud-host-security:ro
       - ${DATA_DIRECTORY:-./data}:/app/data:z
       - web_tmp:/tmp
+      - web_edge:/run/frontiercloud-edge
       - runtime_secrets:/run/frontiercloud-secrets
       - certificate_runtime:/run/frontiercloud-certificate:ro
     healthcheck:
@@ -222,6 +223,7 @@ services:
       default: {}
       master-public-edge: {gw_priority: 1}
     volumes:
+      - web_edge:/run/frontiercloud-edge:ro
       - ${DATA_DIRECTORY:-./data}:/app/data:ro,z
       - certificate_published:/run/frontiercloud-tls:ro
     depends_on:
@@ -270,6 +272,7 @@ networks:
 volumes:
   host_port_status:
   web_tmp:
+  web_edge:
   runtime_secrets:
   redis_data:
   certificate_state:

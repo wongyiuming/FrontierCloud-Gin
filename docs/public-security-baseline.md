@@ -1,7 +1,7 @@
 # Public website security baseline
 
-The maintainer supplied a DNSPup website-check report dated 2026-10-08 for
-`520mall.cc`, score 71. It is a public configuration scan, not a penetration
+The maintainer supplied a DNSPup website-check report dated 2026-10-08
+with a score of 71. It is a public configuration scan, not a penetration
 test or proof that application authorization and data integrity are secure.
 The report URL did not load in the research tool; its pasted findings were
 checked against source and read-only public responses/DNS on 2026-10-09.
@@ -67,10 +67,9 @@ unverified AAAA, or switch on proxy/CDN without testing streams, Range, upload
 sizes/timeouts and storage high ports.
 
 Set `.env` `SECURITY_CONTACT` to a **real** monitored HTTPS report form or an
-external monitored mailbox. It need not be an address at `520mall.cc`. Native
-container replacement preserves existing environment; setting this optional
-new value requires explicitly recreating the affected web service with the
-current pinned image/config, not merely pressing the version upgrade button.
+external monitored mailbox. The address may use a different domain. Recreate
+the affected Web service with its pinned image and updated configuration to
+apply the change.
 
 Discovery URLs use the configured TLS mode, SERVER_NAME and fixed public HTTP
 80 / HTTPS 443. HTTP_PORT and HTTPS_PORT are retired; nonstandard values fail

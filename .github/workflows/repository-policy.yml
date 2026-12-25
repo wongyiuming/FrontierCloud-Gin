@@ -5,7 +5,7 @@ permissions:
 
 on:
   pull_request:
-    branches: ["main"]
+    branches: ["pre-release", "main"]
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 jobs:
@@ -23,8 +23,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$BASE_REF" != "main" || -z "$HEAD_REF" || "$HEAD_REF" == "main" || "$HEAD_REPO" != "$BASE_REPO" ]]; then
-            echo "::error::production promotion requires a source branch in the same repository"
+          if [[ "$HEAD_REPO" != "$BASE_REPO" || -z "$BASE_REPO" ]]; then
+            echo "::error::Promotion requires a same-repository PR"
             exit 1
           fi
+          case "$HEAD_REF->$BASE_REF" in
+            "dev->pre-release"|"pre-release->main") ;;
+            *) echo "::error::Promote dev to pre-release, then pre-release to main"; exit 1 ;;
+          esac
           echo "Valid release topology: $HEAD_REPO:$HEAD_REF -> $BASE_REPO:$BASE_REF"

@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
-"""Real Chromium regression checks for the public/Admin UI behavior contract."""
+"""Check the real public and Admin UI on the disposable HTTPS Master.
+
+The priority drag matrix lives in admin_priority_browser.py. This gate checks
+the public ordering and identity of an encrypted directory across a rename.
+browser_security_smoke.py verifies the maintenance CSP separately. Here the
+operator uses the actual UI buttons and a public visitor uses the retry link.
+"""
 from __future__ import annotations
 
+import argparse
 import os
-import shutil
-import subprocess
 from pathlib import Path
+import tempfile
+import uuid
 
 from playwright.sync_api import sync_playwright
 
-BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:18080").rstrip("/")
-ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
-CHROME = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE", "/usr/bin/google-chrome")
-ROOT = Path(__file__).resolve().parents[1]
-MAINTENANCE_FLAG = ROOT / "data" / ".frontiercloud-maintenance"
+from admin_focus_browser import geometry
+from media_crypto_browser import choose_files, delete_file
+from media_native_browser import regular
+
+BASE_URL = "https://business.fixture.test"
 EXPECTED_ADMIN_MODULE_ORDER = [
     "media", "priority", "lyrics", "users", "security", "network",
     "nodes", "nodeRouting", "site", "key", "brand",
@@ -80,7 +87,7 @@ def logo_cross_page_cache_check(browser) -> None:
     def response_received(event):
         response = event.get("response") or {}
         url = str(response.get("url") or "")
-        if "/api/v1/media/brand/logo/music?v=" in url:
+        if url.startswith(BASE_URL + "/api/v1/media/brand/logo/music?v="):
             versioned.append({
                 "requestId": str(event.get("requestId") or ""),
                 "url": url,
@@ -107,6 +114,13 @@ def logo_cross_page_cache_check(browser) -> None:
     wait_image(page, 'img[src*="/brand/logo/music"]')
     page.wait_for_timeout(500)
     repeated = versioned[first_count:]
+    if not repeated:
+        # Chromium may reuse a decoded image without another versioned
+        # response event. Require a matching zero-transfer image timing.
+        cached = page.evaluate("""() => performance.getEntriesByType('resource').some(
+            entry => entry.initiatorType === 'img' && entry.transferSize === 0 &&
+                     new URL(entry.name).pathname === '/api/v1/media/brand/logo/music')""")
+        require(cached, "secondary page has no evidence of music logo cache reuse")
     for item in repeated:
         require(item["url"] == first_url, "the same logo content changed URL between home and secondary page")
         require(
@@ -116,14 +130,14 @@ def logo_cross_page_cache_check(browser) -> None:
     context.close()
 
 
-def tesla_player_layout_check(browser) -> None:
+def tesla_player_layout_check(browser, folder: str) -> None:
     context = browser.new_context(viewport={"width": 1792, "height": 860})
     page = context.new_page()
     page.goto(
-        BASE_URL + "/api/v1/media/music/category?path=music/ui-regression",
+        BASE_URL + "/api/v1/media/music/category?path=music%2F" + folder,
         wait_until="domcontentloaded",
     )
-    page.wait_for_function("window.FrontierPlayerLayout && document.body.dataset.playerSidebarWidth", timeout=15000)
+    page.wait_for_function("() => window.FrontierPlayerLayout && document.body.dataset.playerSidebarWidth", timeout=15000)
     page.wait_for_function(
         "() => Math.abs(document.querySelector('#playerSidebar').getBoundingClientRect().width - Number(document.body.dataset.playerSidebarWidth || 0)) <= 2",
         timeout=3000,
@@ -141,8 +155,11 @@ def tesla_player_layout_check(browser) -> None:
     require(abs(initial["sidebar"] - initial["declared"]) <= 2, f"runtime sidebar width and rendered width diverged: rendered={initial['sidebar']}, declared={initial['declared']}")
     require(initial["player"] > initial["sidebar"] * 4, "player did not receive the dominant horizontal area")
 
+    # Give the real encrypted player time to start without delaying the
+    # initial width measurement beyond the 15-second idle deadline.
+    page.keyboard.press("Shift")
     page.wait_for_timeout(15750)
-    page.wait_for_function("document.body.classList.contains('sidebar-collapsed')", timeout=3000)
+    page.wait_for_function("() => document.body.classList.contains('sidebar-collapsed')", timeout=3000)
     page.wait_for_timeout(300)
     collapsed = page.evaluate("""
         () => ({
@@ -154,36 +171,39 @@ def tesla_player_layout_check(browser) -> None:
     require(collapsed["sidebar"] <= 1, "idle sidebar did not return its layout width to the player")
     require(collapsed["player"] >= initial["player"] + initial["sidebar"] * 0.85, "collapsed sidebar space was not reclaimed")
 
+    page.wait_for_function("""() => typeof art !== 'undefined' && art?.currentTime > 0.1 &&
+        window.frontierCloudContinuousAudio?.status().active_segment""", timeout=45000)
+    require(page.evaluate("""name => currentMediaList.length === 1 &&
+        currentMediaList[0].media_path === 'music/' + name + '/01-first.mp3' &&
+        !!currentMediaList[0].encryption &&
+        decodeURIComponent(currentMediaList[0].url).includes('/@sealed/')""", folder),
+        "layout must be tested on the actual encrypted track")
+
     page.locator("#playerSection").click(position={"x": 200, "y": 200})
     page.wait_for_timeout(350)
     require(page.evaluate("document.body.classList.contains('sidebar-collapsed')"), "player interaction unexpectedly reopened the hidden queue")
 
     page.locator("#sidebarToggle").click()
-    page.wait_for_function("!document.body.classList.contains('sidebar-collapsed')")
+    page.wait_for_function("() => !document.body.classList.contains('sidebar-collapsed')")
     page.wait_for_timeout(300)
     require(page.locator("#playerSidebar").bounding_box()["width"] >= 250, "explicit queue button did not restore the sidebar")
 
     page.set_viewport_size({"width": 1400, "height": 700})
-    page.wait_for_function("document.body.dataset.playerViewport === '1400x700'", timeout=5000)
+    page.wait_for_function("() => document.body.dataset.playerViewport === '1400x700'", timeout=5000)
     page.wait_for_timeout(300)
     resized = page.locator("#playerSidebar").bounding_box()["width"]
     require(250 <= resized <= 285, f"runtime viewport resize did not recompute a compact sidebar: {resized}")
 
     page.set_viewport_size({"width": 600, "height": 900})
-    page.wait_for_function("!window.FrontierPlayerLayout.metrics().wideLayout", timeout=5000)
+    page.wait_for_function("() => !window.FrontierPlayerLayout.metrics().wideLayout", timeout=5000)
     page.wait_for_function("() => document.querySelector('#playerSidebar').getBoundingClientRect().width >= 590", timeout=3000)
     require(page.locator("#sidebarToggle").evaluate("element => getComputedStyle(element).display") == "none", "portrait layout must hide the floating queue toggle")
     require(page.locator("#playerSidebar").bounding_box()["width"] >= 590, "portrait queue must return to the full-width stacked layout")
     context.close()
 
 
-def admin_focus_check(browser) -> None:
-    require(bool(ADMIN_KEY), "ADMIN_KEY is required for the Admin browser regression")
-    context = browser.new_context(viewport={"width": 1280, "height": 800})
-    response = context.request.post(BASE_URL + "/api/v1/media/admin/elevate", form={"token": ADMIN_KEY})
-    require(response.ok, f"Admin elevation failed: HTTP {response.status}")
-    page = context.new_page()
-    page.goto(BASE_URL + "/api/v1/media/admin/", wait_until="domcontentloaded")
+def admin_focus_check(page) -> None:
+    page.goto(BASE_URL + "/api/v1/media/admin/", wait_until="networkidle")
     page.locator("#siteAccessPanel .module-heading").wait_for(state="visible", timeout=15000)
     require(page.locator("#systemVersionPanel").count() == 0, "retired release panel returned")
     page.locator('.admin-module[data-admin-module="brand"]').wait_for(state="attached", timeout=15000)
@@ -212,9 +232,11 @@ def admin_focus_check(browser) -> None:
         f"Admin visual module order changed: {visual_order}",
     )
     page.locator("#siteAccessPanel .module-heading").click()
-    page.wait_for_function("document.querySelector('#siteAccessPanel').classList.contains('expanded')")
-    page.wait_for_function("document.querySelector('#siteAccessState').textContent !== '正在加载'", timeout=10000)
-    page.wait_for_timeout(1000)
+    page.wait_for_function("() => document.querySelector('#siteAccessPanel').classList.contains('expanded')")
+    page.wait_for_function("() => document.querySelector('#siteAccessState').textContent === '正常开放'", timeout=10000)
+    settled = geometry(page, "site")
+    require(abs(settled["top"] - settled["expected"]) <= 1.5 and settled["body"] == 0,
+            "Admin site module did not settle at the scroll container's top")
     layout = page.evaluate("""
         () => {
             const viewport = innerHeight;
@@ -236,140 +258,155 @@ def admin_focus_check(browser) -> None:
     require(not visible_others, f"other Admin modules remained in the focused viewport: {visible_others}")
     require(page.locator("#siteEnterMaintenance").count() == 1, "site maintenance enter control is missing")
     require(page.locator("#siteEndMaintenance").count() == 1, "site maintenance exit control is missing")
-    context.close()
+
+    require(page.locator("#siteEnterMaintenance").is_enabled() and
+            page.locator("#siteEndMaintenance").is_disabled(), "unexpected initial maintenance controls")
 
 
-def folder_priority_rename_check(browser) -> None:
-    require(bool(ADMIN_KEY), "ADMIN_KEY is required for folder priority/rename regression")
-    music_root = ROOT / "data" / "media" / "music"
-    fixture = music_root / "ui-regression" / "fixture.wav"
-    first = music_root / "aa-folder-priority"
-    second = music_root / "zz-folder-priority"
-    renamed = music_root / "mm-folder-renamed"
-    require(fixture.is_file(), "UI fixture audio is missing")
+def folder_priority_rename_check(admin, visitor, fixtures: Path) -> tuple[str, str]:
+    # Use the same real Admin picker helper as admin_priority_browser.py.
+    # The fixture directory is read-only. The two browser-side folders are
+    # temporary and never touch the application's managed data volume.
+    admin.locator('[data-module-target="media"]').click()
+    admin.locator("#uploadSiteType").wait_for(state="visible")
+    admin.wait_for_function("() => uploadPoolReady")
+    pool = admin.evaluate("() => refreshUploadSiteTypes()")
+    primary, = [d for d in pool["upload_destinations"] if d["site_type"] == "primary" and d["writable"]]
+    admin.locator("#uploadSiteType").select_option(primary["member_id"])
+    admin.locator('.tree-row[data-path="music"]').dblclick()
+    admin.wait_for_function("() => currentPath === 'music'")
 
-    subprocess.run(
-        ["sudo", "rm", "-rf", str(first), str(second), str(renamed)],
-        check=True,
-    )
-    subprocess.run(["sudo", "chmod", "0777", str(music_root)], check=True)
-    for path in (first, second):
-        subprocess.run(["sudo", "mkdir", "-p", str(path)], check=True)
-        subprocess.run(["sudo", "chmod", "0777", str(path)], check=True)
-        subprocess.run(["sudo", "cp", str(fixture), str(path / "fixture.wav")], check=True)
-        subprocess.run(["sudo", "chmod", "0666", str(path / "fixture.wav")], check=True)
+    audio = regular(fixtures / "encrypted-fixture/01-first.mp3", fixtures, 32 * 1024 * 1024)
+    suffix = uuid.uuid4().hex
+    first, second, renamed = ("ui-" + prefix + "-" + suffix for prefix in ("aa", "zz", "mm"))
+    with tempfile.TemporaryDirectory(prefix="fc-ui-") as temp:
+        for name in (first, second):
+            directory = Path(temp) / name
+            directory.mkdir()
+            (directory / "01-first.mp3").write_bytes(audio)
+            choose_files(admin, "#uploadFolder", str(directory), 1)
 
+    def categories():
+        response = visitor.request.get(BASE_URL + "/api/v1/media/catalog/categories?media_type=music", max_redirects=0)
+        require(response.status == 200, "public visitor could not read the music categories")
+        return [item["name"] for item in response.json()["entries"]]
+
+    def track(name):
+        response = visitor.request.get(BASE_URL + "/api/v1/media/catalog/media", params={
+            "media_type": "music", "path": "music/" + name, "playback_session_id": str(uuid.uuid4()),
+        }, max_redirects=0)
+        require(response.status == 200, "encrypted public catalog unavailable")
+        entry, = response.json()["entries"]
+        require(entry["media_path"] == f"music/{name}/01-first.mp3" and entry.get("encryption"),
+                "the encrypted catalog did not reflect its current managed path")
+        return entry["resource_id"], entry["encryption"]["file_id"]
+
+    def post(route, body):
+        return admin.evaluate("""async ({route,body}) => api('/api/v1/media/admin/' + route, {
+            method:'POST', headers:requestHeaders(), body:JSON.stringify(body)
+        })""", {"route": route, "body": body})
+
+    initial = categories()
+    require(initial.index(first) < initial.index(second), "equal-priority folders are not ordered by name")
+    original = track(second)
+    post("directory-priority", {"path": "music/" + second, "value": 77})
+    ranked = categories()
+    require(ranked.index(second) < ranked.index(first), "folder priority did not change public ordering")
+    result = post("directory/rename", {"path": "music/" + second, "new_name": renamed})
+    require(result["new_path"] == "music/" + renamed, "rename API returned the wrong path")
+    after = categories()
+    require(second not in after and after.index(renamed) < after.index(first),
+            "public catalog kept the old name or lost the folder priority")
+    priorities = admin.evaluate("() => api('/api/v1/media/admin/directory-priorities?scope=music')")
+    values = {entry["path"]: entry["preference"] for entry in priorities["items"]}
+    require("music/" + second not in values and values.get("music/" + renamed) == 77,
+            "folder priority did not migrate to the renamed path")
+    require(track(renamed) == original, "renaming the folder changed the encrypted track identity")
+    return renamed, first
+
+
+def maintenance_page_check(browser, admin) -> None:
+    admin.locator('[data-module-target="site"]').click()
+    admin.locator("#siteEnterMaintenance").wait_for(state="visible")
+    geometry(admin, "site")
     context = browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+
+    def toggle(enabled):
+        selector = "#siteEnterMaintenance" if enabled else "#siteEndMaintenance"
+        admin.once("dialog", lambda dialog: dialog.accept())
+        with admin.expect_response(lambda r: r.url == BASE_URL + "/api/v1/media/admin/site/maintenance"
+                                   and r.request.method == "POST", timeout=15000) as change:
+            admin.locator(selector).click()
+        response = change.value
+        require(response.status == 200 and response.json()["maintenance"] is enabled,
+                "Admin maintenance control did not commit the requested state")
+        admin.wait_for_function("text => document.querySelector('#siteAccessState').textContent === text",
+                                arg="维护中" if enabled else "正常开放", timeout=10000)
+
     try:
-        response = context.request.post(BASE_URL + "/api/v1/media/admin/elevate", form={"token": ADMIN_KEY})
-        require(response.ok, f"Admin elevation failed: HTTP {response.status}")
-        page = context.new_page()
-        page.goto(BASE_URL + "/api/v1/media/admin/", wait_until="domcontentloaded")
-        page.locator("#renameDirectory").wait_for(state="attached", timeout=15000)
-        page.wait_for_function("typeof api === 'function' && typeof requestHeaders === 'function'", timeout=5000)
-        result = page.evaluate("""
-            async () => {
-                const call = (url, options = {}) => api(url, options);
-                await call('/api/v1/media/admin/directory-priority', {
-                    method: 'POST',
-                    headers: requestHeaders(),
-                    body: JSON.stringify({path: 'music/zz-folder-priority', value: 77}),
-                });
-                const ranked = await call('/api/v1/media/catalog/categories?media_type=music');
-                const rankedNames = (ranked.entries || []).map(item => item.name);
-
-                const renameResult = await call('/api/v1/media/admin/directory/rename', {
-                    method: 'POST',
-                    headers: requestHeaders(),
-                    body: JSON.stringify({path: 'music/zz-folder-priority', new_name: 'mm-folder-renamed'}),
-                });
-                const afterRename = await call('/api/v1/media/catalog/categories?media_type=music');
-                const renamedNames = (afterRename.entries || []).map(item => item.name);
-                const priorityState = await call('/api/v1/media/admin/directory-priorities?scope=music');
-                const migrated = (priorityState.items || []).find(item => item.path === 'music/mm-folder-renamed') || null;
-
-                await call('/api/v1/media/admin/directory/rename', {
-                    method: 'POST',
-                    headers: requestHeaders(),
-                    body: JSON.stringify({path: 'music/mm-folder-renamed', new_name: 'zz-folder-priority'}),
-                });
-                await call('/api/v1/media/admin/directory-priority', {
-                    method: 'POST',
-                    headers: requestHeaders(),
-                    body: JSON.stringify({path: 'music/zz-folder-priority', value: 0}),
-                });
-                return {
-                    rankedNames,
-                    renamedNames,
-                    renameResult,
-                    migrated,
-                };
-            }
-        """)
-
-        ranked_names = result["rankedNames"]
-        require("aa-folder-priority" in ranked_names, "priority fixture A is missing from public catalog")
-        require("zz-folder-priority" in ranked_names, "priority fixture Z is missing from public catalog")
-        require(
-            ranked_names.index("zz-folder-priority") < ranked_names.index("aa-folder-priority"),
-            f"folder priority did not change public ordering: {ranked_names}",
-        )
-        require(result["renameResult"]["new_path"] == "music/mm-folder-renamed", "rename API returned the wrong target path")
-        require("zz-folder-priority" not in result["renamedNames"], "old folder name remained in public catalog after rename")
-        require("mm-folder-renamed" in result["renamedNames"], "new folder name did not appear in public catalog after rename")
-        require(result["migrated"] is not None, "folder priority record did not migrate to renamed path")
-        require(int(result["migrated"]["preference"]) == 77, "folder priority value changed during rename")
-    finally:
-        context.close()
-        subprocess.run(
-            ["sudo", "rm", "-rf", str(first), str(second), str(renamed)],
-            check=False,
-        )
-        subprocess.run(["sudo", "chmod", "0755", str(music_root)], check=False)
-
-
-def maintenance_page_check(browser) -> None:
-    subprocess.run(["sudo", "touch", str(MAINTENANCE_FLAG)], check=True)
-    try:
-        context = browser.new_context(viewport={"width": 1280, "height": 800})
-        page = context.new_page()
-        response = page.goto(BASE_URL + "/api/v1/media/", wait_until="domcontentloaded")
-        require(response is not None and response.status == 503, "public page did not enter the Nginx maintenance gate")
-        require(page.locator("h1").inner_text() == "网站维护中", "maintenance page headline is missing")
-        require("前沿娱乐" in page.locator(".brand").inner_text(), "maintenance page lost the product brand")
-        require(page.locator("#retry").is_visible(), "maintenance page retry control is not visible")
-        body_text = page.locator("body").inner_text()
-        require(page.locator(".hint").count() == 0, "maintenance page unexpectedly restored the removed administrator hint")
-        require("当前公共服务已暂时关闭" not in body_text, "maintenance page restored the removed public-service explanation")
-        require("Admin → 站点开放状态" not in body_text, "maintenance page restored the removed administrator instruction")
-
-        subprocess.run(["sudo", "rm", "-f", str(MAINTENANCE_FLAG)], check=True)
+        toggle(True)
+        try:
+            response = page.goto(BASE_URL + "/api/v1/media/", wait_until="domcontentloaded")
+            require(response is not None and response.status == 503, "public page missed the Nginx maintenance gate")
+            require(page.locator("h1").inner_text() == "网站维护中", "maintenance page headline is missing")
+            require("前沿娱乐" in page.locator(".brand").inner_text(), "maintenance page lost the product brand")
+            require(page.locator("#retry").is_visible(), "maintenance page retry control is not visible")
+            text = page.locator("body").inner_text()
+            require(page.locator(".hint").count() == 0, "maintenance page restored the administrator hint")
+            require("当前公共服务已暂时关闭" not in text and "Admin → 站点开放状态" not in text,
+                    "maintenance page exposed removed operator instructions")
+        finally:
+            toggle(False)
         with page.expect_navigation(wait_until="domcontentloaded", timeout=10000) as navigation:
             page.locator("#retry").click()
-        require(navigation.value.status == 200, "retry did not return to the public site after maintenance ended")
+        require(navigation.value.status == 200, "retry did not return to the public site")
         require(page.locator("a.card").count() == 2, "public home did not recover after maintenance ended")
-        context.close()
     finally:
-        subprocess.run(["sudo", "rm", "-f", str(MAINTENANCE_FLAG)], check=False)
+        context.close()
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-url", required=True, choices=[BASE_URL])
+    parser.add_argument("--fixtures", type=Path, required=True)
+    args = parser.parse_args()
+    if not __debug__:
+        raise SystemExit("Browser regression requires Python assertions")
+    key = os.environ.pop("ADMIN_KEY")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
-            executable_path=CHROME,
-            headless=True,
-            args=["--autoplay-policy=no-user-gesture-required"],
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"),
+            headless=True, args=["--no-sandbox", "--no-proxy-server", "--autoplay-policy=no-user-gesture-required"],
         )
         try:
             home_hit_area_check(browser)
             logo_cross_page_cache_check(browser)
-            tesla_player_layout_check(browser)
-            admin_focus_check(browser)
-            folder_priority_rename_check(browser)
-            maintenance_page_check(browser)
+            control = browser.new_context(viewport={"width": 1280, "height": 800})
+            visitor = browser.new_context()
+            response = control.request.post(BASE_URL + "/api/v1/media/admin/elevate",
+                                            form={"token": key}, max_redirects=0)
+            require(response.status == 200, f"Admin elevation failed: HTTP {response.status}")
+            denied = visitor.request.get(BASE_URL + "/api/v1/media/admin/storage-pool", max_redirects=0)
+            require(denied.status in (401, 403), "public visitor unexpectedly gained Admin privileges")
+            admin = control.new_page()
+            errors = []
+            admin.on("pageerror", lambda error: errors.append(error.name))
+            admin_focus_check(admin)
+            renamed, first = folder_priority_rename_check(admin, visitor, args.fixtures.absolute())
+            visitor.close()
+            try:
+                tesla_player_layout_check(browser, renamed)
+            finally:
+                for folder in (first, renamed):
+                    delete_file(admin, f"music/{folder}/01-first.mp3")
+            maintenance_page_check(browser, admin)
+            require(not errors, f"Admin script errors: {errors}")
+            control.close()
         finally:
             browser.close()
-    print("browser-ui-regression-round-1: passed")
+    print("PASS: public hit area, cached logo, encrypted queue layout, Admin order and focus, "
+          "directory priority across rename, maintenance UI and public retry")
 
 
 if __name__ == "__main__":

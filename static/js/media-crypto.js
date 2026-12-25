@@ -4,8 +4,10 @@
     const common = window.FrontierCryptoCommon;
     const admin = Boolean(document.getElementById('uploadFiles'));
     const apiBase = admin ? '/api/v1/media/admin/crypto' : '/api/v1/media/crypto';
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    const randomHandle = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
         byte => byte.toString(16).padStart(2, '0')).join('');
+    const token = randomHandle();
+    const workerPaths = new Map();
     let session = null;
     let sessionPromise = null;
     let workerPromise = null;
@@ -26,14 +28,22 @@
             ? requestHeaders() : {'Content-Type': 'application/json'};
     }
     async function jsonRequest(path, body) {
-        const response = await fetch(apiBase + path, {method: 'POST', credentials: 'same-origin',
-            cache: 'no-store', headers: headers(), body: JSON.stringify(body)});
-        if (response.ok) return response.json();
-        // A proxy may send plain text. Keep its status for the worker's retry policy.
-        const data = await response.json().catch(() => null);
-        const error = new Error(typeof data?.detail === 'string' ? data.detail : '浏览器密钥授权失败');
-        error.status = response.status;
-        throw error;
+        // Bound both headers and body to the worker's grant wait. Otherwise a
+        // hung handshake keeps every retry waiting on the same session promise.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20000);
+        try {
+            const response = await fetch(apiBase + path, {method: 'POST', credentials: 'same-origin',
+                cache: 'no-store', headers: headers(), body: JSON.stringify(body), signal: controller.signal});
+            if (response.ok) return await response.json();
+            // A proxy may send plain text. Keep its status for the worker's retry policy.
+            const data = await response.json().catch(() => null);
+            const error = new Error(typeof data?.detail === 'string' ? data.detail : '浏览器密钥授权失败');
+            error.status = response.status;
+            throw error;
+        } finally {
+            clearTimeout(timer);
+        }
     }
     async function getSession() {
         requireCrypto();
@@ -389,16 +399,39 @@
             return;
         }
         if (data.type !== 'fc-crypto-grant' || !event.ports[0]) return;
-        try { event.ports[0].postMessage({...await fileGrant(data.file_path, data.file_id, data.revalidate === true),
+        const path = workerPaths.get(data.file_path) || data.file_path;
+        try { event.ports[0].postMessage({...await fileGrant(path, data.file_id, data.revalidate === true),
             revalidated: data.revalidate === true}); }
         catch (error) { event.ports[0].postMessage({error: error.message,
             status: error.status || (error.name === 'OperationError' ? 422 : undefined)}); }
     });
+    // Only the owning page resolves a sealed media handle to its logical path.
+    // The worker can restart without needing a persistent path registry.
+    function workerPath(path) {
+        const descriptor = sources.get(path);
+        if (descriptor?.source_identity_version !== 1 || descriptor.download_snapshot) return path;
+        if (!descriptor.handle) {
+            descriptor.handle = '@sealed/' + randomHandle();
+            workerPaths.set(descriptor.handle, path);
+        }
+        return descriptor.handle;
+    }
     function virtualUrl(filePath, download = false, fileId = '') {
         const query = new URLSearchParams();
         if (download) query.set('download', '1');
         if (fileId) query.set('object', fileId);
-        return `/__fc_media/${token}/${encodeURIComponent(filePath)}${query.size ? '?' + query : ''}`;
+        return `/__fc_media/${token}/${encodeURIComponent(workerPath(filePath))}${query.size ? '?' + query : ''}`;
+    }
+    function preloadAudio(current, next) {
+        const items = [];
+        for (const media of [current, next]) {
+            const path = media?.media_path || media?.path;
+            if (!media?.encryption || sources.get(path)?.source_identity_version !== 1) break;
+            const file_path = workerPath(path);
+            if (items[0]?.file_path === file_path) break;
+            items.push({file_path, file_id: media.encryption.file_id});
+        }
+        navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-preload', token, items});
     }
     async function prepareCatalog(entries) {
         for (const media of entries || []) {
@@ -424,9 +457,13 @@
                 sourceVersions.set(path, version);
                 if (previous) {
                     envelopes.delete(path);
-                    await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: path});
+                    await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: workerPath(path)});
                 }
                 if (sourceVersions.get(path) !== version) throw new Error('媒体目录已更新，请重新选择');
+                if (previous?.handle) {
+                    descriptor.handle = previous.handle;
+                    faults.delete(previous.handle);
+                }
                 descriptor.catalogVersion = version;
                 sources.set(path, descriptor);
             }
@@ -471,8 +508,10 @@
                 || old.track_resource_id !== data.track_resource_id || old.source_identity_version !== data.source_identity_version || !sameEncryptionDescriptor(old.encryption, encryption))) {
                 await ensureWorker();
                 envelopes.delete(data.file_path);
-                await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: data.file_path});
+                await workerMessage(navigator.serviceWorker.controller, {type: 'fc-crypto-invalidate', token, file_path: workerPath(data.file_path)});
+                faults.delete(old.handle);
             }
+            if (old?.handle) descriptor.handle = old.handle;
             if (sourceVersions.get(data.file_path) !== version) throw new Error('歌词目录已更新，请重新选择');
             sources.set(data.file_path, descriptor);
             return textFor(data.file_path, encrypted ? encryption.file_id : data.object_id);
@@ -774,9 +813,10 @@
         } catch (_) { return null; }
     }
     function resetFault(filePath) {
-        faults.delete(filePath);
+        const handle = workerPath(filePath);
+        faults.delete(handle);
         envelopes.delete(filePath);
-        navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-invalidate', token, file_path: filePath});
+        navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-invalidate', token, file_path: handle});
     }
 
     // Stored ZIP entries avoid compression and retain a one-chunk memory bound.
@@ -845,6 +885,7 @@
         navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-revoke', token});
         session = null;
         envelopes.clear();
+        workerPaths.clear();
         recordingSources.clear();
         if (temporaryNames.size) void temporaryDirectory().then(async directory => {
             for (const name of temporaryNames) await directory.removeEntry(name).catch(() => {});
@@ -853,6 +894,6 @@
     window.FrontierMediaCrypto = {prepareCatalog, ensureWorker, encryptFile, encryptUploadFile, textFor, lyricTextFor, plainTextFor,
         encryptRecordingAudio, encryptRecordingLyrics, decryptRecordingLyrics,
         recordingPlayback, forgetRecordingPlayback, withRecordingSession,
-        virtualUrl, failureFor, resetFault, downloadPlan, parseLyrics: common?.parseLyrics, crcUpdate};
+        virtualUrl, preloadAudio, failureFor, resetFault, downloadPlan, parseLyrics: common?.parseLyrics, crcUpdate};
     void cleanAbandonedTemporaryFiles().catch(() => {});
 })();

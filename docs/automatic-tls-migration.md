@@ -1,7 +1,8 @@
 # Automatic TLS first migration and recovery
 
-New Business and Direct Storage installations use `TLS_ENABLED=true` and
-`SERVER_NAME=4399.com` (use the node's own DNS name or bare public IPv4/IPv6).
+Pin `FRONTIERCLOUD_REVISION` to a published main commit. New Business and
+Direct Storage installations use `TLS_ENABLED=true` and
+`SERVER_NAME=cloud.example.com` (substitute the node's DNS name or bare public IPv4/IPv6).
 An IP identity does not require a DNS record. Do not include brackets, an IPv6
 zone, a port or a URL in SERVER_NAME. Storage also retains its
 existing endpoint, pairing, revision and identity configuration. Relay Storage

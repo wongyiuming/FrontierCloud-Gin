@@ -2,6 +2,7 @@
     const RETRY_BASE_MS = 350;
     const RETRY_MAX_MS = 3000;
     const RETRY_EXPONENT_CAP = 4;
+    const READ_IDLE_MS = 30000;
 
     function installContinuousAudioFetchRetry() {
         if (typeof PLAYER_KIND === 'undefined' || PLAYER_KIND !== 'audio') return;
@@ -101,28 +102,49 @@
             return Number.isSafeInteger(offset) && offset >= 0 ? offset : null;
         }
 
+        // Only an outstanding header or body read can time out. MSE may stop
+        // pulling for minutes while paused or while its playback window is full.
+        function transferAttempt(parent) {
+            const controller = new AbortController();
+            const abort = () => controller.abort(parent.reason);
+            parent.addEventListener('abort', abort, {once: true});
+            return {
+                signal: controller.signal,
+                release() { parent.removeEventListener('abort', abort); },
+                async read(operation) {
+                    const timer = window.setTimeout(() => controller.abort(), READ_IDLE_MS);
+                    try { return await operation(); }
+                    finally { window.clearTimeout(timer); }
+                },
+            };
+        }
+
         async function requestUntilReadable(input, init, offset, generation, identity = null) {
             let attempt = 0;
             while (generationIsCurrent(generation) && !init?.signal?.aborted) {
                 const cryptoFailure = window.FrontierMediaCrypto?.failureFor(input);
                 if (cryptoFailure) throw new Error(cryptoFailure);
                 let response = null;
+                const transfer = transferAttempt(init.signal);
                 try {
                     const headers = new Headers(init?.headers || {});
                     if (offset > 0) headers.set('Range', `bytes=${offset}-`);
                     if (offset > 0 && identity?.etag) headers.set('If-Range', identity.etag);
-                    response = await nativeFetch(input, {...init, headers});
-                    if (response.ok && response.body) {
-                        if (offset === 0) return response;
+                    response = await transfer.read(() => nativeFetch(input, {...init, headers, signal: transfer.signal}));
+                    if (response.ok && response.body && !transfer.signal.aborted && generationIsCurrent(generation)) {
                         const range = contentRange(response.headers);
-                        const sameTotal = !identity?.total || range?.total === identity.total;
+                        const total = range?.total || Number(response.headers.get('Content-Length'));
+                        const sameTotal = !identity?.total || total === identity.total;
                         const etag = response.headers.get('ETag');
                         const sameObject = !identity?.etag || etag === identity.etag;
-                        if (response.status === 206 && range?.start === offset && sameTotal && sameObject) return response;
+                        const exactStart = response.status === 206 && range?.start === offset
+                            || offset === 0 && response.status === 200;
+                        if (exactStart && sameTotal && sameObject) return {response, transfer};
                     }
                 } catch (_error) {
                     // Network failures are transient for continuous-audio prefetch.
                 }
+                transfer.release();
                 if (response?.status === 416) {
                     try { await response.body?.cancel(); } catch (_) {}
                     throw new Error('媒体请求范围无效，请重新选择文件');
@@ -163,10 +185,13 @@
             if (callerSignal?.aborted) abort();
             else callerSignal?.addEventListener('abort', abort, {once: true});
             init = {...init, headers: requestHeaders(input, init), signal: controller.signal};
-            const release = () => callerSignal?.removeEventListener('abort', abort);
-            let first;
+            let first, transfer;
+            const release = () => {
+                transfer?.release();
+                callerSignal?.removeEventListener('abort', abort);
+            };
             try {
-                first = await requestUntilReadable(input, init, initialOffset, generation);
+                ({response: first, transfer} = await requestUntilReadable(input, init, initialOffset, generation));
             } catch (error) {
                 release();
                 throw error;
@@ -181,6 +206,7 @@
             let reader = first.body.getReader();
             let offset = initialOffset;
             let closed = false;
+            let stalls = 0;
 
             const body = new ReadableStream({
                 async pull(controller) {
@@ -193,8 +219,11 @@
                         }
 
                         try {
-                            const {done, value} = await reader.read();
+                            const {done, value} = await transfer.read(() => reader.read());
+                            if (closed) return;
+                            if (init.signal.aborted || !generationIsCurrent(generation)) throw stalePlaybackError();
                             if (!done) {
+                                stalls = 0;
                                 offset += value.byteLength;
                                 controller.enqueue(value);
                                 return;
@@ -221,18 +250,26 @@
                             }
                         }
 
+                        transfer.release();
                         try { await reader.cancel(); } catch (_error) { /* response already failed */ }
                         reader.releaseLock?.();
-                        await waitForRetry(0, generation, init.signal);
-                        const resumed = await requestUntilReadable(input, init, offset, generation, identity);
-                        if (closed || init.signal.aborted) {
-                            await resumed.body.cancel();
-                            return;
+                        try {
+                            await waitForRetry(stalls++, generation, init.signal);
+                            const resumed = await requestUntilReadable(input, init, offset, generation, identity);
+                            transfer = resumed.transfer;
+                            if (closed || init.signal.aborted) {
+                                transfer.release();
+                                await resumed.response.body.cancel();
+                                return;
+                            }
+                            const range = contentRange(resumed.response.headers);
+                            if (range?.total > 0) totalBytes = range.total;
+                            reader = resumed.response.body.getReader();
+                            resumeCount += 1;
+                        } catch (error) {
+                            release();
+                            throw error;
                         }
-                        const range = contentRange(resumed.headers);
-                        if (range?.total > 0) totalBytes = range.total;
-                        reader = resumed.body.getReader();
-                        resumeCount += 1;
                     }
                 },
                 async cancel(reason) {

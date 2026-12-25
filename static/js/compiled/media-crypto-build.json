@@ -6,8 +6,8 @@
     "version": "5.9.0"
   },
   "builder_sha256": "166e148d3b0e2f9c33c7e788d3bddadcaabad8a55ac1c5d418264274d4bcc6cb",
-  "lock_sha256": "06fc6c93a76185c859598acc16f1b73534b4fe3700eafd4e227af7881f049fca",
-  "build_sha256": "f038e935a5ec0d504de3f5769e208978de58341f2668d5f1d754275cfbacb674",
+  "lock_sha256": "4b81d2453d31ef74a8658ebc4880c176d6c3344b0c8cc53a9e36b604c034c48a",
+  "build_sha256": "4361415d55e46fce5884365b038d520bfb9178c694286b240c68c97e0eaa5327",
   "options": {
     "compact": true,
     "controlFlowFlattening": false,
@@ -52,23 +52,23 @@
     {
       "file": "media-crypto-common.js",
       "source_sha256": "24b62fc5e604e2b6589a63bb6af2ce27ad0529d52c13d9dafc9ddea875374aea",
-      "compiled_sha256": "5ff1f1ce94e81f59e0be1b99a1d830daf6810b86b2bd0c0f7c17319d531ccbb3",
+      "compiled_sha256": "2d2b563ece57c4f7fafda895fdb45ec9567c6c6b201556f89dd891a6af31e730",
       "source_bytes": 6992,
       "compiled_bytes": 7686
     },
     {
       "file": "media-crypto.js",
-      "source_sha256": "712dd9a7d771eefb9bfc9f21ee754e06acea4a76b40c1106e21e0a5291b936ad",
-      "compiled_sha256": "3c50e5c418b186ecbee09ff238d383f871d81ee31c2ba561543db6571b888759",
-      "source_bytes": 60237,
-      "compiled_bytes": 62806
+      "source_sha256": "bc609d40d3905b2cb8fe02beb3d8ad2c25d54a8c01d0803fa565b1736ddfd286",
+      "compiled_sha256": "8637946bda6af0f571df8c9ec1561a77503f0b3bf7fe9c90d149534aab0789a3",
+      "source_bytes": 62287,
+      "compiled_bytes": 65212
     },
     {
       "file": "media-crypto-sw.js",
-      "source_sha256": "0450b3dab613c0bf38bda0b7e3a8437378d458d711e509c372a09f4354537ffe",
-      "compiled_sha256": "c4da8999e5b8f36381d6dcc18bdec308151695c044cb6aabf8a5490beb093a74",
-      "source_bytes": 43658,
-      "compiled_bytes": 49023
+      "source_sha256": "d8ca7fe47ed610174128e1cabee5130c83bfb1d783aa48a5e6fb9e8932a21125",
+      "compiled_sha256": "1f28918532f4dbec5bfbadb65ce2e768779214251c0b77bfc4f34988b8c8ca57",
+      "source_bytes": 46907,
+      "compiled_bytes": 52328
     }
   ]
 }

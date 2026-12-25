@@ -122,8 +122,8 @@ func TestNativeTransportHeartbeatRequiresBothReadinessAndRevision(t *testing.T) 
 	follower.ConfigureOpaqueReadProbe(func(context.Context) error { probes++; return nil })
 	alias, blob, revision, descriptor := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
 	readinessChecks = 0
-	if grant, err := master.IssueOpaqueFollowerRelayCapability(readCtx, rel.ID, rel.PeerID, alias, revision, descriptor); err != nil || grant == "" || probes != 1 || readinessChecks != 0 {
-		t.Fatal("Relay read requires one signed reader proof", probes, err)
+	if grant, err := master.IssueOpaqueFollowerRelayCapability(readCtx, rel.ID, rel.PeerID, alias, revision, descriptor); err != nil || grant == "" || probes != 0 || readinessChecks != 0 {
+		t.Fatal("Relay grant must use the acknowledged policy without probing", probes, err)
 	}
 	if _, err = routing.ConfirmNativeTransport(ctx, rel.PeerID, "Direct", 1, store.NodeAudit{}); err != nil {
 		t.Fatal(err)
@@ -131,6 +131,9 @@ func TestNativeTransportHeartbeatRequiresBothReadinessAndRevision(t *testing.T) 
 	tick()
 	if p := policy(); p.State != "blocked" || p.AppliedTransport != "Relay" {
 		t.Fatal("Direct unexpectedly applied", p)
+	}
+	if _, err := master.IssueOpaqueFollowerRelayCapability(readCtx, rel.ID, rel.PeerID, alias, revision, descriptor); err == nil {
+		t.Fatal("pending policy reused a previous Relay receipt")
 	}
 	if err = follower.ConfigureFollowerResourceOrigin("https://resource.test"); err != nil {
 		t.Fatal(err)
@@ -151,12 +154,15 @@ func TestNativeTransportHeartbeatRequiresBothReadinessAndRevision(t *testing.T) 
 		t.Fatal(err)
 	}
 	probes, readinessChecks = 0, 0
-	if origin, grant, err := master.MediaFollowerDirectOpaqueCapability(readCtx, rel.ID, rel.PeerID, alias, blob, meta.CiphertextSize, session.ExpiresAt, descriptor, &meta); err != nil || origin != "https://resource.test" || grant == "" || probes != 1 || readinessChecks != 0 {
-		t.Fatal("Direct read requires one signed reader proof", probes, err)
+	if origin, grant, err := master.MediaFollowerDirectOpaqueCapability(readCtx, rel.ID, rel.PeerID, alias, blob, meta.CiphertextSize, session.ExpiresAt, descriptor, &meta); err != nil || origin != "https://resource.test" || grant == "" || probes != 0 || readinessChecks != 0 {
+		t.Fatal("Direct grant must use the acknowledged policy without probing", probes, err)
 	}
 	follower.ConfigureOpaqueReadProbe(nil)
-	if _, grant, err := master.MediaFollowerDirectOpaqueCapability(readCtx, rel.ID, rel.PeerID, alias, blob, meta.CiphertextSize, session.ExpiresAt, descriptor, &meta); err == nil || grant != "" {
-		t.Fatal("Direct read bypassed a missing reader proof")
+	if err := master.VerifyFollowerOpaqueReadiness(ctx, rel, "https://resource.test"); err == nil {
+		t.Fatal("policy readiness accepted a missing reader proof")
+	}
+	if _, grant, err := master.MediaFollowerDirectOpaqueCapability(readCtx, rel.ID, rel.PeerID, alias, blob, meta.CiphertextSize, session.ExpiresAt, descriptor, &meta); err != nil || grant == "" {
+		t.Fatal("reader outage blocked reauthorization of cached ciphertext", err)
 	}
 	followerRel, err := follower.repo.Relationship(ctx, id)
 	if err != nil {

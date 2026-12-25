@@ -17,7 +17,7 @@ REVISION, TRUSTED = 'a' * 40, 'b' * 40
 
 
 class Fixture:
-    def __init__(self, branch='dev'):
+    def __init__(self, branch='main'):
         self.environ = {'GITHUB_EVENT_NAME': 'workflow_run', 'GITHUB_REPOSITORY': publisher.REPOSITORY,
                         'GITHUB_REF': 'refs/heads/main', 'GITHUB_WORKFLOW_REF': publisher.WORKFLOW_REFERENCE,
                         'GITHUB_WORKFLOW_SHA': TRUSTED, 'GITHUB_SHA': TRUSTED,
@@ -92,16 +92,25 @@ def save_oci(directory, entries, extra=None):
 
 
 class TrustedNativePublishTests(unittest.TestCase):
-    def test_main_code_and_original_source_identity_are_bound_for_dev_and_main(self):
-        for branch in ('dev', 'main'):
-            fixture = Fixture(branch)
-            plan = fixture.plan()
-            self.assertEqual(plan['branch'], branch)
-            self.assertEqual(plan['revision'], REVISION)
-            self.assertEqual(plan['trusted_workflow_sha'], TRUSTED)
-            self.assertEqual((plan['source_run_id'], plan['source_run_number'], plan['source_run_attempt']), (1000, 10, 3))
-            self.assertEqual((plan['publish_run_id'], plan['publish_run_attempt']), (2000, 2))
-            publisher.verify_plan(plan, fixture.event, fixture.environ, fixture.read)
+    def test_main_code_and_original_main_source_identity_are_bound(self):
+        fixture = Fixture()
+        plan = fixture.plan()
+        self.assertEqual(plan['branch'], 'main')
+        self.assertEqual(plan['revision'], REVISION)
+        self.assertEqual(plan['trusted_workflow_sha'], TRUSTED)
+        self.assertEqual((plan['source_run_id'], plan['source_run_number'], plan['source_run_attempt']), (1000, 10, 3))
+        self.assertEqual((plan['publish_run_id'], plan['publish_run_attempt']), (2000, 2))
+        publisher.verify_plan(plan, fixture.event, fixture.environ, fixture.read)
+
+    def test_successful_candidate_push_cannot_authorize_publication(self):
+        for branch in ('dev', 'pre-release'):
+            with self.subTest(branch=branch):
+                fixture = Fixture(branch)
+                read, probe = Mock(), Mock()
+                with self.assertRaises(publisher.PublicationRejected):
+                    publisher.source_proof(fixture.event, fixture.environ, read, probe)
+                read.assert_not_called()
+                probe.assert_not_called()
 
     def test_no_push_dispatch_dev_checkout_or_fork_can_authorize_writer(self):
         for key, value in (('GITHUB_EVENT_NAME', 'push'), ('GITHUB_REF', 'refs/heads/dev'),
@@ -128,7 +137,7 @@ class TrustedNativePublishTests(unittest.TestCase):
 
     def test_source_plan_cannot_invent_identity_component_or_existing_digest(self):
         fixture = Fixture()
-        for key, value in (('revision', 'e'*40), ('branch', 'main'), ('source_run_id', 900),
+        for key, value in (('revision', 'e'*40), ('branch', 'dev'), ('source_run_id', 900),
                            ('source_run_attempt', True), ('publish_run_id', 1999), ('trusted_workflow_sha', REVISION)):
             plan = fixture.plan(); plan[key] = value
             with self.subTest(key=key), self.assertRaises(publisher.PublicationRejected):
@@ -357,6 +366,8 @@ class TrustedNativePublishTests(unittest.TestCase):
         publish_part = workflow.split('  publish:\n')[1].split('  publish-latest:\n')[0]
         self.assertIn('workflow_run:', workflow)
         self.assertIn('workflows: ["Build and Test Docker Compose"]', workflow)
+        self.assertIn('branches: [main]', workflow)
+        self.assertIn("github.event.workflow_run.head_branch == 'main'", workflow)
         self.assertNotIn('195000', workflow)
         self.assertEqual(workflow.count('packages: write'), 2)
         latest_part = workflow.split('  publish-latest:\n')[1].split('  notify-staging:\n')[0]

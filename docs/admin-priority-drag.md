@@ -41,20 +41,12 @@ responsive priority controls and consistent spacing. Canonical module order,
 upload, certificate and security operations retain their contracts. Online
 upgrade/rollback APIs and their UI are retired; site maintenance is independent.
 
-Development-host checks: Go unit/race tests, actual SQLite transaction
-tests, authenticated API/CSRF checks and `scripts/test-admin-priority.sh` using
-a one-CPU Compose Web fixture with real Chromium desktop/touch input. Hosted CI
-retains its lightweight source-only budget. This fixture uses loopback HTTP and
-does not expose insecure Admin outside the development host. No public ACME is
-needed for this UI test.
+## Development checks
 
-The priority-range change was introduced in generation 4; the current schema
-is generation 7. Its original first activation required matching generation-4
-proofs and an operator-managed transition. There is no Admin upgrade API. Historical generation-3 updater tooling
-must not mislabel the new images as schema 3 or bypass proof checks. Back up the database,
-close the maintenance fence, start reviewed generation-4 containers and verify
-the migration before reopening service. Old binaries refuse the new database;
-rollback requires restoring its independent database backup. This development
-change does not authorize a production upgrade. The browser fixture binds only
-the private Go API on loopback port 8000, without publishing an HTTP service on
-an alternative public port. Production public entry points remain 80/443.
+Run the Go unit and race tests, SQLite transactions, authenticated API and
+CSRF checks, and `scripts/test-admin-priority.sh`. The private HTTPS project
+uses one Web CPU and real Chromium desktop and touch input. Admin uploads
+encrypted fixtures through the selected primary. The test checks pagination,
+stale-write and network rollback, and module placement after scrolling settles.
+It publishes no host ports. See [browser acceptance](private-browser-acceptance.md)
+for setup and [Compose rebuild](compose-rebuild.md) for release changes.

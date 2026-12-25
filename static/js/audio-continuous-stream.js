@@ -170,16 +170,21 @@
         if (skipped > 0) showNotice(`已跳过 ${skipped} 首连续流不兼容曲目`);
     }
 
-    function waitForEvent(target, success, failure = []) {
+    function waitForEvent(target, success, failure, signal, start) {
         return new Promise((resolve, reject) => {
+            if (signal?.aborted) { reject(signal.reason); return; }
             const cleanup = () => {
                 target.removeEventListener(success, onSuccess);
                 for (const name of failure) target.removeEventListener(name, onFailure);
+                signal?.removeEventListener('abort', onStop);
             };
+            const onStop = () => { cleanup(); reject(signal.reason); };
             const onSuccess = () => { cleanup(); resolve(); };
             const onFailure = event => { cleanup(); reject(event?.error || new Error(`${success} failed`)); };
             target.addEventListener(success, onSuccess, {once: true});
             for (const name of failure) target.addEventListener(name, onFailure, {once: true});
+            signal?.addEventListener('abort', onStop, {once: true});
+            try { start?.(); } catch (error) { cleanup(); reject(error); }
         });
     }
 
@@ -458,12 +463,12 @@
 
         async waitSourceOpen() {
             if (this.mediaSource.readyState === 'open') return;
-            await waitForEvent(this.mediaSource, 'sourceopen', ['sourceclose']);
+            await waitForEvent(this.mediaSource, 'sourceopen', ['sourceclose'], this.fetchController.signal);
         }
 
         async waitUpdateEnd() {
             if (!this.sourceBuffer?.updating) return;
-            await waitForEvent(this.sourceBuffer, 'updateend', ['error', 'abort']);
+            await waitForEvent(this.sourceBuffer, 'updateend', ['error', 'abort'], this.fetchController.signal);
         }
 
         bufferedAhead() {
@@ -482,10 +487,12 @@
                     settled = true;
                     window.clearTimeout(timer);
                     video.removeEventListener('timeupdate', finish);
+                    this.fetchController.signal.removeEventListener('abort', finish);
                     resolve();
                 };
                 const timer = window.setTimeout(finish, 500);
                 video.addEventListener('timeupdate', finish, {once: true});
+                this.fetchController.signal.addEventListener('abort', finish, {once: true});
             });
         }
 
@@ -516,24 +523,8 @@
         }
 
         appendBufferOnce(chunk) {
-            return this.serializeSourceBuffer(() => new Promise((resolve, reject) => {
-                const cleanup = () => {
-                    this.sourceBuffer.removeEventListener('updateend', onUpdateEnd);
-                    this.sourceBuffer.removeEventListener('error', onFailure);
-                    this.sourceBuffer.removeEventListener('abort', onFailure);
-                };
-                const onUpdateEnd = () => { cleanup(); resolve(); };
-                const onFailure = event => { cleanup(); reject(event?.error || new Error('appendBuffer failed')); };
-                this.sourceBuffer.addEventListener('updateend', onUpdateEnd, {once: true});
-                this.sourceBuffer.addEventListener('error', onFailure, {once: true});
-                this.sourceBuffer.addEventListener('abort', onFailure, {once: true});
-                try {
-                    this.sourceBuffer.appendBuffer(chunk);
-                } catch (error) {
-                    cleanup();
-                    reject(error);
-                }
-            }));
+            return this.serializeSourceBuffer(() => waitForEvent(this.sourceBuffer, 'updateend',
+                ['error', 'abort'], this.fetchController.signal, () => this.sourceBuffer.appendBuffer(chunk)));
         }
 
         async appendBytes(value) {
@@ -554,6 +545,13 @@
                 }
             }
             throw new Error('stale session');
+        }
+
+        preloadActive() {
+            if (this.closed || session !== this || !this.activeSegment) return;
+            const index = this.activeSegment.index;
+            const next = nextCompatibleIndex(index, 1);
+            window.FrontierMediaCrypto?.preloadAudio?.(currentMediaList[index], currentMediaList[next]);
         }
 
         nextAppendIndex() {
@@ -583,9 +581,9 @@
                 response = await fetch(media.url, {
                     credentials: 'same-origin', headers, signal: this.fetchController.signal,
                 });
-            } catch (_error) {
+            } catch (error) {
                 if (this.closed || session !== this) return false;
-                throw new Error('audio request failed after retry');
+                throw error;
             }
             if (!response.ok || !response.body) {
                 throw new Error('audio response unavailable');
@@ -648,6 +646,7 @@
                     }
                 }
                 await this.appendBytes(merged);
+                if (firstAppend && segment === this.activeSegment) this.preloadActive();
                 const nextEnd = this.bufferedEnd();
                 undecodedBytes = nextEnd > decodedEnd ? 0 : undecodedBytes + merged.byteLength;
                 decodedEnd = nextEnd;
@@ -710,11 +709,9 @@
                     }
                     if (pendingBytes && Date.now() - pendingSince >= APPEND_MAX_WAIT_MS) await flush();
                 }
+                if (this.closed || session !== this) return false;
                 await flush();
-            } catch (error) {
-                // An incomplete segment is not a completed song. Never shorten
-                // its boundary or append a different song after an error.
-                throw error;
+                if (responseLength && bytes !== responseLength) throw new Error('audio response length mismatch');
             } finally {
                 // Cancel partially consumed responses on switch or decoder failure.
                 void reader.cancel().catch(() => {});
@@ -776,9 +773,8 @@
                 const ranges = this.sourceBuffer.buffered;
                 if (!ranges?.length || ranges.start(0) >= removeEnd) return;
                 try {
-                    const done = waitForEvent(this.sourceBuffer, 'updateend', ['error', 'abort']);
-                    this.sourceBuffer.remove(0, removeEnd);
-                    await done;
+                    await waitForEvent(this.sourceBuffer, 'updateend', ['error', 'abort'],
+                        this.fetchController.signal, () => this.sourceBuffer.remove(0, removeEnd));
                     this.lastPrunedBefore = removeEnd;
                     this.segments = this.segments.filter(segment => segment === this.activeSegment
                         || segment.end === null || segment.end > removeEnd + BOUNDARY_EPSILON);
@@ -804,6 +800,7 @@
                 const previousIndex = this.activeSegment?.index ?? currentIndex;
                 this.activeSegment = candidate;
                 activateBusinessTrack(candidate.index, skippedBetween(previousIndex, candidate.index));
+                this.preloadActive();
                 void this.ensureLookahead().catch(error => this.fail(error));
             }
             void this.pruneBeforeActive();
@@ -822,6 +819,7 @@
             if (this.closed || session !== this) return;
             const media = currentMediaList?.[currentIndex];
             if (media?.encryption || (this.sourceBuffer && this.segments.length)) {
+                window.FrontierMediaCrypto?.preloadAudio?.();
                 // Keep the current media session and unfinished business track.
                 // Decoder/state errors are not transport retries or auto-next.
                 this.blockedError = {name: error?.name || 'Error', message: String(error?.message || error)};
@@ -844,7 +842,10 @@
             this.closed = true;
             this.fetchController.abort();
             window.clearTimeout(this.seekTimer);
-            if (session === this) session = null;
+            if (session === this) {
+                window.FrontierMediaCrypto?.preloadAudio?.();
+                session = null;
+            }
             if (activeObjectUrl === this.objectUrl) activeObjectUrl = null;
             try { URL.revokeObjectURL(this.objectUrl); } catch (_error) { /* already released */ }
         }

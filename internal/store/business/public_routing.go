@@ -357,12 +357,17 @@ func (r *Repository) nativeTransport(ctx context.Context, q queryer, identity st
 		return result, store.ErrNodeState
 	} else if memberID == ingress.NodeID {
 		result.State = "retained"
-	} else if result.AppliedTransport == result.ConfiguredTransport && appliedRevision == result.Revision && (result.AppliedTransport != "Direct" || directObservationFresh && result.AppliedOrigin == advertisedOrigin) {
-		result.State = "applied"
-	} else if result.AppliedTransport == "" && result.ConfiguredTransport == result.LegacyTransport {
-		result.State = "legacy_confirmed"
 	} else {
-		result.State = "blocked"
+		result.PlaybackAcknowledged = !inactive && result.AppliedTransport == result.ConfiguredTransport &&
+			appliedRevision == result.Revision && (result.AppliedTransport != "Direct" || result.AppliedOrigin == advertisedOrigin)
+		switch {
+		case result.PlaybackAcknowledged && (result.AppliedTransport != "Direct" || directObservationFresh):
+			result.State = "applied"
+		case result.AppliedTransport == "" && result.ConfiguredTransport == result.LegacyTransport:
+			result.State = "legacy_confirmed"
+		default:
+			result.State = "blocked"
+		}
 	}
 	if inactive {
 		result.State = "inactive"
@@ -385,7 +390,7 @@ func (r *Repository) nativeTransport(ctx context.Context, q queryer, identity st
 		return result, nil
 	}
 	effective := result.LegacyTransport
-	if result.State == "applied" {
+	if result.PlaybackAcknowledged {
 		effective = result.AppliedTransport
 	} else if ingress.NodeID != identity.ID && memberID != ingress.NodeID {
 		return result, nil

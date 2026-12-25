@@ -49,7 +49,7 @@ type recordingAudioDirectOwner struct {
 	binding string
 }
 
-func (s *SelectedUploadRuntime) recordingAudioDirectOwner(ctx context.Context, q queryer, master store.NodeIdentity, ingress store.PublicIngress, memberID string) (recordingAudioDirectOwner, error) {
+func (s *SelectedUploadRuntime) recordingAudioDirectOwner(ctx context.Context, q queryer, master store.NodeIdentity, ingress store.PublicIngress, memberID string, access recordingAudioAccess) (recordingAudioDirectOwner, error) {
 	var owner recordingAudioDirectOwner
 	if master.ID == memberID || !nodeIDPattern.MatchString(memberID) {
 		return owner, store.ErrStorageCapacity
@@ -58,17 +58,16 @@ func (s *SelectedUploadRuntime) recordingAudioDirectOwner(ctx context.Context, q
 	if err != nil || member.Kind != "Follower" || member.RelationshipID == nil {
 		return owner, store.ErrStorageCapacity
 	}
-	binding, err := s.repo.recordingAudioOwnerBinding(ctx, q, s.key, master, memberID)
+	binding, err := s.repo.recordingAudioOwnerBindingFor(ctx, q, s.key, master, memberID, access)
 	if err != nil {
 		return owner, err
 	}
 	policy, err := s.repo.nativeTransport(ctx, q, master, ingress, memberID, s.repo.lock())
 	if err != nil || policy.ConfiguredTransport != "Direct" || policy.AppliedTransport != "Direct" ||
-		policy.Revision < 1 || !validSelectedTransport("Direct", policy.AppliedOrigin) ||
-		(policy.State != "applied" && !(ingress.NodeID == memberID && policy.State == "retained")) {
+		policy.Revision < 1 || !validSelectedTransport("Direct", policy.AppliedOrigin) {
 		return owner, store.ErrStorageCapacity
 	}
-	if policy.State == "retained" {
+	if ingress.NodeID == memberID && policy.State == "retained" {
 		relation, err := scanRelation(q.QueryRowContext(ctx, "SELECT "+relationColumns+" FROM node_relationships WHERE relationship_id=?"+s.repo.lock(), *member.RelationshipID))
 		if err != nil {
 			return owner, store.ErrStorageCapacity
@@ -78,6 +77,8 @@ func (s *SelectedUploadRuntime) recordingAudioDirectOwner(ctx context.Context, q
 		if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt.Revision != policy.Revision || receipt.Transport != "Direct" || receipt.Origin != policy.AppliedOrigin || relation.Summary["native_resource_origin"] != receipt.Origin {
 			return owner, store.ErrStorageCapacity
 		}
+	} else if !policy.PlaybackAcknowledged || access != recordingAudioPlayback && policy.State != "applied" {
+		return owner, store.ErrStorageCapacity
 	}
 	return recordingAudioDirectOwner{member: member, policy: policy, binding: binding}, nil
 }
@@ -139,7 +140,7 @@ func (s *SelectedUploadRuntime) RecordingAudioDirectDestinations(ctx context.Con
 	}
 	result := make([]RecordingAudioDirectDestination, 0, len(members))
 	for _, id := range members {
-		owner, err := s.recordingAudioDirectOwner(ctx, tx, master, expected, id)
+		owner, err := s.recordingAudioDirectOwner(ctx, tx, master, expected, id, recordingAudioMutation)
 		if err != nil {
 			continue
 		}
@@ -185,7 +186,7 @@ func (s *SelectedUploadRuntime) AdmitRecordingAudioDirect(ctx context.Context, t
 		if e != nil {
 			return e
 		}
-		if _, e = s.recordingAudioDirectOwner(c, q, master, expected, pending.MemberID); e != nil {
+		if _, e = s.recordingAudioDirectOwner(c, q, master, expected, pending.MemberID, recordingAudioMutation); e != nil {
 			return e
 		}
 		return s.crypto.VerifyTransientPreparation(binding, request.PreparationToken, pending.Encryption)
@@ -199,7 +200,7 @@ func (s *SelectedUploadRuntime) AdmitRecordingAudioDirect(ctx context.Context, t
 	return s.issueRecordingAudioDirect(ctx, expected, user, browser, request.SessionID, request.RecordingID, binding, false, lease, checkAccount)
 }
 
-func (s *SelectedUploadRuntime) checkRecordingAudioDirectIntent(c context.Context, q queryer, expected store.PublicIngress, user store.KaraokeUser, browser, sessionID string, intent recordingAudioIntent, lease SelectedUploadRuntimeLease) (recordingAudioDirectOwner, error) {
+func (s *SelectedUploadRuntime) checkRecordingAudioDirectIntent(c context.Context, q queryer, expected store.PublicIngress, user store.KaraokeUser, browser, sessionID string, intent recordingAudioIntent, lease SelectedUploadRuntimeLease, access recordingAudioAccess) (recordingAudioDirectOwner, error) {
 	var empty recordingAudioDirectOwner
 	if lease.Check(c) != nil || intent.UserID != user.ID {
 		return empty, store.ErrRecordingState
@@ -211,7 +212,7 @@ func (s *SelectedUploadRuntime) checkRecordingAudioDirectIntent(c context.Contex
 	if master.ID != intent.MasterID {
 		return empty, store.ErrNodeState
 	}
-	owner, err := s.recordingAudioDirectOwner(c, q, master, expected, intent.MemberID)
+	owner, err := s.recordingAudioDirectOwner(c, q, master, expected, intent.MemberID, access)
 	if err != nil {
 		return empty, err
 	}
@@ -233,7 +234,7 @@ func (s *SelectedUploadRuntime) issueRecordingAudioDirect(ctx context.Context, e
 			return store.ErrRecordingState
 		}
 		var err error
-		owner, err = s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease)
+		owner, err = s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease, recordingAudioMutation)
 		return err
 	}, func(c context.Context, q queryer, intent recordingAudioIntent, scope OpaqueCapacityScope) error {
 		if owner.member.RelationshipID == nil || *owner.member.RelationshipID != scope.RelationshipID {
@@ -307,7 +308,7 @@ func (s *SelectedUploadRuntime) RecoverRecordingAudioDirect(ctx context.Context,
 	defer lease.Release()
 	var intent recordingAudioIntent
 	ready, err := s.recordingAudioReadyChecked(ctx, user.ID, recordingID, &intent, nil, false, func(c context.Context, q queryer, item recordingAudioIntent) error {
-		_, e := s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, item, lease)
+		_, e := s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, item, lease, recordingAudioMutation)
 		return e
 	}, nil)
 	if err != nil {
@@ -335,7 +336,7 @@ func (s *SelectedUploadRuntime) CompleteRecordingAudioDirect(ctx context.Context
 	defer lease.Release()
 	already, err := s.repo.finalizeRecordingAudio(ctx, tree, s.key, s.vault, user.ID, recordingID, receipt, signature, audit,
 		func(c context.Context, q queryer, intent recordingAudioIntent) error {
-			_, e := s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease)
+			_, e := s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, intent, lease, recordingAudioMutation)
 			return e
 		})
 	if err != nil {
@@ -365,7 +366,7 @@ func (s *SelectedUploadRuntime) LookupRecordingAudioDirect(ctx context.Context, 
 	var expiresAt int64
 	ready, err := s.recordingAudioReadyChecked(ctx, user.ID, recordingID, &intent, &title, false, func(c context.Context, q queryer, item recordingAudioIntent) error {
 		var e error
-		owner, e = s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, item, lease)
+		owner, e = s.checkRecordingAudioDirectIntent(c, q, expected, user, browser, sessionID, item, lease, recordingAudioPlayback)
 		return e
 	}, func(c context.Context, q queryer, item recordingAudioIntent) error {
 		if owner.member.RelationshipID == nil {

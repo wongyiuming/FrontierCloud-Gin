@@ -96,6 +96,36 @@ no retry-count limit that automatically skips the track. Already buffered audio
 may continue until it runs out; then playback waits in place. Finite buffering
 cannot guarantee uninterrupted audio during an arbitrarily long outage.
 
+Each HTTP attempt aborts after 30 seconds without headers or without progress
+on an outstanding body read. The timer stops between reads, including during
+MSE backpressure. A manual selection cancels the entire old transfer, its
+retry delay and pending media events. An interruption before the first byte
+still pins the original strong ETag and total length.
+
+For a repeatable loopback test, supply Playwright and a Chromium executable
+to `node tests/audio_continuous_browser.mjs --silent --browser <path>`.
+Run separately with `--disconnect`, `--stall`, `--rapid` and `--manual`.
+The silent fixture serves real MPEG frames and accelerates time by seeking
+inside decoded ranges. It exercises a reset and eight-second outage, a hung
+body through buffer exhaustion, thirty selections and manual startup.
+It does not reproduce a public network or real-time listening.
+
+Use `--silent --sealed` to exercise the compiled Service Worker over two
+loopback HTTPS origins. The fixture requires OpenSSL on PATH or `--openssl
+<path>`. It pins an ephemeral test certificate and serves encrypted silent
+frames. The simulated owner stops delivering bytes after both songs have
+been requested, while the simulated Master continues authorizing cache hits.
+Add `--soak` instead for 315 seconds of uninterrupted playback at 4x speed
+with the owner available, across the five-minute cache expiry. The test
+requires six or more automatic transitions in one media session.
+
+Run the following cases separately with `--silent --sealed`. Add `--recover`
+to interrupt a ciphertext response and return a temporary authorization
+failure on a cached read. The same playback session must recover both times.
+Add `--corrupt` to damage a ciphertext chunk. Playback must stop before any
+unauthenticated audio is appended. Explicitly selecting the track again
+must succeed once the simulated owner serves the original bytes.
+
 This retry adapter covers GET requests without Range or with a valid open-ended
 `bytes=N-` Range. Finite and suffix ranges, malformed ranges and HEAD requests
 retain the native response boundaries and headers. Request headers and abort
@@ -141,17 +171,8 @@ If the MSE session itself cannot initialize, FrontierCloud fails soft to the exi
 
 ## Media-folder placement affinity
 
-Admin still selects only a site type:
-
-```text
-primary
-direct
-relay
-```
-
-The operator never selects a concrete Storage member.
-
-For new uploads, the immediate parent media folder is the smallest placement-affinity unit. The first live reservation in an empty folder uses the existing fair placement algorithm within the selected site type. Once that reservation exists, every direct child media file in the same folder is pinned to that physical storage member.
+Admin selects a specific writable member by its stable ID. The first live
+reservation in an empty media folder establishes its placement. Once that reservation exists, every direct child media file in the same folder is pinned to that physical storage member.
 
 Example:
 
@@ -169,11 +190,11 @@ music/Artist/Disc-1/* -> Direct Follower A
 music/Artist/Disc-2/* -> Direct Follower B
 ```
 
-`Disc-2` is free to choose the least-pressured ready Direct member when its first upload is reserved.
+The administrator can select a different ready Direct member for the first reservation in `Disc-2`.
 
-Affinity is derived from existing `global_media_objects` plus unresolved durable upload reservations (expiry alone does not prove bytes are gone). No separate folder-to-node table is introduced.
+Affinity follows live media ownership and unresolved durable reservations. Expiry alone cannot prove that bytes are gone. No separate folder-to-node table is introduced.
 
-A bound folder never silently spills to another same-type member. If its owner is offline, read-only, missing, or too full, the upload fails. A request using a different site type from the existing folder owner also fails.
+A bound folder never silently spills to another same-type member. If its owner is offline, read-only, missing, or too full, the upload fails. A request selecting another member also fails.
 
 Historical folders already split across more than one storage member are not migrated by this change. New uploads into such a split folder fail closed so the inconsistency does not grow.
 
