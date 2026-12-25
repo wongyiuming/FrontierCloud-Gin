@@ -345,8 +345,9 @@ Absolute repository policy:
 
 - Promote in order through reviewed same-repository PRs, `dev -> pre-release -> main`.
 - Verify exact push CI on the PR source branch and exact tree equality after merge.
-- After promotion, fast-forward the source branch when safe.
-- never force-rewrite a canonical branch. Database selection does not change the release profile.
+- Keep `pre-release` and `main` at their own reviewed PR merge commits until
+  the next promotion into each branch. Only `dev` may fast-forward for synchronization.
+- Never rewrite canonical branch history. Database selection does not change the release profile.
 
 Use standard Docker Compose. Recreating containers at the same revision keeps
 the project and volumes. A different revision requires the
