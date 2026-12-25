@@ -119,6 +119,13 @@ Add `--soak` instead for 315 seconds of uninterrupted playback at 4x speed
 with the owner available, across the five-minute cache expiry. The test
 requires six or more automatic transitions in one media session.
 
+Run the following cases separately with `--silent --sealed`. Add `--recover`
+to interrupt a ciphertext response and return a temporary authorization
+failure on a cached read. The same playback session must recover both times.
+Add `--corrupt` to damage a ciphertext chunk. Playback must stop before any
+unauthenticated audio is appended. Explicitly selecting the track again
+must succeed once the simulated owner serves the original bytes.
+
 This retry adapter covers GET requests without Range or with a valid open-ended
 `bytes=N-` Range. Finite and suffix ranges, malformed ranges and HEAD requests
 retain the native response boundaries and headers. Request headers and abort

@@ -11,7 +11,7 @@ const common = globalThis.FrontierCryptoCommon;
 const {subtle} = webcrypto;
 const id = size => randomBytes(size).toString('hex');
 
-export async function sealedFixture(tracks, silence, openssl) {
+export async function sealedFixture(tracks, silence, openssl, {recover, corrupt}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-loopback-'));
     let tls;
     try {
@@ -42,7 +42,8 @@ export async function sealedFixture(tracks, silence, openssl) {
             object_id: id(32), size_bytes: metadata.ciphertext_size, encryption: metadata, url: ''});
         files.set(track.media_path, {track, alias, raw, data: Buffer.concat(parts), revision: id(32)});
     }
-    const stats = {chunks: chunks.size, reads: 0, grants: 0, offline: false, misses: 0};
+    const stats = {chunks: chunks.size, reads: 0, grants: 0, offline: false, misses: 0,
+        damaged: 0, interruptions: 0, temporaryDenials: 0};
     const owner = https.createServer(tls, (req, res) => {
         res.setHeader('Access-Control-Allow-Origin', site);
         res.setHeader('Access-Control-Allow-Headers', 'Range, X-Media-Capability');
@@ -55,11 +56,25 @@ export async function sealedFixture(tracks, silence, openssl) {
             res.writeHead(403).end(); return;
         }
         const [, start, end] = range.map(Number);
-        reads.add(file.alias + '/' + start);
         stats.reads++;
         res.writeHead(206, {'Content-Range': 'bytes ' + start + '-' + end + '/' + file.data.length,
             'Content-Length': end - start + 1, 'Cache-Control': 'no-store'});
-        res.end(file.data.subarray(start, end + 1));
+        const ciphertext = file.data.subarray(start, end + 1);
+        if (recover && !stats.interruptions) {
+            stats.interruptions++;
+            res.write(ciphertext.subarray(0, 65536));
+            setTimeout(() => res.destroy(), 120);
+            return;
+        }
+        if (corrupt && !stats.damaged) {
+            const invalid = Buffer.from(ciphertext);
+            invalid[invalid.length - 1] ^= 1;
+            stats.damaged++;
+            res.end(invalid);
+            return;
+        }
+        reads.add(file.alias + '/' + start);
+        res.end(ciphertext);
     });
     let site;
     await new Promise(resolve => owner.listen(0, '127.0.0.1', resolve));
@@ -86,6 +101,11 @@ export async function sealedFixture(tracks, silence, openssl) {
         }
         const session = sessions.get(body.session_id), file = files.get(body.file_path);
         if (!session || !file || !req.url.endsWith('/key')) { res.writeHead(403).end('{}'); return; }
+        if (recover && stats.offline && !stats.temporaryDenials) {
+            stats.temporaryDenials++;
+            res.writeHead(503).end('{}');
+            return;
+        }
         const {track, alias, revision} = file;
         const iv = randomBytes(12);
         const wrapped = await subtle.encrypt({name:'AES-GCM', iv, additionalData:Buffer.from(
