@@ -42,6 +42,17 @@ if (warmSwitch) {
 const soak = process.argv.includes('--soak');
 const recover = process.argv.includes('--recover');
 const corrupt = process.argv.includes('--corrupt');
+const nativeFailure = process.argv.includes('--native-failure');
+const nativeReconnect = process.argv.includes('--native-reconnect');
+const native = nativeReconnect || nativeFailure;
+let keepOffline = nativeFailure;
+let rejectedRanges = 0;
+if (native) {
+    assert(silent && !(sealed || warmSwitch || recover || corrupt || soak || rapid || manual || disconnect ||
+        stall || baseline || noPrune || nativeFailure && nativeReconnect),
+        'Use --silent and one native playback scenario');
+    silence['07'] = silentFrames(10089);
+}
 if (recover || corrupt) assert(sealed && !soak && !rapid && recover !== corrupt, 'Use one sealed fault scenario at a time');
 if (warmSwitch) assert(!recover && !corrupt && !soak, 'Run warm switching separately from endurance and fault tests');
 if (soak) assert(sealed && !rapid, 'The endurance run requires --silent --sealed');
@@ -88,6 +99,21 @@ server.on('request', (req,res) => {
         const size = silent ? silence[id].length : fs.statSync(file).size;
         const start = Number(/^bytes=(\d+)-$/.exec(req.headers.range || '')?.[1] || 0);
         requests.push({id,start});
+        // Keep the initial request open with enough real MP3 frames to start
+        // playing. Seeking outside this prefix forces a native range request.
+        if (native && id === '07' && requests.length === 1) {
+            res.writeHead(206, {'Content-Type':'audio/mpeg','Content-Length':size,'Cache-Control':'no-store',
+                'Accept-Ranges':'bytes','Content-Range':`bytes 0-${size-1}/${size}`});
+            res.write(silence[id].subarray(0, 1048576));
+            return;
+        }
+        if (native && id === '07' && start && (!rejectedRanges || keepOffline)) {
+            rejectedRanges++;
+            // Count any unexpected third attempt without feeding a retry loop.
+            if (rejectedRanges > 2) return;
+            res.writeHead(503).end('temporary outage');
+            return;
+        }
         if (disconnect && id === '08' && interrupted && Date.now() < outageUntil) {
             res.writeHead(503); res.end('temporary outage'); return;
         }
@@ -133,8 +159,32 @@ try {
     page.on('crash', () => errors.push('renderer crashed'));
     page.on('console',message => {if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text());});
     page.on('pageerror',error => errors.push(error.message));
+    // Capture text writes before startup. A later 'playing' event can clear a
+    // notice in the same turn, before polling the visible DOM would see it.
+    await page.addInitScript(() => {
+        window.playbackNotices = [];
+        new MutationObserver(records => {
+            for (const record of records) {
+                if (!record.target.matches?.('.art-notice')) continue;
+                for (const node of record.addedNodes) {
+                    if (node.textContent) window.playbackNotices.push(node.textContent);
+                }
+            }
+        }).observe(document, {childList: true, subtree: true});
+    });
+    const retryNotice = 'Playback stopped. Select the track to retry.';
+    async function checkNotices() {
+        const notices = await page.evaluate(() => window.playbackNotices);
+        if (!baseline) {
+            assert.deepEqual(notices, corrupt || nativeFailure ? [retryNotice] : [], 'playback must recover without transient notices');
+            assert(await page.locator('.art-notice').evaluate(node => node.hidden && !node.textContent),
+                'successful playback must clear any previous notice');
+        }
+        return notices;
+    }
     // Keep the object binding on embedded browsers without URLSearchParams.size.
     if (warmSwitch) await page.addInitScript(() => { delete URLSearchParams.prototype.size; });
+    if (native) await page.addInitScript(() => { delete window.MediaSource; });
     await page.goto(`${sealed ? 'https' : 'http'}://127.0.0.1:${server.address().port}/`,{waitUntil:'domcontentloaded'});
     if (corrupt) {
         await page.waitForFunction(() => window.frontierCloudContinuousAudio?.status().pipeline_error);
@@ -143,6 +193,9 @@ try {
         assert(await page.evaluate(() => currentIndex === 0 && !art.video.buffered.length &&
             !!window.FrontierMediaCrypto.failureFor(currentMediaList[0].url)), 'bad tag must stop before any bytes are exposed');
         assert(errors.some(value => value.includes('audio pipeline held')));
+        const notice = page.locator('.art-notice');
+        assert(await notice.isVisible(), 'a terminal fault requires an actionable notice');
+        assert.equal(await notice.textContent(), retryNotice, 'do not expose raw errors to the listener');
         await page.evaluate(() => selectMedia(0));
     }
     try {
@@ -158,7 +211,48 @@ try {
         await page.waitForFunction(() => currentIndex === 0 && art.video.currentTime > 0.05 && !art.video.paused);
     }
     await page.evaluate(() => { window.initialVideo = art.video; window.initialSource = art.video.currentSrc; });
-    if (warmSwitch) {
+    if (native) {
+        await page.waitForFunction(() => art.video.currentTime > 1 && !art.video.paused);
+        await page.evaluate(() => {
+            window.nativeEvents = [];
+            for (const name of ['error', 'loadedmetadata', 'playing']) {
+                art.video.addEventListener(name, () => {
+                    nativeEvents.push({name, time:art.video.currentTime, code:art.video.error?.code});
+                }, true);
+            }
+        });
+        await page.evaluate(() => { art.video.currentTime = 120; });
+        if (nativeFailure) {
+            await page.waitForFunction(() => nativeEvents.filter(event => event.name === 'error').length >= 2);
+            // Give an unintended retry a chance to reach the endpoint.
+            await page.waitForTimeout(300);
+            const notice = page.locator('.art-notice');
+            assert(await notice.isVisible());
+            assert.equal(await notice.textContent(), retryNotice);
+            assert.equal(rejectedRanges, 2, 'stop after one unsuccessful reconnect');
+            keepOffline = false;
+            await page.evaluate(() => selectMedia(0));
+            await page.waitForFunction(() => nativeEvents.some(event => event.name === 'playing')
+                && art.video.currentTime > 0.1 && !art.video.paused && !art.video.error);
+        } else {
+            await page.waitForFunction(() => nativeEvents.some(event => event.name === 'playing')
+                && art.video.currentTime > nativeEvents[0].time + 0.1 && !art.video.paused, null, {timeout:15000});
+        }
+        const events = await page.evaluate(() => nativeEvents);
+        assert.equal(events[0].name, 'error');
+        assert.deepEqual(events.filter(event => event.name === 'error').map(event => event.code),
+            nativeFailure ? [2, 2] : [2], 'expect native network errors only');
+        assert(Math.abs(events[0].time - 120) < 0.1);
+        assert(events.some(event => event.name === 'loadedmetadata'));
+        if (!nativeFailure) assert(events.find(event => event.name === 'playing').time >= events[0].time - 0.05,
+            'resume at the saved position');
+        assert(await page.evaluate(() => art.video === initialVideo && currentIndex === 0 && !art.video.error
+            && !frontierCloudContinuousAudio.status().active));
+        assert.equal(rejectedRanges, nativeFailure ? 2 : 1);
+        assert(requests.filter(request => request.id === '07').length >= 3);
+        assert.deepEqual(errors.filter(message => !/^Failed to load resource:.*(?:503|net::ERR_)/.test(message)), []);
+        console.log(JSON.stringify({nativeReconnect, nativeFailure, events, requests, notices:await checkNotices()}));
+    } else if (warmSwitch) {
         for (let i = 0; i < 120 && !fixture.ready(); i++) await page.waitForTimeout(100);
         assert(fixture.ready(), 'current and next ciphertext must be acquired before switching');
         await page.waitForTimeout(300);
@@ -211,7 +305,7 @@ try {
                 && !art.video.paused && !art.video.error, expected);
             switches.push({action, ...timing});
         }
-        console.log(JSON.stringify({transport, switches, before, after:fixture.stats}));
+        console.log(JSON.stringify({transport, switches, before, after:fixture.stats, notices:await checkNotices()}));
         assert.equal(requests.length, 0, 'sealed audio cannot fall back to legacy reads');
         assert.equal(before.reads, before.chunks, 'each cold owner range must be read just once');
         assert.equal(fixture.stats.misses, 0, 'a warm switch must not read the offline owner');
@@ -238,7 +332,7 @@ try {
         }
         assert(transitions >= 6 && last > 950 && fixture.stats.reads > fixture.stats.chunks);
         assert.deepEqual(errors, []);
-        console.log(JSON.stringify({elapsed:Date.now()-started, transitions, last, owner:fixture.stats}));
+        console.log(JSON.stringify({elapsed:Date.now()-started, transitions, last, owner:fixture.stats, notices:await checkNotices()}));
     } else await verifyPlayback();
 
     async function verifyPlayback() {
@@ -274,7 +368,8 @@ try {
             }
             if (state.index === (manual ? 0 : 1) && (state.warnings.some(Boolean) || state.state.active_segment?.end !== null)) break;
         }
-        const result = {mode:{baseline,noPrune,manual,disconnect,stall,rapid,silent,sealed,recover,corrupt},state,hold,errors,requests,owner:fixture?.stats};
+        const result = {mode:{baseline,noPrune,manual,disconnect,stall,rapid,silent,sealed,recover,corrupt},
+            state,hold,errors,requests,owner:fixture?.stats,notices:await checkNotices()};
         if (sealed) {
             assert.equal(requests.length, 0, 'sealed audio cannot fall back to legacy reads');
             assert.equal(fixture.stats.misses, 0, 'no owner reads during warm playback');

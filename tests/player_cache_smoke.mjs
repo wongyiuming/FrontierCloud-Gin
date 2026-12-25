@@ -132,40 +132,139 @@ for (const failure of ['network', 'status', 'truncated']) {
 
 {
     const p = playerContext(async () => new Response('unused'));
-    let reloads = 0, resumes = 0, restore;
-    p.context.reloadsRef = () => { reloads += 1; };
-    p.context.resumesRef = () => { resumes += 1; };
-    p.context.restoreRef = listener => { restore = listener; };
+    p.context.window.FrontierMediaCrypto = {async prepareCatalog() { throw new Error('private diagnostic'); }};
+    const list = p.context.document.getElementById('mediaList');
+    list.textContent = 'Existing tracks';
+    p.run('applyMediaCatalog([{encryption: {}}])');
+    await flush();
+    assert.equal(list.textContent, 'Existing tracks', 'a failed refresh must leave the playable catalog intact');
+    p.run('currentMediaList = []; applyMediaCatalog([{encryption: {}}])');
+    await flush();
+    assert.equal(list.textContent, 'Unable to load tracks. Reload the page to retry.');
+}
+
+function nativePlayer() {
+    const p = playerContext(async () => new Response('unused'));
+    const notices = [];
+    const video = Object.assign(new EventTarget(), {
+        currentTime: 1800, duration: 2400, paused: false, src: '/b', reloads: 0, resumes: 0,
+        load() { this.reloads++; this.error = null; this.currentTime = 0; },
+        async play() { this.resumes++; },
+    });
+    // Exercise the native and business listeners in registration order.
+    // Record even a notice immediately cleared by another handler.
+    p.context.document.addEventListener = () => {};
+    p.context.video = video;
+    p.context.noticeElement = {set textContent(value) { if (value) notices.push(value); }};
     p.run(`
-        art = {
-            e: {}, notice: {}, loading: {}, mask: {}, controls: {}, url: '/b', playRequested: true,
-            video: {
-                currentTime: 1800, duration: 2400, paused: false,
-                load() { reloadsRef(); },
-                async play() { resumesRef(); },
-                addEventListener(event, listener) { if (event === 'loadedmetadata') restoreRef(listener); },
-            },
-            on(name, fn) { (this.e[name] ||= []).push(fn); return this; },
-            emit(name) { for (const listener of [...(this.e[name] || [])]) listener(); },
-            async play() {},
-        };
+        art = Object.assign(Object.create(FrontierAudioPlayer.prototype), {
+            video, _events: new Map(), _url: '/b', _playRequested: true, playButton: {setAttribute() {}},
+            notice: playerNoticeState(noticeElement), loading: {}, mask: {}, controls: {},
+        });
+        art._bindNativeEvents();
         currentIndex = 1;
         playerSwitchSequence = 7;
         currentMediaList[1].resource_id = 'owner-b-object';
         resetPlaybackAccounting(currentMediaList[1]);
         playbackState.lastTick = performance.now();
         bindPlayerBusinessEvents();
-        art.emit('video:error');
     `);
-    assert.equal(reloads, 1);
-    assert.equal(p.run('art.video.src'), '/b');
-    restore();
-    assert.equal(p.run('art.video.currentTime'), 1800);
-    assert.equal(resumes, 1);
-    p.run('art.emit("video:error")');
-    assert.equal(reloads, 1);
+    const emit = (name, code = 2) => {
+        if (name === 'error') video.error = {code, message: 'private diagnostic'};
+        video.dispatchEvent(new Event(name));
+    };
+    return {...p, video, notices, emit};
+}
+
+function assertActionNotice(p, action) {
+    assert.equal(p.notices.length, 1, 'show a single user-facing action');
+    assert.match(p.notices[0], /^[A-Za-z][ -~]{1,90}$/);
+    assert.match(p.notices[0], action);
+    assert.doesNotMatch(p.notices[0], /private diagnostic/);
+    assert.equal(p.run('art.notice.show'), p.notices[0]);
+}
+
+{
+    const p = nativePlayer();
+    p.emit('error');
+    assert.equal(p.video.reloads, 1);
+    assert.equal(p.video.src, '/b');
+    p.emit('loadedmetadata');
+    assert.equal(p.video.currentTime, 1800);
+    assert.equal(p.video.resumes, 1);
+    assert.deepEqual(p.notices, [], 'a native reconnect must not flash a failure or retry notice');
+    p.emit('play');
+    p.emit('error');
+    assert.equal(p.video.reloads, 1, 'a play request alone cannot reset the recovery budget');
     assert.equal(p.run('art.loading.show'), false);
-    assert.equal(p.run('art.notice.show'), '媒体暂不可用，请稍后重试');
+    assertActionNotice(p, /retry|try again/i);
+    p.emit('playing');
+    assert.equal(p.run('art.notice.show'), '');
+}
+
+{
+    const p = nativePlayer();
+    for (let i = 1; i <= 2; ++i) {
+        p.emit('error');
+        p.emit('loadedmetadata');
+        p.emit('play');
+        p.emit('playing');
+        assert.equal(p.video.reloads, i);
+        assert.equal(p.video.resumes, i);
+        assert.deepEqual(p.notices, [], 'automatic recovery stays silent even after repeated interruptions');
+    }
+}
+
+{
+    const p = nativePlayer();
+    let rejectInitial;
+    p.video.play = () => new Promise((_, reject) => { rejectInitial = reject; });
+    const initial = p.run('art.play()');
+    p.emit('error');
+    assert.equal(p.video.reloads, 1);
+    rejectInitial(Object.assign(new Error('private diagnostic'), {name: 'NotSupportedError'}));
+    await initial;
+    assert.deepEqual(p.notices, [], 'a late rejection from before reload cannot override recovery');
+    p.video.play = async () => { p.video.resumes++; };
+    p.emit('loadedmetadata');
+    assert.equal(p.video.resumes, 1);
+}
+
+{
+    const p = nativePlayer();
+    p.emit('error', 1);
+    assert.deepEqual(p.notices, [], 'a cancelled media load stays silent');
+    p.emit('error', 3);
+    assert.equal(p.video.reloads, 0, 'a decoder failure cannot be repaired by network retries');
+    assertActionNotice(p, /retry|try again/i);
+    p.run('selectMedia(1)');
+    assert.equal(p.video.reloads, 1, 'explicitly reselecting the failed track reloads its source');
+    assert.equal(p.run('art.notice.show'), '');
+}
+
+for (const name of ['AbortError', 'NotAllowedError', 'NotSupportedError']) {
+    const p = nativePlayer();
+    let rejectResume;
+    p.video.play = () => new Promise((_, reject) => { rejectResume = reject; });
+    p.emit('error');
+    p.emit('loadedmetadata');
+    if (name === 'NotSupportedError') {
+        p.video.play = async () => {};
+        p.run('selectMedia(2)');
+    }
+    rejectResume(Object.assign(new Error('private diagnostic'), {name}));
+    await flush();
+    if (name === 'NotAllowedError') assertActionNotice(p, /play|tap|click/i);
+    else assert.deepEqual(p.notices, [], 'an aborted or superseded resume must stay silent');
+}
+
+for (const name of ['AbortError', 'NotAllowedError', 'NotSupportedError']) {
+    const p = nativePlayer();
+    p.video.play = async () => { throw Object.assign(new Error('private diagnostic'), {name}); };
+    p.run('selectMedia(2)');
+    await flush();
+    if (name === 'AbortError') assert.deepEqual(p.notices, []);
+    else assertActionNotice(p, name === 'NotAllowedError' ? /play|tap|click/i : /retry|try again/i);
 }
 
 {

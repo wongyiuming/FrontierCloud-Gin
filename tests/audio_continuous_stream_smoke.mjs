@@ -230,7 +230,9 @@ assert([...listeners.values()].every(set => !set.size), 'a track switch must set
 // pending, without consuming that read twice or changing byte order.
 context.currentMediaList = [{type: 'audio', media_path: 'music/direct/song.mp3', url: '/fixture'}];
 context.currentIndex = 0;
-context.art = {_syncTime() {}, _syncBuffered() {}, notice: {}, video: {buffered: {length: 0}}};
+const stops = [];
+context.art = {_syncTime() {}, _syncBuffered() {}, notice: {}, video: Object.assign(new EventTarget(), {buffered: {length: 0}}),
+    showPlaybackStop(...args) { stops.push(args); }};
 function transferCandidate(reader, total) {
     const candidate = Object.create(windowObject.__ContinuousAudioSession.prototype);
     let appended = 0;
@@ -355,13 +357,43 @@ assert.doesNotMatch(source, /markRuntimeSkip|连续流读取中断|将提前进�
 
 // Authorization can fail before any authenticated audio reaches MSE. Keep that
 // failure terminal instead of creating a second native playback attempt.
+stops.length = 0;
 const unauthorized = transferCandidate({read: async () => ({done: true}), cancel: async () => {}}, 0);
 context.currentMediaList[0].encryption = {version: 1};
 unauthorized.candidate.fail(Object.assign(new Error('temporary authorization expired'), {status: 403}));
 assert.equal(unauthorized.candidate.closed, false);
 assert.equal(unauthorized.candidate.blockedError.message, 'temporary authorization expired');
-assert.equal(context.art.notice.show, 'temporary authorization expired');
+assert.deepEqual(stops, [[]], 'request a user action without passing through the raw error');
+assert.equal(context.art.notice.show, undefined);
 assert.equal(unauthorized.candidate.fetchController.signal.aborted, false);
+
+// A failed lookahead must not interrupt the track that is still playing.
+// Once the session is replaced, even a later waiting event belongs to the new track.
+for (const switched of [false, true]) {
+    stops.length = 0;
+    const video = Object.assign(new EventTarget(), {currentTime: 18, readyState: switched ? 0 : 4,
+        seeking: false, buffered: {length: 1, start: () => 0, end: () => 42}});
+    context.art.video = video;
+    const {candidate} = transferCandidate({}, 0);
+    context.activeObjectUrl = candidate.objectUrl = 'blob:lookahead';
+    const first = {index: 0, start: 0, end: 42};
+    Object.assign(candidate, {segments: [first], activeSegment: first, order: [0, 1], orderPosition: 1});
+    context.currentMediaList.push({type: 'audio', media_path: 'music/direct/next.mp3', encryption: {version: 1}});
+    context.fetch = async () => { throw Object.assign(new Error('private denial'), {status: 403}); };
+    await candidate.ensureLookahead().catch(error => candidate.fail(error));
+    assert.equal(candidate.blockedError.message, 'private denial');
+    assert.equal(context.currentIndex, 0);
+    assert.deepEqual(stops, [], 'do not announce a future failure over playable audio');
+    Object.assign(video, {currentTime: 5, seeking: true, readyState: 1});
+    video.dispatchEvent(new Event('waiting'));
+    assert.deepEqual(stops, [], 'a seek within buffered audio temporarily lowers readyState');
+    if (switched) candidate.stop();
+    Object.assign(video, {currentTime: 42, seeking: false, readyState: 2});
+    video.dispatchEvent(new Event('waiting'));
+    assert.deepEqual(stops, switched ? [] : [[]]);
+    if (!switched) candidate.stop();
+    context.currentMediaList.pop();
+}
 delete context.currentMediaList[0].encryption;
 
 const stopController = new AbortController();

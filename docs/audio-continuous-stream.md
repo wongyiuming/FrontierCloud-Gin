@@ -115,6 +115,14 @@ no retry-count limit that automatically skips the track. Already buffered audio
 may continue until it runs out; then playback waits in place. Finite buffering
 cannot guarantee uninterrupted audio during an arbitrarily long outage.
 
+Automatic recovery and cancelled play requests stay silent. A native media
+network error gets one reload at the previous position. Only actual playback
+resets this allowance. A failed lookahead must not interrupt buffered audio.
+If playback stops and requires manual selection, the player shows a single
+English retry instruction. Autoplay restrictions prompt the user to tap Play.
+The player keeps decoder and authorization diagnostics out of these notices.
+Selecting a track or resuming playback clears the notice.
+
 Each HTTP attempt aborts after 30 seconds without headers or without progress
 on an outstanding body read. The timer stops between reads, including during
 MSE backpressure. A manual selection cancels the entire old transfer, its
@@ -128,6 +136,12 @@ The silent fixture serves real MPEG frames and accelerates time by seeking
 inside decoded ranges. It exercises a reset and eight-second outage, a hung
 body through buffer exhaustion, thirty selections and manual startup.
 It does not reproduce a public network or real-time listening.
+
+Run `--silent --native-reconnect` to fail a range request after a seek and
+verify silent recovery at the requested position. Run `--silent --native-failure`
+to fail the reload as well, then verify one retry instruction and successful
+manual selection. The fixture records notice text throughout the run so a
+transient failure immediately cleared by playback still fails the test.
 
 Use `--silent --sealed` to exercise the compiled Service Worker over two
 loopback HTTPS origins. The fixture requires OpenSSL on PATH or `--openssl

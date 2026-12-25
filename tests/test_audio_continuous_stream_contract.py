@@ -121,7 +121,7 @@ class AudioContinuousStreamContractTests(unittest.TestCase):
     def test_only_mp3_is_auto_continuous_and_other_audio_is_visible_as_skipped(self):
         self.assertIn("mediaPath(media).endsWith('.mp3')", self.core)
         self.assertIn("连续流不兼容 · 自动续播跳过", self.core)
-        self.assertIn("该曲目仅支持单曲播放，自动续播将跳过", self.core)
+        self.assertIn("Single-track playback only. This track will be skipped in continuous playback.", self.core)
         self.assertIn("continuous-stream-warning", self.audio_page)
 
     def test_continuous_stream_has_bounded_track_window_and_no_server_cache_contract(self):
