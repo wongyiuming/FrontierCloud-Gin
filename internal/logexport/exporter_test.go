@@ -29,7 +29,7 @@ func TestExporterConfiguration(t *testing.T) {
 	} {
 		e, err := Start(endpoint, dir, "", "master", "", slog.Default())
 		if e != nil {
-			e.Close()
+			e.Close(nil)
 		}
 		if e != nil || err == nil || strings.Contains(err.Error(), "private") {
 			t.Error("unsafe endpoint accepted or disclosed")
@@ -114,7 +114,7 @@ func testReceiver(t *testing.T, handle http.HandlerFunc) *Exporter {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.Close()
+	e.Close(nil)
 	client := *e.client
 	client.Transport = server.Client().Transport
 	return &Exporter{endpoint: e.endpoint, headers: e.headers, role: e.role, client: &client, local: e.local,
@@ -214,9 +214,37 @@ func TestExporterQueueAndShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	e.cancel = cancel
 	go e.run(ctx)
-	e.Close()
-	e.Close()
+	e.Close(nil)
+	e.Close(nil)
 	if len(e.queue) != 0 || calls.Load() != 4 || delivered.Load() != 255 {
 		t.Fatalf("shutdown left %d queued, sent %d records in %d batches", len(e.queue), delivered.Load(), calls.Load())
+	}
+}
+
+func TestExporterTerminalFailure(t *testing.T) {
+	var delivered atomic.Int32
+	e := testReceiver(t, func(w http.ResponseWriter, r *http.Request) {
+		records := receivedRecords(t, r)
+		if len(records) != 1 || records[0].Body.GetStringValue() != "FrontierCloud stopped" ||
+			records[0].SeverityNumber != logsv1.SeverityNumber_SEVERITY_NUMBER_ERROR {
+			t.Error("missing terminal error before shutdown")
+			return
+		}
+		for _, field := range records[0].Attributes {
+			if field.Key == "error.type" && field.Value.GetStringValue() == "permission" {
+				delivered.Add(1)
+			}
+		}
+		if strings.Contains(records[0].String(), "private-path") {
+			t.Error("raw terminal error escaped")
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	e.cancel = cancel
+	go e.run(ctx)
+	e.Close(&os.PathError{Op: "open", Path: "private-path", Err: os.ErrPermission})
+	e.Close(os.ErrPermission)
+	if delivered.Load() != 1 {
+		t.Fatal("expected one classified error in the final batch")
 	}
 }

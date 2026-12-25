@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/logsafe"
 )
 
 const batchSize = 64
@@ -62,8 +64,14 @@ func (e *Exporter) Emit(event Event) {
 	}
 }
 
-func (e *Exporter) Close() {
+func (e *Exporter) Close(cause error) {
 	e.closeOnce.Do(func() {
+		// main logs the error locally after serve returns. Queue only its
+		// safe classification before the worker drains its last batch.
+		if cause != nil && e.local.Enabled(context.Background(), slog.LevelError) {
+			e.Emit(Event{Time: time.Now(), Component: "web", Level: slog.LevelError,
+				Message: "FrontierCloud stopped", ErrorType: logsafe.ErrorType(cause)})
+		}
 		close(e.stop)
 		timer := time.AfterFunc(2*time.Second, e.cancel)
 		<-e.done

@@ -133,7 +133,7 @@ func command(arguments []string) error {
 	}
 }
 
-func serve() error {
+func serve() (serveErr error) {
 	settings, err := config.Load()
 	if err != nil {
 		return err
@@ -211,10 +211,12 @@ func serve() error {
 	if exportErr != nil {
 		slog.Warn("OTLP log export disabled", "reason", exportErr.Error())
 	} else if exporter != nil {
-		defer exporter.Close()
 		local := slog.Default()
 		slog.SetDefault(slog.New(logexport.Handler(logging, exporter.Emit)))
-		defer slog.SetDefault(local)
+		defer func() {
+			slog.SetDefault(local)
+			exporter.Close(serveErr)
+		}()
 	}
 	if err := identity.CheckNativeRuntime(initialization, settings.DataRoot); err != nil {
 		return err
