@@ -85,6 +85,7 @@ def main():
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--fixtures', required=True)
     parser.add_argument('--output', required=True)
+    parser.add_argument('--require-direct', action='store_true')
     args = parser.parse_args()
     if args.base_url != 'https://business.fixture.test':
         raise SystemExit('Only a fresh loopback HTTPS fixture is allowed')
@@ -415,6 +416,8 @@ def main():
         assert context.request.get(base + '/api/v1/media/admin/storage-pool', max_redirects=0).status in (401, 403)
         assert karaoke.locator('#upload').is_disabled()
         destinations = karaoke.evaluate("recordingDestinations()")
+        if args.require_direct:
+            assert destinations, 'paired Direct recording destination missing'
         if not destinations:
             # Only a paired Direct storage follower can accept sealed recordings.
             # A fresh single-Master fixture must never fall back to local plaintext.

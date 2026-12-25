@@ -251,6 +251,7 @@ PY
   relay=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["relay"][1]["member_id"])' "$work/fleet-public.json")
   run_browser tests/encrypted_queue_browser.py --base-url "$base" --site relay --member-id "$relay" \
     --audio "$work/crypto/encrypted-fixture/02-second.mp3" --output "$work/crypto-results/relay-queue"
+  run_browser tests/media_crypto_browser.py --base-url "$base" --fixtures "$work/crypto" --output "$work/crypto-results" --require-direct
 elif [[ "${FRONTIERCLOUD_TEST_ADMIN_PRIORITY:-}" == 1 ]]; then
   run_browser tests/admin_priority_browser.py --base-url "$base" --fixtures "$work/crypto"
 elif [[ "${FRONTIERCLOUD_TEST_AUDIO_QUEUE:-}" == 1 ]]; then

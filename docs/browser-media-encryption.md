@@ -203,6 +203,10 @@ Cancel and delete retain consumed IDs as tombstones.
 
 History replay obtains the snapshot key only for the current authenticated
 recording owner, reusing the existing fixed-lifetime browser authorization.
+For a sealed personal recording download the authorized tab fetches the
+worker response itself, checks the full length, and saves a temporary Blob.
+This keeps the worker's client check in effect. Saving requires browser
+space for the complete file. The object URL is revoked after handoff.
 It remains available after the original lyric is renamed or deleted. Guest
 recordings keep encrypted-source lyric entries only in browser memory until
 account save; their audio preview and download do not embed plaintext lyrics.

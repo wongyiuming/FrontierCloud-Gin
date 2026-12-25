@@ -57,6 +57,8 @@ Keep the binary outside the tree. Rebuild it for every candidate.
   a deliberate stop must obtain a grant before the selected owner restarts.
   Recovery must retain the original page, transport and owner. This is a
   same-revision recreation. It does not establish cross-version compatibility.
+  The same fleet must offer a Direct recording destination. Verify account
+  upload, replay and downloaded recording contents after deleting the lyric.
 - The long-audio case uploads two silent 320 kb/s MP3 files larger than
   32 MiB. It seeks only inside appended audio and checks retained ranges,
   pruning and automatic transitions. Neither complete retention nor
