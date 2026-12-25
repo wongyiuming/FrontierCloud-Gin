@@ -1312,7 +1312,11 @@ function selectMedia(index) {
     const media = currentMediaList?.[index];
     if (media?.encryption || media?.encrypted || media?.native_source) {
         const mediaCrypto = window.FrontierMediaCrypto;
-        if (index !== currentIndex || !art || art.video?.error || mediaCrypto?.failureFor?.(media.url)) {
+        // Selecting healthy prefetched audio must not discard its grant. A
+        // genuine retry still clears the matching fault, even after switching away.
+        const sealedAudio = media.type === 'audio' && media.encryption && media.source_identity_version === 1;
+        if (mediaCrypto?.failureFor?.(media.url) || (index === currentIndex && art?.video?.error)
+            || (!sealedAudio && (index !== currentIndex || !art))) {
             mediaCrypto?.resetFault(media.media_path || media.path);
         }
     }

@@ -1741,6 +1741,37 @@ assert.equal(vm.runInContext('cipherBytes', worker), 0);
         page.fetch = originalPageFetch;
     }
 
+    // The second song is cold after expiry. Hold the owner response until
+    // playback has joined the preload and the page drops its background work.
+    const beforeOverlap = cipherRequests.length;
+    let ownerStarted, releaseOwner;
+    const ownerPending = new Promise(resolve => { ownerStarted = resolve; });
+    const ownerReady = new Promise(resolve => { releaseOwner = resolve; });
+    worker.fetch = async (url, init) => {
+        const response = await originalFetch(url, init);
+        ownerStarted();
+        await ownerReady;
+        init.signal.throwIfAborted();
+        return response;
+    };
+    try {
+        page.FrontierMediaCrypto.preloadAudio(playlist[1]);
+        await ownerPending;
+        const playback = (await workerFetch(playlist[1].url, firstByte)).arrayBuffer();
+        await new Promise(setImmediate);
+        page.FrontierMediaCrypto.preloadAudio();
+        releaseOwner();
+        assert.deepEqual(new Uint8Array(await playback), Uint8Array.of(2),
+            'cancelling preload must not cancel a foreground reader of the same chunk');
+        await backgroundRead;
+        assert.deepEqual(cipherRequests.slice(beforeOverlap).map(request => request.range),
+            [`bytes=0-${common.CHUNK_SIZE + common.TAG_SIZE - 1}`],
+            'concurrent preload and playback share one authenticated owner range');
+    } finally {
+        releaseOwner();
+        worker.fetch = originalFetch;
+    }
+
     // At 32 MiB of plaintext the authentication tags alone put the song
     // above the budget. Only the rolling player should issue range requests.
     const media_path = 'private/large.mp3';
@@ -1782,6 +1813,124 @@ await assert.rejects(corruptResponse.arrayBuffer(), 'corrupted v5 ciphertext nev
 assert.equal(cipherRequests.length, beforeCorruptRead + 1);
 assert.equal(cipherRequests.at(-1).range, `bytes=0-${corruptOpaque.meta.ciphertext_size - 1}`);
 assert.equal((await workerFetch(corruptCatalog[0].url)).status, 422, 'corrupt chunk is a fatal integrity failure');
+
+// Only the owning public audio player may use an unexpired grant for a
+// prefetched sealed chunk. The header alone grants no access.
+{
+    const media_path = 'music/warm-selection.mp3';
+    const alias = '9'.repeat(64);
+    const record = await prepare(Uint8Array.of(73, 74), media_path,
+        'https://owner.example/internal/v1/opaque-media/' + alias);
+    record.sourceHeaders = {'X-Media-Capability': 'payload.signature'};
+    record.sourceTransport = 'Direct';
+    record.sourceOrigin = 'https://owner.example';
+    record.opaqueMedia = {resource_id: plainResource, object_id: plainObject, alias};
+    const song = {media_path, type: 'audio', native_source: true, source_identity_version: 1,
+        resource_id: plainResource, object_id: plainObject, size_bytes: record.meta.ciphertext_size, encryption: record.meta};
+    const ordinary = {headers: {Range: 'bytes=0-0'}};
+    const playback = {headers: {...ordinary.headers, 'X-Fc-Audio-Playback': '1'}};
+    const keys = () => calls.filter(call => call.url.endsWith('/key') && call.body.file_path === media_path).length;
+    async function read(options = playback, id = client.id) {
+        const result = await workerFetch(song.url, options, id);
+        if (!result.ok) throw Object.assign(new Error(await result.text()), {status: result.status});
+        assert.equal(result.status, 206);
+        return new Uint8Array(await result.arrayBuffer());
+    }
+
+    await page.FrontierMediaCrypto.prepareCatalog([song]);
+    assert.deepEqual(await read(ordinary), Uint8Array.of(73));
+    const adminKeys = keys();
+    keyStatus = 403;
+    await assert.rejects(read(), error => error.status === 403, 'an Admin page must reauthorize even with the playback header');
+    assert.equal(keys(), adminKeys + 1);
+    keyStatus = 0;
+
+    const audioPage = {...page, document: {getElementById: () => null}, location: new URL('https://cloud.example/audio/')};
+    audioPage.window = audioPage;
+    vm.createContext(audioPage);
+    vm.runInContext(source('media-crypto.js'), audioPage);
+    const audio = audioPage.FrontierMediaCrypto;
+    song.type = 'video';
+    await audio.prepareCatalog([song]);
+    assert.deepEqual(await read(ordinary), Uint8Array.of(73));
+    keyStatus = 403;
+    await assert.rejects(read(), error => error.status === 403, 'a non-audio entry cannot opt in with a request header');
+    keyStatus = 0;
+    song.type = 'audio';
+    await audio.prepareCatalog([song]);
+    audio.preloadAudio(song);
+    await backgroundRead;
+    const warmReads = cipherRequests.length, warmCalls = calls.length;
+    keyStatus = cipherStatus = 503;
+    assert.deepEqual(await read(), Uint8Array.of(73), 'warm selection must play while both Master and owner are unreachable');
+    assert.equal(calls.length, warmCalls, 'warm selection must not contact the Master');
+    assert.equal(cipherRequests.length, warmReads, 'warm selection must not contact the owner');
+    const download = await workerFetch(song.url + '&download=1', playback);
+    await assert.rejects(download.arrayBuffer(), error => error.status === 503,
+        'a download must obtain a fresh decision even on the playback page');
+
+    // The Direct grant lasts 120 seconds, less than the five-minute ciphertext lifetime.
+    advance(119000);
+    const beforeExpiry = keys();
+    assert.deepEqual(await read(), Uint8Array.of(73), 'the last second of a live grant can still serve cached audio');
+    audio.preloadAudio(song);
+    await backgroundRead;
+    assert.equal(keys(), beforeExpiry);
+    advance(1000);
+    await assert.rejects(read(), error => error.status === 503, 'expired grants cannot play cached ciphertext offline');
+    assert(keys() > beforeExpiry, 'expiry must contact the Master');
+    keyStatus = 0;
+    assert.deepEqual(await read(), Uint8Array.of(73));
+    assert.equal(cipherRequests.length, warmReads, 'renewal reuses authenticated ciphertext while the owner is offline');
+
+    // Refusal during early renewal happens before an ordinary stream is
+    // created. It must invalidate even a previously opened playback stream.
+    const liveResponse = await workerFetch(song.url, playback);
+    advance(115000);
+    keyStatus = 403;
+    await assert.rejects(read(ordinary), error => error.status === 403);
+    await assert.rejects(read(), error => [403, 422].includes(error.status));
+    await assert.rejects(liveResponse.arrayBuffer());
+    audio.resetFault(media_path);
+    keyStatus = 0;
+    assert.deepEqual(await read(), Uint8Array.of(73));
+
+    const renewedKeys = keys();
+    keyStatus = 503;
+    await assert.rejects(read(ordinary), error => error.status === 503, 'ordinary reads still require fresh authorization');
+    assert.equal(keys(), renewedKeys + 1);
+    await assert.rejects(read(playback, 'other-tab'), error => [403, 503].includes(error.status),
+        'a different client must never reuse the audio grant for offline playback');
+    keyStatus = 403;
+    await assert.rejects(read(ordinary), error => error.status === 403);
+    await assert.rejects(read(), error => [403, 422].includes(error.status), 'a denied grant cannot be reused for playback');
+    audio.resetFault(media_path);
+    const resetKeys = keys();
+    await assert.rejects(read(), error => error.status === 403);
+    assert(keys() > resetKeys, 'manual fault reset must obtain a new authorization');
+
+    keyStatus = cipherStatus = 0;
+    assert.deepEqual(await read(), Uint8Array.of(73));
+    // A Master restart invalidates the page handshake. Propagate the denial,
+    // then obtain a new session on explicit selection.
+    const handshakes = () => calls.filter(call => call.url.endsWith('/session')).length;
+    const previousSessions = handshakes();
+    keyStatus = 401;
+    await assert.rejects(read(ordinary), error => error.status === 401);
+    keyStatus = 0;
+    audio.resetFault(media_path);
+    assert.deepEqual(await read(), Uint8Array.of(73));
+    assert.equal(handshakes(), previousSessions + 1, 'do not reuse a refused session');
+    const oldStream = await workerFetch(song.url, playback);
+    const previousKeys = keys();
+    song.object_id = 'd'.repeat(64);
+    await audio.prepareCatalog([song]);
+    await assert.rejects(oldStream.arrayBuffer(), 'a superseded stream must not release cached audio');
+    keyStatus = 403;
+    await assert.rejects(read(), error => error.status === 403, 'same path and file ID cannot hide a changed object');
+    assert(keys() > previousKeys, 'changed resource must obtain a new authorization');
+    keyStatus = 0;
+}
 
 const personalPage = {...page, document: {getElementById: () => null}, location: new URL('https://cloud.example/karaoke/')};
 personalPage.window = personalPage;

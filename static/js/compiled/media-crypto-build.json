@@ -58,17 +58,17 @@
     },
     {
       "file": "media-crypto.js",
-      "source_sha256": "bc609d40d3905b2cb8fe02beb3d8ad2c25d54a8c01d0803fa565b1736ddfd286",
-      "compiled_sha256": "8637946bda6af0f571df8c9ec1561a77503f0b3bf7fe9c90d149534aab0789a3",
-      "source_bytes": 62287,
-      "compiled_bytes": 65212
+      "source_sha256": "ef2f1f08bfca715c933c0f222a546e4923d1e4898d22c184623a032f1b00a539",
+      "compiled_sha256": "7d4cf9073fdda6b26506d148c97bddceb033b9df77268716ddc170a6e9d8808b",
+      "source_bytes": 63368,
+      "compiled_bytes": 65621
     },
     {
       "file": "media-crypto-sw.js",
-      "source_sha256": "d8ca7fe47ed610174128e1cabee5130c83bfb1d783aa48a5e6fb9e8932a21125",
-      "compiled_sha256": "1f28918532f4dbec5bfbadb65ce2e768779214251c0b77bfc4f34988b8c8ca57",
-      "source_bytes": 46907,
-      "compiled_bytes": 52328
+      "source_sha256": "a0e0e7fa187604d580ccce861b4a6fa512d3702feb22ce2b1afca1289f909c71",
+      "compiled_sha256": "5a005fe67dba3907b0ccbb66617481b7ea9a7fb89e6beace3ec4f2f6818d4329",
+      "source_bytes": 50864,
+      "compiled_bytes": 56290
     }
   ]
 }

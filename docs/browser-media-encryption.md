@@ -120,8 +120,8 @@ capability remain available when an otherwise paired storage owner is
 offline. Direct uses only the confirmed HTTPS origin. A new advertisement,
 revocation or policy change invalidates the old binding. Policy application
 still verifies the reader. Reissuing a playback grant sends no probe to the
-owner. Only a cache miss needs an actual ciphertext read. This behavior does
-not promise access when the Master or the active public ingress is down.
+owner. Issuing or renewing a grant requires a reachable Master. A cache miss
+also requires a ciphertext read over the authorized transport.
 
 Admin downloads decrypt in the browser. The sealed download plan binds each
 file to its identity and snapshot and allows up to 5000 files. Folder downloads
@@ -143,14 +143,31 @@ the download path; all-plaintext selections retain the existing uncapped ZIP
 path, including directories larger than that browser limit. Invalid metadata
 or a later encrypted entry cannot trigger plaintext fallback.
 
-Plaintext is not cached by the worker. Authenticated ciphertext chunks may be
-reused from a worker-memory cache bounded to 32 MiB and five minutes, with LRU
-eviction. This cache contains no keys, plaintext, credentials or signed URLs.
-It does not bypass page capabilities, current grants or per-read AES-GCM
-verification. Before every cached chunk, the page requests a fresh server key
-decision with the expected file ID. Deleted, replaced and unauthorized sources
-fail closed even while their earlier envelope is still live. Pages without the
-revalidation acknowledgement fall back to normal authenticated source reads.
+The worker keeps authenticated ciphertext in memory only, with LRU eviction,
+a 32 MiB total limit and a five-minute lifetime per chunk. It writes no playback
+cache to disk. The cache contains no keys, plaintext, credentials or signed
+URLs. Each read still requires a page capability, a valid grant and AES-GCM
+verification before any plaintext is delivered.
+
+The public MSE player marks its virtual sealed audio requests with
+`X-Fc-Audio-Playback: 1`. This signals playback intent and grants no access.
+Only the client that owns the page capability may play a cached chunk locally
+under a still-valid grant for the same resource and encryption descriptor.
+This includes a manual switch to a prefetched song. Neither the Master nor
+the owner is contacted for that hit. Concurrent playback and prefetch reads
+of the same chunk under the same authorization share one in-flight request.
+
+Local hits can use the grant until its deadline. A network read retains the
+ten-second renewal margin. Expiry, known invalidation or a changed identity
+requires fresh authorization. If the Master rejects the public browser
+session with HTTP 401, the page discards that session and its grants.
+Selecting the track again requires a new handshake.
+The server can revoke access before the page learns of the change. Until the
+page learns of it or the grant expires, eligible cached audio can still play.
+Other clients, ordinary reads, downloads and non-audio content gain no such
+exception. Ordinary cached reads still require a fresh server decision for
+the expected file ID. Pages without the revalidation acknowledgement fall
+back to normal authenticated source reads.
 
 For sealed MP3 playback, the first successful append starts a sequential
 background read. The current song has priority. The next compatible song
@@ -159,12 +176,12 @@ current ciphertext alone exceeds 32 MiB the ordinary rolling reader takes
 over. Hits update eviction order without extending the five-minute lifetime
 of a chunk. Switching tracks, invalidating a descriptor or leaving the page
 cancels outstanding prefetch. Loss of the worker or expiry can require new
-source reads. Offline owner playback still needs a reachable Master.
+source reads.
 
 In the sealed catalog, Admin directory hiding commits the discovery rule
 before success. The default listing omits hidden descendants. An exact media
-address still requires a valid session, current placement and fresh key
-decision. Hiding a directory is not access revocation. Lyrics and recordings
+address still requires a valid session and an authorized placement. Hiding
+a directory is not access revocation. Lyrics and recordings
 retain their separate authorization rules. Previously issued Direct bearer
 grants expire on their original deadlines. Restoring a
 directory clears its explicit rule and supported descendant directory rules

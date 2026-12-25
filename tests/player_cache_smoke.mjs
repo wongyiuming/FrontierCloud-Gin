@@ -192,6 +192,12 @@ for (const failure of ['network', 'status', 'truncated']) {
     assert.deepEqual(faults, ['music/b.mp3'], 'reselecting a healthy active song keeps its pending authorization');
     p.run('art.video = {error:{code: 2}}; selectMedia(1)');
     assert.deepEqual(faults, ['music/b.mp3', 'music/b.mp3'], 'retry clears the active song authorization after a real playback error');
+    faults.length = 0;
+    p.run('nativeEntries.forEach(item => Object.assign(item, {source_identity_version:1, encryption:{version:1}})); selectMedia(0)');
+    assert.deepEqual(faults, [], 'a previous decoder error must not discard the healthy target grant');
+    p.context.window.FrontierMediaCrypto.failureFor = url => url === '/controlled/b' ? 'retry' : null;
+    p.run('art.video.error = null; selectMedia(1)');
+    assert.deepEqual(faults, ['music/b.mp3'], 'manual retry clears the target fault even from another track');
 }
 
 for (const mode of ['native', 'encrypted']) {

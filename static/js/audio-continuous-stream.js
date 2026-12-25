@@ -577,7 +577,12 @@
 
             let response;
             try {
-                const headers = seek?.rangeStart > 0 ? {Range: `bytes=${seek.rangeStart}-`} : undefined;
+                let headers = seek?.rangeStart > 0 ? {Range: `bytes=${seek.rangeStart}-`} : undefined;
+                // This hint stays on the virtual request. The worker decides
+                // whether the owning page still has a matching audio grant.
+                if (media.encryption && media.source_identity_version === 1 && media.url.startsWith('/__fc_media/')) {
+                    headers = {...headers, 'X-Fc-Audio-Playback': '1'};
+                }
                 response = await fetch(media.url, {
                     credentials: 'same-origin', headers, signal: this.fetchController.signal,
                 });
