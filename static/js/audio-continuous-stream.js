@@ -828,10 +828,14 @@
                     if (session !== this || this.closed) return;
                     if (!video.error) {
                         if (video.readyState >= 3) return;
-                        // Seeking within a playable range also emits waiting.
-                        const ranges = video.buffered;
-                        for (let i = 0; i < ranges?.length; i++) {
-                            if (ranges.start(i) <= video.currentTime && video.currentTime + BOUNDARY_EPSILON < ranges.end(i)) return;
+                        // Initial append and buffered seeks can temporarily drop
+                        // below HAVE_CURRENT_DATA. A stalled decoder with only
+                        // the current frame may still report a buffered tail.
+                        if (video.seeking || video.readyState < 2) {
+                            const ranges = video.buffered;
+                            for (let i = 0; i < ranges?.length; i++) {
+                                if (ranges.start(i) <= video.currentTime && video.currentTime < ranges.end(i)) return;
+                            }
                         }
                     }
                     art.showPlaybackStop();

@@ -45,6 +45,12 @@ const corrupt = process.argv.includes('--corrupt');
 const nativeFailure = process.argv.includes('--native-failure');
 const nativeReconnect = process.argv.includes('--native-reconnect');
 const native = nativeReconnect || nativeFailure;
+const lookaheadFailure = process.argv.includes('--lookahead-failure');
+let denyLookahead = lookaheadFailure;
+if (lookaheadFailure) {
+    assert(silent && !(native || sealed || rapid || manual || disconnect || stall || baseline || noPrune),
+        'Use --silent --lookahead-failure alone');
+}
 let keepOffline = nativeFailure;
 let rejectedRanges = 0;
 if (native) {
@@ -99,6 +105,10 @@ server.on('request', (req,res) => {
         const size = silent ? silence[id].length : fs.statSync(file).size;
         const start = Number(/^bytes=(\d+)-$/.exec(req.headers.range || '')?.[1] || 0);
         requests.push({id,start});
+        if (denyLookahead && id === '08') {
+            res.writeHead(403).end();
+            return;
+        }
         // Keep the initial request open with enough real MP3 frames to start
         // playing. Seeking outside this prefix forces a native range request.
         if (native && id === '07' && requests.length === 1) {
@@ -176,7 +186,8 @@ try {
     async function checkNotices() {
         const notices = await page.evaluate(() => window.playbackNotices);
         if (!baseline) {
-            assert.deepEqual(notices, corrupt || nativeFailure ? [retryNotice] : [], 'playback must recover without transient notices');
+            assert.deepEqual(notices, corrupt || nativeFailure || lookaheadFailure ? [retryNotice] : [],
+                'playback must recover without transient notices');
             assert(await page.locator('.art-notice').evaluate(node => node.hidden && !node.textContent),
                 'successful playback must clear any previous notice');
         }
@@ -211,7 +222,28 @@ try {
         await page.waitForFunction(() => currentIndex === 0 && art.video.currentTime > 0.05 && !art.video.paused);
     }
     await page.evaluate(() => { window.initialVideo = art.video; window.initialSource = art.video.currentSrc; });
-    if (native) {
+    if (lookaheadFailure) {
+        await page.waitForFunction(() => art.video.buffered.length && art.video.buffered.end(0) > 20);
+        await page.evaluate(() => { art.currentTime = 18; });
+        await page.waitForFunction(() => window.frontierCloudContinuousAudio.status().pipeline_error);
+        for (const target of [5, 30, 2, 34, 37.5]) {
+            await page.evaluate(time => { art.currentTime = time; }, target);
+            await page.waitForFunction(time => !art.video.seeking && art.video.readyState >= 3 &&
+                art.video.currentTime >= time && art.video.currentTime < time + 1, target);
+        }
+        assert.deepEqual(await page.evaluate(() => window.playbackNotices), [], 'buffered seeks must stay silent');
+        await page.waitForFunction(() => window.playbackNotices.length > 0);
+        const stopped = await page.evaluate(() => ({time: art.video.currentTime, ready: art.video.readyState,
+            index: currentIndex, notice: art.notice.show}));
+        assert(stopped.time > 38 && stopped.ready < 3 && stopped.index === 0);
+        assert.equal(stopped.notice, retryNotice);
+        denyLookahead = false;
+        await page.evaluate(() => selectMedia(1));
+        await page.waitForFunction(() => currentIndex === 1 && art.video.currentTime > 0.05 && !art.video.paused);
+        assert.deepEqual(errors.filter(value => !value.includes('audio pipeline held') &&
+            !/^Failed to load resource:.*403/.test(value)), []);
+        console.log(JSON.stringify({lookaheadFailure, stopped, notices:await checkNotices()}));
+    } else if (native) {
         await page.waitForFunction(() => art.video.currentTime > 1 && !art.video.paused);
         await page.evaluate(() => {
             window.nativeEvents = [];

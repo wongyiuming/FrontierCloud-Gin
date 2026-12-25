@@ -388,7 +388,8 @@ for (const switched of [false, true]) {
     video.dispatchEvent(new Event('waiting'));
     assert.deepEqual(stops, [], 'a seek within buffered audio temporarily lowers readyState');
     if (switched) candidate.stop();
-    Object.assign(video, {currentTime: 42, seeking: false, readyState: 2});
+    // Chromium can exhaust the decoder while the range still contains a tail.
+    Object.assign(video, {currentTime: 41.88, seeking: false, readyState: 2});
     video.dispatchEvent(new Event('waiting'));
     assert.deepEqual(stops, switched ? [] : [[]]);
     if (!switched) candidate.stop();

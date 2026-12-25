@@ -143,6 +143,12 @@ to fail the reload as well, then verify one retry instruction and successful
 manual selection. The fixture records notice text throughout the run so a
 transient failure immediately cleared by playback still fails the test.
 
+Use `--silent --lookahead-failure` to deny the next track while the current
+track is buffered. Seeking inside the buffer must stay silent. Exhaustion
+must produce one retry instruction even if the time range still includes a
+short undecodable tail. Re-enabling reads and selecting the track must resume
+playback and clear the instruction.
+
 Use `--silent --sealed` to exercise the compiled Service Worker over two
 loopback HTTPS origins. The fixture requires OpenSSL on PATH or `--openssl
 <path>`. It pins an ephemeral test certificate and serves encrypted silent
