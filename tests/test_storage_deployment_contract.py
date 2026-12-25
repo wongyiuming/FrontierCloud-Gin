@@ -38,10 +38,12 @@ class StorageDeploymentContract(unittest.TestCase):
         self.assertIn("requireCertificateVolumes()", code)
         self.assertNotIn('"os/exec"', code)
 
-    def test_native_http_fixture_uses_the_new_repository_release_pair(self):
+    def test_native_http_fixture_uses_the_current_runtime_initializers(self):
         text = (ROOT / "tests/test_gin_http.py").read_text(encoding="utf-8")
-        self.assertIn('RELEASE_BRANCH="main", RELEASE_SOURCE_BRANCH="dev"', text)
-        self.assertNotIn('RELEASE_BRANCH="gin_main"', text)
+        self.assertIn('for command in ("init-secrets", "init-media"):', text)
+        self.assertNotIn('"migrate"', text)
+        self.assertNotIn('RELEASE_BRANCH=', text)
+        self.assertNotIn('RELEASE_SOURCE_BRANCH=', text)
 
     def test_appliance_limits_resident_services_and_isolates_host_monitor(self):
         text = (ROOT / "docker-compose.storage.yaml").read_text(encoding="utf-8")
