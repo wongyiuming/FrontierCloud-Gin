@@ -366,8 +366,11 @@ the complete contract. Public HTML has a fresh script CSP nonce bound to trusted
 template source before user substitutions. Inline event attributes and eval are
 forbidden; player DOM listeners, HTTPS direct storage and blob playback remain
 supported. Only Karaoke and rendered audio/video players may request same-origin
-microphone access. The experimental player listens for one command per explicit
-activation and sends no voice input to FrontierCloud. Nginx preserves one CSP
+microphone access. Both players offer one command per explicit activation.
+The audio player also supports opt-in continuous driving commands. A saved
+opt-in and a current microphone grant are both required for automatic startup.
+Leaving the player releases recognition. No voice input goes to FrontierCloud.
+Nginx preserves one CSP
 and protects maintenance/errors; direct Go storage has its own restrictive
 headers. TLS servers share a TLS 1.2/1.3 AEAD policy and negotiate HTTP/2.
 See docs/public-security-baseline.md for verified scope, explicit compatibility

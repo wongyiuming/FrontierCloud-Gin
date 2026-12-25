@@ -20,7 +20,8 @@
         hideLyrics: ['关闭歌词', '退出歌词', '退出全屏歌词', '返回播放器'],
         showList: ['打开歌单', '展开队列', '显示歌单', '打开播放列表', '显示播放列表'],
         hideList: ['收起歌单', '收起队列', '隐藏歌单', '关闭播放列表', '收起播放列表'],
-        cancel: ['取消', '算了', '取消指令', '关闭语音', '停止聆听'],
+        cancel: ['取消', '算了', '取消指令'],
+        stopVoice: ['关闭语音', '停止聆听', '退出驾驶模式', '关闭驾驶语音', '关闭麦克风', '停止语音控制'],
     };
     const commands = new Map();
     for (const [action, words] of Object.entries(phrases)) {
@@ -79,7 +80,8 @@
             document.querySelector('a.back-btn').click();
             return '正在返回分类…';
         }
-        if (action === 'cancel') {
+        if (action === 'cancel' || action === 'stopVoice') {
+            if (action === 'stopVoice') driving?.disable();
             dialog.close();
             return '';
         }
@@ -208,26 +210,29 @@
     }
 
     let sequence = 0;
-    async function run(text) {
+    async function run(text, feedback) {
         stop('');
         const id = ++sequence;
         const command = parse(text);
         if (!command) {
-            status.textContent = '没听懂，请试试下方指令';
+            if (!feedback) status.textContent = '没听懂，请试试下方指令';
             return;
         }
+        let message;
         try {
-            const message = await execute(command);
-            if (id === sequence) status.textContent = message;
+            message = await execute(command);
         } catch (error) {
-            if (id === sequence) status.textContent = error.name === 'NotAllowedError'
+            message = error.name === 'NotAllowedError'
                 ? '浏览器阻止了播放，请点播放键继续' : '暂时无法执行，请重试';
         }
+        if (id !== sequence) return;
+        if (feedback) feedback(message);
+        if (dialog.open) status.textContent = message;
     }
 
     listen.addEventListener('click', () => {
         if (active) return stop('已取消聆听');
-        if (unavailable || document.hidden || !dialog.open) return;
+        if (unavailable || listen.disabled || document.hidden || !dialog.open) return;
         sequence++;
         try {
             const recognition = new Recognition();
@@ -281,6 +286,222 @@
             status.textContent = '无法启动语音识别，请输入文字';
         }
     });
+
+    // The driving session belongs to the audio page, never to the one-shot dialog.
+    const driving = PLAYER_KIND === 'audio' ? installDrivingVoice() : null;
+    function installDrivingVoice() {
+        const row = document.createElement('div');
+        row.className = 'voice-drive-row';
+        row.innerHTML = `
+            <button id="voiceDrive" type="button" aria-pressed="false" aria-describedby="voiceDriveStatus">
+                ${mic}<span>开启驾驶语音</span>
+            </button>
+            <p id="voiceDriveStatus" role="status" aria-live="polite"></p>`;
+        controls.insertAdjacentElement('afterend', row);
+        const drive = row.querySelector('#voiceDrive');
+        const notice = row.querySelector('#voiceDriveStatus');
+        const off = document.createElement('button');
+        off.id = 'voiceDriveStop';
+        off.type = 'button';
+        off.textContent = '关闭驾驶语音';
+        off.hidden = true;
+        document.body.append(off);
+
+        const preference = 'fc.drivingVoice.enabled.v1';
+        const hint = '停车时开启，记住选择并持续聆听。浏览器可能联网识别。';
+        const ready = '正在听 · 直接说“下一首”或“关闭语音”';
+        let enabled = false, current = null, nextStart = null, releaseLock = null;
+        let generation = 0, failures = 0, lastWords = '', lastAt = 0, suspended = false;
+        drive.disabled = Boolean(unavailable);
+        notice.textContent = unavailable || hint;
+        if (unavailable) drive.querySelector('span').textContent = '驾驶语音不可用';
+
+        function remember(on) {
+            try {
+                if (on) window.localStorage.setItem(preference, '1');
+                else window.localStorage.removeItem(preference);
+            } catch (_) { /* Private browsing can limit the preference to this page. */ }
+        }
+
+        function display(on, message) {
+            enabled = on;
+            off.hidden = !on;
+            drive.setAttribute('aria-pressed', String(on));
+            drive.querySelector('span').textContent = on ? '关闭驾驶语音' : '开启驾驶语音';
+            listen.disabled = on || Boolean(unavailable);
+            notice.textContent = message;
+        }
+
+        function abortSession() {
+            const old = current;
+            current = null;
+            if (old) {
+                try { old.abort(); } catch (_) { /* Already disconnected. */ }
+            }
+        }
+
+        function disable(message = hint, forget = true) {
+            generation++;
+            suspended = false;
+            lastWords = '';
+            clearTimeout(nextStart);
+            nextStart = null;
+            abortSession();
+            releaseLock?.();
+            releaseLock = null;
+            if (forget) remember(false);
+            display(false, message);
+        }
+
+        function suspend() {
+            if (!enabled) return;
+            suspended = true;
+            clearTimeout(nextStart);
+            nextStart = null;
+            abortSession();
+            notice.textContent = '车机暂停了语音，返回播放器时将尝试恢复';
+        }
+
+        function retry(reason) {
+            abortSession();
+            // Short restarts and network failures must not create a busy retry loop.
+            failures = reason ? Math.min(failures + 1, 6) : 0;
+            const delay = Math.min(30000, 750 * 2 ** failures);
+            notice.textContent = reason || '继续聆听中…';
+            const id = generation;
+            nextStart = setTimeout(() => {
+                if (enabled && id === generation) begin();
+            }, delay);
+        }
+
+        function begin() {
+            clearTimeout(nextStart);
+            nextStart = null;
+            if (!enabled || current || suspended) return;
+            const id = generation;
+            try {
+                const micSession = new Recognition();
+                current = micSession;
+                const valid = () => current === micSession && enabled && id === generation;
+                micSession.lang = 'zh-CN';
+                micSession.continuous = true;
+                micSession.interimResults = false;
+                let consumed = 0;
+                const since = Date.now();
+                micSession.onstart = () => {
+                    if (!valid()) return;
+                    remember(true);
+                    notice.textContent = ready;
+                };
+                micSession.onresult = event => {
+                    if (!valid()) return;
+                    failures = 0;
+                    // Chromium sends the cumulative list, including old final results.
+                    for (let i = Math.max(consumed, event.resultIndex); i < event.results.length && valid(); i++) {
+                        const result = event.results[i];
+                        if (!result.isFinal) continue;
+                        consumed = i + 1;
+                        const raw = result[0]?.transcript;
+                        if (!raw || raw.length > 100) continue;
+                        const words = compact(raw).replace(/^(?:小云){1,2}[,。!！?？、]*/, '');
+                        if (!words || !parse(words)) continue;
+                        const now = Date.now();
+                        if (words === lastWords && now - lastAt < 1200) continue;
+                        lastWords = words;
+                        lastAt = now;
+                        void run(words, message => {
+                            if (enabled && generation === id) notice.textContent = message ? '正在听 · ' + message : ready;
+                        });
+                    }
+                };
+                micSession.onerror = event => {
+                    if (!valid()) return;
+                    if (document.hidden && event.error === 'not-allowed') return suspend();
+                    const fatal = {
+                        'not-allowed': '请停车后允许麦克风，再开启驾驶语音',
+                        'service-not-allowed': '车机禁用了语音识别服务',
+                        'language-not-supported': '车机不支持普通话识别',
+                        'bad-grammar': '车机无法启动普通话识别',
+                    }[event.error];
+                    if (fatal) return disable(fatal);
+                    if (event.error === 'no-speech' && Date.now() - since >= 3000) return retry();
+                    retry(event.error === 'network' ? '语音服务未连接，正在重试' : '聆听被中断，正在重试');
+                };
+                micSession.onend = () => {
+                    if (!valid()) return;
+                    current = null;
+                    retry(Date.now() - since < 3000 ? '聆听被中断，正在重试' : '');
+                };
+                micSession.start();
+            } catch (error) {
+                if (error.name === 'InvalidStateError') return retry('麦克风正忙，正在重试');
+                disable('无法启动语音服务，请停车后检查车机权限');
+            }
+        }
+
+        function enable() {
+            if (enabled || unavailable || document.hidden) return;
+            stop('');
+            const id = ++generation;
+            lastWords = '';
+            failures = 0;
+            display(true, '正在启动驾驶语音…');
+            // Avoid two restored tabs responding to the same utterance.
+            const locks = window.navigator?.locks;
+            if (!locks?.request) return begin();
+            locks.request(preference, {ifAvailable: true}, lock => {
+                if (!enabled || id !== generation) return;
+                if (!lock) return disable('另一个播放器正在使用驾驶语音', false);
+                return new Promise(resolve => {
+                    releaseLock = resolve;
+                    begin();
+                });
+            }).catch(() => {
+                if (id === generation) disable('浏览器无法独占驾驶语音');
+            });
+        }
+
+        async function restore() {
+            if (unavailable || (enabled && !suspended) || document.hidden) return;
+            const id = generation;
+            try {
+                if (window.localStorage.getItem(preference) !== '1') {
+                    if (suspended) disable();
+                    return;
+                }
+                const permission = await window.navigator.permissions.query({name: 'microphone'});
+                if (id !== generation || document.hidden || active || (dialog.open && !enabled)) return;
+                if (permission.state === 'granted') {
+                    if (!enabled) return enable();
+                    suspended = false;
+                    begin();
+                } else if (permission.state === 'denied') disable('麦克风已禁用');
+                else disable('请停车后重新授权麦克风');
+            } catch (_) {
+                if (suspended && id === generation) disable('请停车后重新开启驾驶语音');
+            }
+        }
+
+        function resume() {
+            if (document.hidden) return;
+            if (!enabled || suspended) return void restore();
+            if (nextStart !== null) begin();
+        }
+
+        drive.addEventListener('click', () => enabled ? disable() : enable());
+        off.addEventListener('click', () => disable());
+        window.addEventListener('storage', event => {
+            if ((event.key === preference || event.key === null) && !event.newValue) disable(hint, false);
+        });
+        window.addEventListener('pagehide', () => disable(hint, false));
+        window.addEventListener('pageshow', resume);
+        window.addEventListener('online', resume);
+        document.addEventListener('freeze', suspend);
+        document.addEventListener('resume', resume);
+        document.addEventListener('visibilitychange', resume);
+        void restore();
+        return {disable};
+    }
 
     const examples = PLAYER_KIND === 'audio'
         ? ['上一首', '下一首', '全屏歌词'] : ['上一个视频', '下一个视频'];

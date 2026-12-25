@@ -13,6 +13,9 @@ MICROPHONE = "(document.permissionsPolicy||document.featurePolicy).allowsFeature
 def check_player_commands(page, base):
     # Exercise real encrypted media and the production permission headers.
     # Only the recognition service is simulated, without any audio input.
+    def wait_for_track(index):
+        page.wait_for_function('index => currentIndex === index && !art.video.paused && art.currentTime > 0.1', arg=index)
+
     assert page.evaluate(MICROPHONE) is True
     assert page.evaluate('window.voiceSessions.length') == 0
     page.locator('.voice-launch').click()
@@ -24,7 +27,7 @@ def check_player_commands(page, base):
         recognizer.say('上一首');
     }""")
     assert page.evaluate('currentIndex === 0 && !art.video.muted && window.voiceSessions[0].aborted')
-    page.wait_for_function('() => art.currentTime > 0.1')
+    wait_for_track(0)
     text = page.locator('#voiceText')
     text.fill('暂停')
     text.press('ArrowRight')
@@ -43,8 +46,35 @@ def check_player_commands(page, base):
     page.keyboard.press('v')
     page.locator('#voiceListen').click()
     page.evaluate("window.voiceSessions[2].say('下一首')")
-    page.wait_for_function('() => currentIndex === 1 && art.currentTime > 0.1')
+    wait_for_track(1)
     page.locator('#voiceClose').click()
+
+    # One opt-in outside the dialog must suffice for multiple commands.
+    drive = page.locator('#voiceDrive')
+    assert drive.get_attribute('aria-pressed') == 'false'
+    assert drive.evaluate('(e) => e.getBoundingClientRect().height >= 48 && !e.closest("dialog")')
+    drive.click()
+    page.wait_for_function('() => window.voiceSessions.length === 4')
+    assert drive.get_attribute('aria-pressed') == 'true'
+    assert page.evaluate('''() => {
+        const session = window.voiceSessions[3];
+        return session.continuous && session.lang === "zh-CN" && !art.video.muted
+            && !document.querySelector("#voicePanel").open;
+    }''')
+    page.evaluate('window.FrontierPlayerLayout.collapse()')
+    stop = page.locator('#voiceDriveStop')
+    stop.wait_for(state='visible')
+    page.evaluate("window.voiceSessions[3].say('上一首')")
+    wait_for_track(0)
+    page.evaluate("window.voiceSessions[3].say('小云，下一首')")
+    wait_for_track(1)
+    page.evaluate("window.voiceSessions[3].say('关闭语音')")
+    assert drive.get_attribute('aria-pressed') == 'false'
+    assert stop.is_hidden()
+    page.evaluate('window.FrontierPlayerLayout.expand()')
+    assert page.evaluate('window.voiceSessions.length === 4 && window.voiceSessions[3].aborted')
+    page.evaluate("window.voiceSessions[3].say('暂停')")
+    assert page.evaluate('!art.video.paused && !art.video.muted')
     assert page.evaluate('window.cspViolations') == []
 
     # An empty video queue must still allow navigation without speech support.
@@ -53,6 +83,7 @@ def check_player_commands(page, base):
     mobile.add_init_script('window.SpeechRecognition = window.webkitSpeechRecognition = undefined')
     mobile.goto(base + '/api/v1/media/video/category?path=vido%2Fempty&direct=true')
     assert mobile.evaluate(MICROPHONE) is True
+    assert mobile.locator('#voiceDrive').count() == 0
     mobile.locator('.voice-launch').click()
     assert mobile.locator('#voiceListen').is_disabled()
     assert mobile.locator('#voicePanel').evaluate('(e) => e.scrollWidth <= e.clientWidth')
@@ -122,13 +153,19 @@ def main():
             assert response.status == 200
             assert page.evaluate(MICROPHONE) is False
             assert page.locator('.voice-launch').count() == 0
+            assert page.locator('#voiceDrive').count() == 0
             assert "'nonce-" in response.headers['content-security-policy']
             assert page.evaluate('window.cspViolations') == [], (route, page.evaluate('window.cspViolations'))
         page.locator('#categoryGrid .card').first.wait_for(state='visible')
         page.add_init_script("""window.voiceSessions = [];
             window.SpeechRecognition = class {
-                start() { window.voiceSessions.push(this); this.onstart(); }
-                say(transcript) { this.onresult({resultIndex:0, results:[{isFinal:true, 0:{transcript}}]}); }
+                start() { this.results=[]; window.voiceSessions.push(this); this.onstart(); }
+                say(transcript) {
+                    if (!this.continuous) this.results=[];
+                    const resultIndex=this.results.length;
+                    this.results.push({isFinal:true, 0:{transcript}});
+                    this.onresult({resultIndex, results:this.results});
+                }
                 abort() { this.aborted = true; }
             };""")
         # Playback prefetch can keep the network busy after the UI is ready.

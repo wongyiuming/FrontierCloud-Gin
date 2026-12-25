@@ -36,14 +36,34 @@ script `unsafe-inline`/`unsafe-eval` exception is added.
 
 ### Experimental player commands
 
-Use the microphone button in the playlist or press `V` to open the panel.
-Only the separate `说一句` button starts a single Mandarin recognition session.
+While parked, use `开启驾驶语音` on the audio player to enable continuous
+Mandarin commands. Grant microphone access if prompted. Speak each command
+directly or prefix it with `小云`. There is no need to reopen a dialog or mute
+the player. Say `关闭语音` or use the large stop button to turn off listening
+and forget the preference. The stop control stays available when the queue
+collapses. Speech from passengers or the speakers may trigger a command.
+
+Only a successful start saves the opt-in flag in local storage. A new audio
+player automatically starts only with that flag and a verified microphone
+grant. With Web Locks, one tab at a time owns continuous recognition. Closing
+the dialog and switching visibility do not cancel driving mode. A normal
+recognizer disconnect starts a fresh session with a short delay. Repeated
+failures back off to 30 seconds. Permission denial stops automatic retries.
+When a browser freezes a page or denies background access, the player tries
+to resume on return with a valid grant. Navigating away, including to the
+home page, releases the microphone. Browser or vehicle policies can interrupt
+listening. Some embedded browsers provide no speech service even if they
+allow microphone capture. Media Session controls depend on vehicle support.
+
+For a single command, open the voice panel with the microphone button or
+`V` and use `说一句` when continuous mode is off.
 The [browser speech service](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
 can process audio online. The panel states this before activation. The app
 does not record audio or send transcripts to its servers. Typed input and
 example buttons use the same local command parser without microphone access.
 Text is cleared on close. Cancel, hide, navigation, timeout (12 seconds)
-and the first final result all end the session. Late results are ignored.
+and the first final result all end a single-command session. Late results
+are ignored in both modes.
 
 | Intent | Examples |
 | --- | --- |

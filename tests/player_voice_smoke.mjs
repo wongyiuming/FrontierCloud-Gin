@@ -4,18 +4,24 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync('static/js/player-voice.js', 'utf8');
 
-function fixture({support = 'SpeechRecognition', secure = true, kind = 'audio', allowed = true} = {}) {
-    const elements = new Map(), actions = [], sessions = [], timers = new Set();
+function fixture({support = 'SpeechRecognition', secure = true, kind = 'audio', allowed = true,
+        openPanel = true, saved = new Map(), permission = 'prompt', locks} = {}) {
+    const elements = new Map(), actions = [], sessions = [], timers = new Map();
+    let now = 60000;
     function element(name) {
         if (elements.has(name)) return elements.get(name);
         const events = {};
         const node = {
             textContent: '', value: '', children: [],
             append(child) { this.children.push(child); },
+            insertAdjacentElement(position, child) { this[position] = child; },
+            set id(value) { elements.set('#' + value, this); },
             querySelector: element, focus() {},
             setAttribute(key, value) { this[key] = value; },
-            addEventListener(key, callback) { events[key] = callback; },
-            fire(key, event = {}) { events[key]({...event, preventDefault() {}}); },
+            addEventListener(key, callback) { (events[key] ??= []).push(callback); },
+            fire(key, event = {}) {
+                for (const callback of events[key] || []) callback({...event, preventDefault() {}});
+            },
             click() { this.fire('click'); },
             showModal() { this.open = true; },
             close() { this.open = false; this.fire('close'); },
@@ -26,6 +32,15 @@ function fixture({support = 'SpeechRecognition', secure = true, kind = 'audio', 
 
     const window = Object.assign(element('window'), {
         location: {assign: url => actions.push(url)}, HTMLDialogElement: class {}, isSecureContext: secure,
+        localStorage: {
+            getItem: key => saved.get(key) ?? null,
+            setItem: (key, value) => saved.set(key, String(value)),
+            removeItem: key => saved.delete(key),
+        },
+        navigator: {locks, permissions: {async query({name}) {
+            assert.equal(name, 'microphone');
+            return {state: permission};
+        }}},
         FrontierPlayerLayout: {metrics: () => ({wideLayout: true}), expand: () => actions.push('show'), collapse: () => actions.push('hide')},
     });
     if (support) window[support] = class {
@@ -33,6 +48,9 @@ function fixture({support = 'SpeechRecognition', secure = true, kind = 'audio', 
         abort() { this.aborted = true; this.onend(); }
         say(transcript, isFinal = true) {
             this.onresult({resultIndex: 0, results: [{isFinal, 0: {transcript}}]});
+        }
+        report(resultIndex, ...transcripts) {
+            this.onresult({resultIndex, results: transcripts.map(transcript => ({isFinal: true, 0: {transcript}}))});
         }
     };
     const document = Object.assign(element('document'), {
@@ -48,14 +66,27 @@ function fixture({support = 'SpeechRecognition', secure = true, kind = 'audio', 
         selectMedia: index => actions.push(index), currentIndex: 0, formatTime: String,
         openFullscreenLyrics: () => actions.push('lyrics'), closeFullscreenLyrics: () => actions.push('hideLyrics'),
         currentMediaList: ['测试甲', '测试乙', '测试乙'].map(title => ({title})),
-        setTimeout(fn, delay) { assert.equal(delay, 12000); timers.add(fn); return fn; },
+        Date: {now: () => now},
+        setTimeout(fn, delay) { timers.set(fn, now + delay); return fn; },
         clearTimeout(fn) { timers.delete(fn); },
     };
     vm.runInNewContext(source, state);
-    element('.player-controls').children[0].click();
+    if (openPanel) element('.player-controls').children[0].click();
     const type = text => { element('#voiceText').value = text; element('form').fire('submit'); };
     const listen = () => { element('#voiceListen').click(); return sessions.at(-1); };
-    return {state, actions, sessions, timers, element, type, listen};
+    function tick(ms) {
+        const end = now + ms;
+        for (let count = 0; timers.size; count++) {
+            const [fn, when] = [...timers].sort((a, b) => a[1] - b[1])[0];
+            if (when > end) break;
+            assert.ok(count < 100, 'busy timer loop');
+            now = when;
+            timers.delete(fn);
+            fn();
+        }
+        now = end;
+    }
+    return {state, actions, sessions, timers, element, type, listen, tick};
 }
 
 const {type, actions, state, element} = fixture();
@@ -96,6 +127,7 @@ for (const support of ['SpeechRecognition', 'webkitSpeechRecognition']) {
     const f = fixture({support, kind: 'video'});
     assert.equal(f.sessions.length, 0);
     const first = f.listen();
+    assert.deepEqual([...f.timers.values()], [f.state.Date.now() + 12000]);
     assert.equal(first.lang, 'zh-CN');
     assert.equal(first.continuous, false);
     assert.equal(first.interimResults, false);
@@ -121,7 +153,7 @@ for (const support of ['SpeechRecognition', 'webkitSpeechRecognition']) {
     current.onerror({error: 'not-allowed'});
     assert.match(f.element('#voiceStatus').textContent, /权限/);
     for (const cancel of [
-        () => f.element('#voiceClose').click(), () => [...f.timers][0](),
+        () => f.element('#voiceClose').click(), () => f.tick(12000),
         () => { f.state.document.hidden = true; f.state.document.fire('visibilitychange'); },
         () => f.state.window.fire('pagehide'),
     ]) {
@@ -140,8 +172,148 @@ for (const options of [{support: null}, {secure: false}, {allowed: false}]) {
     const f = fixture(options);
     assert.equal(f.element('#voiceListen').disabled, true);
     f.listen();
+    f.element('#voiceDrive').click();
     assert.equal(f.sessions.length, 0);
     f.type('上一首');
     assert.deepEqual(f.actions, ['previous']);
 }
-console.log('PASS: player voice and typed commands, exact matches, navigation, limits and one-shot microphone lifecycle');
+
+for (const support of ['SpeechRecognition', 'webkitSpeechRecognition']) {
+    const f = fixture({support, openPanel: false});
+    const drive = f.element('#voiceDrive');
+    assert.equal(f.sessions.length, 0);
+    drive.click();
+    assert.equal(drive['aria-pressed'], 'true');
+    assert.ok(!f.element('dialog').open);
+    assert.equal(f.state.art.video.muted, false);
+    const [first] = f.sessions;
+    assert.equal(first.lang, 'zh-CN');
+    assert.equal(first.continuous, true);
+    first.say('下一首', false);
+    assert.deepEqual(f.actions, []);
+    first.report(0, '下一首');
+    f.tick(2000);
+    first.report(0, '下一首'); // The same final result after the debounce interval.
+    first.report(1, '下一首', '小云，上一首。');
+    assert.deepEqual(f.actions.splice(0), ['next', 'previous']);
+
+    f.element('.player-controls').children[0].click();
+    assert.equal(f.element('#voiceListen').disabled, true);
+    f.element('#voiceClose').click();
+    f.state.document.hidden = true;
+    f.state.document.fire('visibilitychange');
+    f.tick(13000); // A single-command timeout must not end driving mode.
+    assert.ok(!first.aborted);
+    first.report(2, '下一首', '小云，上一首。', '暂停', '继续播放');
+    assert.deepEqual(f.actions.splice(0), ['pause', 'play']);
+    f.state.document.hidden = false;
+    f.state.document.fire('visibilitychange');
+    assert.equal(f.sessions.length, 1);
+    first.onend();
+    f.tick(100);
+    assert.equal(f.sessions.length, 1, 'must not spin on speech service disconnect');
+    f.tick(8000);
+    assert.equal(f.sessions.length, 2);
+    first.report(4, '下一首', '小云，上一首。', '暂停', '继续播放', '回到主页');
+    const second = f.sessions[1];
+    second.say('下一首');
+    second.report(1, '下一首', '关闭语音');
+    assert.equal(second.aborted, true);
+    assert.equal(drive['aria-pressed'], 'false');
+    second.report(2, '下一首', '关闭语音', '上一首');
+    f.tick(30000);
+    assert.equal(f.sessions.length, 2);
+    assert.deepEqual(f.actions, ['next']);
+}
+
+{
+    const f = fixture({openPanel: false});
+    f.element('#voiceDrive').click();
+    const [first] = f.sessions;
+    first.onerror({error: 'network'});
+    first.onend();
+    f.tick(250);
+    assert.equal(f.sessions.length, 1);
+    f.state.window.fire('online');
+    f.tick(5000);
+    assert.equal(f.sessions.length, 2, 'online and retry must not start overlapping sessions');
+    f.sessions[1].say('下一首');
+    assert.deepEqual(f.actions, ['next']);
+}
+
+for (const stop of [
+    f => f.element('#voiceDriveStop').click(),
+    f => f.state.window.fire('pagehide'),
+    (f, session) => session.onerror({error: 'not-allowed'}),
+    (f, session) => session.onerror({error: 'service-not-allowed'}),
+    (f, session) => { session.onend(); f.element('#voiceDrive').click(); },
+]) {
+    const f = fixture({openPanel: false});
+    f.element('#voiceDrive').click();
+    const [session] = f.sessions;
+    stop(f, session);
+    session.onend();
+    session.say('下一首');
+    f.tick(30000);
+    assert.equal(f.sessions.length, 1, 'must not reacquire the microphone after stopping');
+    assert.deepEqual(f.actions, []);
+}
+
+// Permission alone is not opt-in. Automatic resumption must never prompt.
+async function reopen(saved, permission) {
+    const f = fixture({saved, permission, openPanel: false});
+    await new Promise(resolve => setImmediate(resolve));
+    f.tick(2000);
+    return f;
+}
+const saved = new Map();
+const initial = await reopen(saved, 'granted');
+assert.equal(initial.sessions.length, 0);
+initial.element('#voiceDrive').click();
+initial.state.window.fire('pagehide');
+for (const permission of ['prompt', 'denied']) {
+    assert.equal((await reopen(new Map(saved), permission)).sessions.length, 0);
+}
+const resumed = await reopen(saved, 'granted');
+assert.equal(resumed.sessions.length, 1);
+resumed.state.document.hidden = true;
+resumed.sessions[0].onerror({error: 'not-allowed'});
+resumed.tick(60000);
+assert.equal(resumed.sessions.length, 1, 'no permission prompts in the background');
+resumed.state.document.hidden = false;
+resumed.state.document.fire('visibilitychange');
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(resumed.sessions.length, 2, 'recover from a background-only restriction');
+resumed.state.document.fire('freeze');
+assert.ok(resumed.sessions[1].aborted);
+resumed.state.document.fire('resume');
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(resumed.sessions.length, 3);
+resumed.sessions[2].say('关闭语音');
+assert.equal((await reopen(saved, 'granted')).sessions.length, 0);
+
+// A competing tab must not listen or accidentally clear the first tab's preference.
+{
+    const occupied = new Set();
+    const locks = {async request(name, options, callback) {
+        assert.equal(options.ifAvailable, true);
+        if (occupied.has(name)) return callback(null);
+        occupied.add(name);
+        try { return await callback({name}); } finally { occupied.delete(name); }
+    }};
+    const prefs = new Map();
+    const makeTab = () => fixture({openPanel: false, saved: prefs, permission: 'granted', locks});
+    const one = makeTab();
+    one.element('#voiceDrive').click();
+    assert.equal(one.sessions.length, 1);
+    const two = makeTab();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(two.sessions.length, 0);
+    assert.equal(two.element('#voiceDrive')['aria-pressed'], 'false');
+    one.state.window.fire('pagehide');
+    two.state.window.fire('pageshow');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(two.sessions.length, 1);
+    two.element('#voiceDrive').click();
+}
+console.log('PASS: voice commands, one-shot and hands-free recognition, restart, permissions and opt-out');

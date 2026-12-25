@@ -81,6 +81,53 @@ body { background-color: #0f0f0f; color: #fff; font-family: -apple-system, Blink
 .voice-launch, #voiceListen { display: flex; align-items: center; justify-content: center; gap: 5px; }
 .voice-launch svg, #voiceListen svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .voice-launch { color: #9de4ff; }
+.voice-drive-row {
+    flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+    padding: 12px; background: #161d22; border-bottom: 1px solid #303941;
+}
+#voiceDrive, #voiceDriveStop {
+    min-height: 58px; padding: 10px 8px; border: 0; border-radius: 12px;
+    color: #082032; background: #9de4ff;
+    font-family: inherit; font-size: 18px; font-weight: 700; line-height: 1.3;
+    cursor: pointer; touch-action: manipulation; overflow-wrap: anywhere;
+}
+#voiceDrive { display: flex; align-items: center; justify-content: center; gap: 9px; }
+#voiceDrive svg {
+    flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor;
+    stroke-width: 1.8; stroke-linecap: round; pointer-events: none;
+}
+#voiceDrive:focus-visible, #voiceDriveStop:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+#voiceDrive[aria-pressed="true"], #voiceDriveStop { color: #40130d; background: #ffb5ac; }
+#voiceDrive:disabled { cursor: default; color: #b8bec7; background: #303941; }
+#voiceDriveStatus {
+    margin: 0; color: #c7d5df; font-size: 14px; line-height: 1.45; text-align: center;
+    overflow-wrap: anywhere; max-height: 3em; overflow-y: auto;
+}
+#voiceDrive[aria-pressed="true"] + #voiceDriveStatus { color: #fff; }
+
+/* The collapsed queue is inert. Keep its stop control reachable outside it. */
+#voiceDriveStop {
+    display: none; position: fixed; z-index: 2147483601; left: 68px; top: 8px;
+    min-height: 52px; padding-inline: 18px;
+}
+.sidebar-collapsed #voiceDriveStop:not([hidden]),
+.fullscreen-lyrics:not(.hidden) ~ #voiceDriveStop:not([hidden]) { display: block; }
+.sidebar-collapsed:has(#voiceDriveStop:not([hidden])) .inline-lyrics { top: 68px; }
+.audio-player-page:has(#voiceDriveStop:not([hidden])) .fullscreen-lyrics { padding-top: 68px; }
+
+/* Preserve a scrollable queue even with wrapped album titles on short displays. */
+.audio-player-page #playerSidebar:has(.voice-drive-row) { overflow-y: auto; }
+.voice-drive-row + .media-list { min-height: 76px; }
+@media (max-height: 450px), (max-width: 700px) {
+    .voice-drive-row { gap: 5px; padding: 8px; }
+    #voiceDrive { min-height: 50px; font-size: 16px; }
+    .audio-player-page .player-controls:has(+ .voice-drive-row) { gap: 4px; flex-wrap: wrap; }
+}
+@media (max-width: 700px) and (orientation: portrait) {
+    .audio-player-page:has(.voice-drive-row) #playerSection {
+        flex: 0 0 50vh; flex-basis: clamp(40dvh, 100dvh - 300px, 60dvh);
+    }
+}
 #voicePanel {
     width: min(410px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 32px);
     padding: 20px; border: 1px solid #414449; border-radius: 16px; color: #f7f9fb;
