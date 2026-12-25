@@ -28,14 +28,22 @@
             ? requestHeaders() : {'Content-Type': 'application/json'};
     }
     async function jsonRequest(path, body) {
-        const response = await fetch(apiBase + path, {method: 'POST', credentials: 'same-origin',
-            cache: 'no-store', headers: headers(), body: JSON.stringify(body)});
-        if (response.ok) return response.json();
-        // A proxy may send plain text. Keep its status for the worker's retry policy.
-        const data = await response.json().catch(() => null);
-        const error = new Error(typeof data?.detail === 'string' ? data.detail : '浏览器密钥授权失败');
-        error.status = response.status;
-        throw error;
+        // Bound both headers and body to the worker's grant wait. Otherwise a
+        // hung handshake keeps every retry waiting on the same session promise.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20000);
+        try {
+            const response = await fetch(apiBase + path, {method: 'POST', credentials: 'same-origin',
+                cache: 'no-store', headers: headers(), body: JSON.stringify(body), signal: controller.signal});
+            if (response.ok) return await response.json();
+            // A proxy may send plain text. Keep its status for the worker's retry policy.
+            const data = await response.json().catch(() => null);
+            const error = new Error(typeof data?.detail === 'string' ? data.detail : '浏览器密钥授权失败');
+            error.status = response.status;
+            throw error;
+        } finally {
+            clearTimeout(timer);
+        }
     }
     async function getSession() {
         requireCrypto();

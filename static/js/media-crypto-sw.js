@@ -38,6 +38,25 @@ function sameResourceIdentity(original, refreshed) {
     return true;
 }
 
+function terminalReadError(error) {
+    return error.fatal || [401, 403, 404, 409, 412, 416, 422, 429].includes(error.status);
+}
+
+async function reportReadFault(token, filePath, epoch, signal, grant, error) {
+    if (!terminalReadError(error) || signal.aborted) return;
+    const owner = capabilities.get(token);
+    if (!owner) return;
+    const client = await self.clients.get(owner.clientId);
+    // A manual selection may already have cancelled this reader and cleared
+    // its fault, even when the new request uses the same file handle.
+    if (signal.aborted || capabilities.get(token) !== owner
+        || (grantEpochs.get(token)?.get(filePath) || 0) !== epoch) return;
+    if (grant.encryption) grant.failed = true;
+    client?.postMessage({type: 'fc-crypto-fault', token, file_path: filePath,
+        error: error.status === 429 ? '媒体授权请求已达到限额，请稍后重新选择文件'
+            : grant.encryption ? '加密媒体授权或完整性校验失败，请重新选择文件' : '媒体授权或对象校验失败，请重新选择'});
+}
+
 function cachedCipherChunk(key) {
     const now = common.monotonicNow();
     for (const [id, cached] of cipherChunks) if (cached.expires <= now) forgetCipherChunk(id);
@@ -57,7 +76,7 @@ function rememberCipherChunk(key, bytes) {
 }
 
 function revokeCapability(token) {
-    capabilities.get(token)?.preload?.abort();
+    capabilities.get(token)?.preload?.controller.abort();
     capabilities.delete(token);
     grantEpochs.delete(token);
     for (const key of grants.keys()) if (key.startsWith(token + ':')) grants.delete(key);
@@ -113,18 +132,19 @@ self.addEventListener('message', event => {
     } else if (data.type === 'fc-crypto-preload'
         && capabilities.get(data.token)?.clientId === event.source.id && Array.isArray(data.items)) {
         const owner = capabilities.get(data.token);
-        owner.preload?.abort();
+        owner.preload?.controller.abort();
         if (!data.items.length) return;
-        const task = new AbortController();
+        const task = {controller: new AbortController(), items: data.items.slice(0, 2)};
         owner.preload = task;
         // Background reads never advance the player or decide its error state.
-        event.waitUntil(preloadAudio(data.token, data.items.slice(0, 2), task)
+        event.waitUntil(preloadAudio(data.token, task.items, task.controller)
             .catch(() => {}).finally(() => {
                 if (owner.preload === task) delete owner.preload;
             }));
     } else if (data.type === 'fc-crypto-invalidate'
         && capabilities.get(data.token)?.clientId === event.source.id && typeof data.file_path === 'string') {
-        capabilities.get(data.token).preload?.abort();
+        const preload = capabilities.get(data.token).preload;
+        if (preload?.items.some(item => item?.file_path === data.file_path)) preload.controller.abort();
         let epochs = grantEpochs.get(data.token);
         if (!epochs) { epochs = new Map(); grantEpochs.set(data.token, epochs); }
         epochs.set(data.file_path, (epochs.get(data.file_path) || 0) + 1);
@@ -382,8 +402,8 @@ async function readChunk(grant, index, signal, revalidate) {
     const recording = grant.transport === 'Recording';
     const adminDownload = grant.download_snapshot !== undefined;
     const localAdminDownload = adminDownload && grant.transport === undefined;
-    let ciphertext = recording || adminDownload ? null : cachedCipherChunk(cacheKey);
-    if (ciphertext) {
+    let ciphertext = null;
+    if (!recording && !adminDownload && cachedCipherChunk(cacheKey)) {
         // A valid cached key does not prove the source is still visible. The
         // page must obtain a fresh server decision before cached bytes are used.
         try {
@@ -391,14 +411,22 @@ async function readChunk(grant, index, signal, revalidate) {
             if (!fresh.revalidated) {
                 // Old pages do not acknowledge this protocol; retain their
                 // normal authenticated source reads instead of trusting a key cache.
-                forgetCipherChunk(cacheKey); ciphertext = null;
+                forgetCipherChunk(cacheKey);
             } else {
                 if (!sameResourceIdentity(grant, fresh) || cipherChunkKey(fresh.encryption, index) !== cacheKey) {
                     const error = new Error('播放文件已变化，请重新选择'); error.status = 409; throw error;
                 }
                 Object.assign(grant, fresh);
+                // Do not hold a reference across the authorization round trip.
+                // The entry may have expired or been evicted in the meantime.
+                ciphertext = cachedCipherChunk(cacheKey);
             }
-        } catch (error) { forgetCipherChunk(cacheKey); throw error; }
+        } catch (error) {
+            // Transient authorization failures still deny this read, but the
+            // next attempt can reauthorize without reaching an offline owner.
+            if (terminalReadError(error)) forgetCipherChunk(cacheKey);
+            throw error;
+        }
     }
     const fetched = !ciphertext;
     if (fetched) {
@@ -498,6 +526,7 @@ async function serveNative(request, grant, token, filePath, download, expectedFi
         return new Response(null, {status: selected.partial ? 206 : 200, headers});
     }
     let offset = selected.start;
+    const epoch = grantEpochs.get(token)?.get(filePath) || 0;
     const controller = new AbortController();
     request.signal.addEventListener('abort', () => controller.abort(), {once: true});
     if (request.signal.aborted) controller.abort();
@@ -518,12 +547,8 @@ async function serveNative(request, grant, token, filePath, download, expectedFi
                 offset = end + 1;
                 if (offset > selected.end) output.close();
             } catch (error) {
-                const cancelled = request.signal.aborted || error.name === 'AbortError';
+                await reportReadFault(token, filePath, epoch, controller.signal, grant, error);
                 controller.abort();
-                if (!cancelled && (error.fatal || [401, 403, 404, 409, 412, 416, 422].includes(error.status))) {
-                    const client = await self.clients.get(capabilities.get(token)?.clientId || '');
-                    client?.postMessage({type: 'fc-crypto-fault', token, file_path: filePath, error: '媒体授权或对象校验失败，请重新选择'});
-                }
                 output.error(error);
             }
         }, cancel() { controller.abort(); },
@@ -578,13 +603,7 @@ async function servePlaintext(request, token, filePath, download, expectedFileId
                 index += 1;
                 if (index > last) output.close();
             } catch (error) {
-                if (error.fatal || [401, 403, 404, 409, 422, 429].includes(error.status)) {
-                    grant.failed = true;
-                    const client = await self.clients.get(capabilities.get(token)?.clientId || '');
-                    client?.postMessage({type: 'fc-crypto-fault', token, file_path: filePath,
-                        error: error.status === 429 ? '媒体授权请求已达到限额，请稍后重新选择文件'
-                            : '加密媒体授权或完整性校验失败，请重新选择文件'});
-                }
+                await reportReadFault(token, filePath, epoch, controller.signal, grant, error);
                 controller.abort(); output.error(error);
             }
         },

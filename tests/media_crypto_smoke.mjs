@@ -155,7 +155,7 @@ async function backendFetch(input, init = {}) {
 
 const page = {
     crypto: webcrypto, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, URL, URLSearchParams,
-    Blob, Headers, Request, Response, ReadableStream, MessageChannel, Date: Clock, performance,
+    Blob, Headers, Request, Response, ReadableStream, MessageChannel, AbortController, Date: Clock, performance,
     atob, btoa, setTimeout, clearTimeout, console, isSecureContext: true,
     location: new URL('https://cloud.example/api/v1/media/admin'),
     document: {getElementById: id => id === 'uploadFiles' ? {} : null,
@@ -778,6 +778,30 @@ assert(page.FrontierMediaCrypto.failureFor(fresh[0].url), 'tag failures propagat
 assert.equal((await workerFetch(fresh[0].url)).status, 422, 'integrity failure must not be retried as a network failure');
 
 advance(901000);
+{
+    const originalPageFetch = page.fetch;
+    const originalTimer = page.setTimeout;
+    let timedOut = false;
+    try {
+        page.setTimeout = (callback, delay) => setTimeout(callback, delay === 20000 ? 5 : delay);
+        page.fetch = async (input, init) => {
+            if (!String(input).endsWith('/session')) return originalPageFetch(input, init);
+            assert(init.signal, 'the session HTTP request must have a bounded lifetime');
+            return new Response(new ReadableStream({start(controller) {
+                init.signal.addEventListener('abort', () => {
+                    timedOut = true;
+                    controller.error(init.signal.reason);
+                }, {once: true});
+            }}));
+        };
+        response = await workerFetch(catalog[0].url);
+        assert.equal(response.status, 502);
+        assert(timedOut, 'a stalled handshake body must release the shared session promise for the retry');
+    } finally {
+        page.fetch = originalPageFetch;
+        page.setTimeout = originalTimer;
+    }
+}
 sessionStatus = 429;
 const limitedSessionStart = calls.filter(call => call.url.endsWith('/session')).length;
 const limitedCipherStart = cipherRequests.length;
@@ -1652,6 +1676,15 @@ assert.equal(vm.runInContext('cipherBytes', worker), 0);
     await backgroundRead;
     assert.deepEqual(cipherRequests.slice(before).map(r => r.url.at(-1)), ['2', '2', '2', '3', '3']);
     assert.equal(vm.runInContext('cipherBytes', worker), playlist[0].size_bytes + playlist[1].size_bytes);
+    const firstByte = {headers: {Range: 'bytes=0-0'}};
+    keyStatus = 503;
+    await assert.rejects((await workerFetch(playlist[0].url, firstByte)).arrayBuffer(), error => error.status === 503,
+        'a transient Master outage must not authorize cached media');
+    keyStatus = 0;
+    cipherStatus = 503;
+    assert.equal((await (await workerFetch(playlist[0].url, firstByte)).arrayBuffer()).byteLength, 1,
+        'recovered Master authorizes the original cache entry with the owner still offline');
+    cipherStatus = 0;
     advance(240000);
     for (const [i, song] of playlist.entries()) {
         const result = new Uint8Array(await (await workerFetch(song.url)).arrayBuffer());
@@ -1670,10 +1703,62 @@ assert.equal(vm.runInContext('cipherBytes', worker), 0);
     page.FrontierMediaCrypto.preloadAudio(...playlist);
     const signal = await waiting;
     assert.equal(vm.runInContext('cipherBytes', worker), 0, 'cache hits do not renew the five-minute lifetime');
+    page.FrontierMediaCrypto.resetFault('lyrics/unrelated.lrc');
+    assert(!signal.aborted, 'an unrelated lyric descriptor must not cancel active audio preload');
     page.FrontierMediaCrypto.preloadAudio();
     await backgroundRead;
     assert(signal.aborted, 'stopping a session aborts its outstanding background fetch');
     worker.fetch = originalFetch;
+
+    const current = playlist[0];
+    await (await workerFetch(current.url, firstByte)).arrayBuffer();
+    advance(299998);
+    await workerFetch(current.url, {method: 'HEAD'});
+    keyDelay = 2;
+    const atExpiry = cipherRequests.length;
+    await (await workerFetch(current.url, firstByte)).arrayBuffer();
+    keyDelay = 0;
+    assert.equal(cipherRequests.length, atExpiry + 1, 'ciphertext expiring during reauthorization is fetched again');
+
+    const pending = await workerFetch(current.url, firstByte);
+    let unlock, entered;
+    const blocked = new Promise(resolve => { unlock = resolve; });
+    const reached = new Promise(resolve => { entered = resolve; });
+    const originalPageFetch = page.fetch;
+    try {
+        page.fetch = async (...args) => {
+            entered();
+            await blocked;
+            return originalPageFetch(...args);
+        };
+        const oldRead = pending.arrayBuffer();
+        await reached;
+        page.FrontierMediaCrypto.resetFault(current.media_path);
+        unlock();
+        await assert.rejects(oldRead, error => error.status === 409);
+        assert(!page.FrontierMediaCrypto.failureFor(current.url), 'an invalidated request cannot fault a new playback');
+    } finally {
+        page.fetch = originalPageFetch;
+    }
+
+    // At 32 MiB of plaintext the authentication tags alone put the song
+    // above the budget. Only the rolling player should issue range requests.
+    const media_path = 'private/large.mp3';
+    const alias = '4'.repeat(64);
+    const large = await prepare(new Uint8Array(1), media_path, 'https://owner.example/internal/v1/opaque-media/' + alias);
+    large.sourceHeaders = {'X-Media-Capability': 'payload.signature'};
+    large.sourceTransport = 'Direct';
+    large.sourceOrigin = 'https://owner.example';
+    large.opaqueMedia = {resource_id: plainResource, object_id: plainObject, alias};
+    large.meta.plaintext_size = 32 * common.CHUNK_SIZE;
+    large.meta.ciphertext_size = large.meta.plaintext_size + 32 * common.TAG_SIZE;
+    const oversized = {media_path, native_source: true, source_identity_version: 1, resource_id: plainResource,
+        object_id: plainObject, size_bytes: large.meta.ciphertext_size, encryption: large.meta};
+    await page.FrontierMediaCrypto.prepareCatalog([oversized]);
+    const previousReads = cipherRequests.length;
+    page.FrontierMediaCrypto.preloadAudio(oversized, playlist[1]);
+    await backgroundRead;
+    assert.equal(cipherRequests.length, previousReads, 'a rolling track must not prefetch itself or displace it with the next song');
 }
 
 // A v5 owner can return a bounded encrypted range without hashing the entire
