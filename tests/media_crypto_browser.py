@@ -374,7 +374,11 @@ def main():
         # Read the encrypted lyric through both standalone and karaoke paths.
         lyrics_page = context.new_page()
         lyrics_page.goto(base + '/api/v1/media/lyrics?' + urllib.parse.urlencode({
-            'track': first_entry['media_path'], 'resource_id': first_entry['resource_id']}), wait_until='networkidle')
+            'track': first_entry['karaoke_id'], 'resource_id': first_entry['resource_id']}), wait_until='networkidle')
+        lyric_urls = [item['url'] for item in requests if '/api/v1/media/lyrics' in item['url']]
+        assert any('/lyrics/content?' in url for url in lyric_urls)
+        assert all('music/' not in urllib.parse.unquote(url) and 'lyrics/' not in urllib.parse.unquote(
+            urllib.parse.urlsplit(url).query) for url in lyric_urls)
         lyrics_page.wait_for_function("() => document.getElementById('lyricsBoard').textContent.includes('浏览器解密歌词')", timeout=15000)
         assert lyrics_page.evaluate('window.cspViolations') == []
         karaoke_id = first_entry['karaoke_id']

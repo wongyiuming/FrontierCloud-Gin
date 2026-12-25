@@ -768,7 +768,9 @@ async function loadInlineLyrics(media) {
     const controller = new AbortController();
     inlineLyricsRequest = controller;
     try {
-        const response = await fetch(`/api/v1/media/lyrics/content?track=${encodeURIComponent(media.media_path)}${resourceQuery}`, {
+        const track = media.source_identity_version === 1 ? media.karaoke_id : media.media_path;
+        if (!track) throw new Error('Lyrics unavailable');
+        const response = await fetch(`/api/v1/media/lyrics/content?track=${encodeURIComponent(track)}${resourceQuery}`, {
             cache: 'no-store',
             signal: controller.signal,
         });

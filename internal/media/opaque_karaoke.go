@@ -46,8 +46,8 @@ func (s *Service) DescribeOpaqueKaraoke(ctx context.Context, tree *sealedtree.SQ
 	if !okLease || lease.Check(ctx) != nil {
 		return empty, false, ErrUnavailable
 	}
-	kind, id, err := s.identity.ResolveKaraoke(token)
-	if err != nil || kind != "global" {
+	id, err := s.OpaqueTrackID(token)
+	if err != nil {
 		return empty, false, ErrUnavailable
 	}
 	// The signed handle identifies one exact track. Hide controls discovery.
@@ -77,31 +77,32 @@ func (s *Service) DescribeOpaqueKaraoke(ctx context.Context, tree *sealedtree.SQ
 	return result, hasLyric, nil
 }
 
+// OpaqueTrackID authenticates the catalog handle. It conveys no read grant.
+func (s *Service) OpaqueTrackID(token string) (string, error) {
+	if s == nil || s.identity == nil {
+		return "", ErrUnavailable
+	}
+	kind, id, err := s.identity.ResolveKaraoke(token)
+	if err != nil || kind != "global" {
+		return "", ErrUnavailable
+	}
+	return id, nil
+}
+
 // OpaqueKaraokeBuiltinFallback returns only the built-in lyric for an
 // authenticated tree decision. Source decisions require separately authenticated
 // import evidence and therefore remain unavailable. An explicit association
 // never becomes fallback merely because its owner is offline or data is absent.
 func (s *Service) OpaqueKaraokeBuiltinFallback(ctx context.Context, tree *sealedtree.SQLStore, token string) ([]LyricEntry, bool, error) {
-	if s == nil || s.identity == nil || ctx == nil {
+	id, err := s.OpaqueTrackID(token)
+	if err != nil {
 		return nil, false, ErrUnavailable
 	}
-	kind, id, err := s.identity.ResolveKaraoke(token)
-	if err != nil || kind != "global" {
-		return nil, false, ErrUnavailable
-	}
-	return s.opaqueBuiltinFallback(ctx, tree, id, "")
+	return s.OpaqueTrackBuiltinFallback(ctx, tree, id)
 }
 
-// OpaqueTrackBuiltinFallback additionally binds the requested legacy path to
-// the authenticated tree, including for the legacy hidden-track display case.
-func (s *Service) OpaqueTrackBuiltinFallback(ctx context.Context, tree *sealedtree.SQLStore, id, requestedPath string) ([]LyricEntry, bool, error) {
-	if requestedPath == "" {
-		return nil, false, ErrUnavailable
-	}
-	return s.opaqueBuiltinFallback(ctx, tree, id, requestedPath)
-}
-
-func (s *Service) opaqueBuiltinFallback(ctx context.Context, tree *sealedtree.SQLStore, id, requestedPath string) ([]LyricEntry, bool, error) {
+// OpaqueTrackBuiltinFallback checks the exact admitted track, even if hidden.
+func (s *Service) OpaqueTrackBuiltinFallback(ctx context.Context, tree *sealedtree.SQLStore, id string) ([]LyricEntry, bool, error) {
 	if s == nil || s.pool == nil || s.nodes == nil || tree == nil || ctx == nil || id == "" || !network.HasActivePublicAdmission(ctx) {
 		return nil, false, ErrUnavailable
 	}
@@ -115,7 +116,7 @@ func (s *Service) opaqueBuiltinFallback(ctx context.Context, tree *sealedtree.SQ
 		return nil, false, ErrUnavailable
 	}
 	track, err := lease.ReadListingObject(ctx, tree, id, true)
-	if err != nil || track.Entry.ObjectID != id || track.Entry.Kind != "audio" || requestedPath != "" && track.Path != requestedPath || s.checkOpaqueKaraokePlacement(ctx, lease, id, track.Placement) != nil {
+	if err != nil || track.Entry.ObjectID != id || track.Entry.Kind != "audio" || s.checkOpaqueKaraokePlacement(ctx, lease, id, track.Placement) != nil {
 		return nil, false, ErrUnavailable
 	}
 	return opaqueBuiltinLyricDecision(ctx, lease, tree, id)

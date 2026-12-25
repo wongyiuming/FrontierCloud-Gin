@@ -103,7 +103,9 @@ A same-origin service-worker URL represents plaintext. For sealed catalog
 entries, a random page-local handle replaces the logical path in that URL.
 The owning page resolves it for Master authorization. It is neither the disk
 locator nor an authorization credential. Logical names remain visible to
-the authorized catalog and the Master. The worker maps plaintext HTTP
+the authorized catalog and the Master. Sealed inline and standalone lyric
+URLs use the existing opaque catalog handle and resource ID. The Master
+matches both before resolving the current association. The worker maps plaintext HTTP
 Range requests to whole ciphertext chunks, authenticates before exposing each
 chunk, trims the requested range and returns plaintext-sized headers. Native
 video and the existing continuous MP3 MediaSource path use the same adapter.

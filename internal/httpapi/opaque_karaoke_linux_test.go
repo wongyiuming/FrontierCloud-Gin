@@ -240,9 +240,9 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 		}
 		return token
 	}
-	assertInline := func(get func(string) (int, []byte), track, name string) {
+	assertInline := func(get func(string) (int, []byte), track, handle string) {
 		t.Helper()
-		query := url.Values{"track": {name}, "resource_id": {track}}
+		query := url.Values{"track": {handle}, "resource_id": {track}}
 		code, body := get("/api/v1/media/lyrics/content?" + query.Encode())
 		var result struct {
 			ResourceID string `json:"resource_id"`
@@ -267,7 +267,7 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 	}
 	hideAlbum(masterAlbum, true)
 	masterToken := assertLinked(getMaster, masterTrack, "master")
-	assertInline(getMaster, masterTrack, "music/master-album/master.mp3")
+	assertInline(getMaster, masterTrack, masterToken)
 	hideAlbum(masterAlbum, false)
 	peerOnly, err := network.WithAuthenticatedIngress(ctx, network.AuthenticatedIngress{NodeID: f.ID, Generation: initial.Generation, PublicOrigin: directOrigin, ClientIP: "192.0.2.1"})
 	must(err)
@@ -399,7 +399,7 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 	assertLinked(getDirect, masterTrack, "master")
 	hideAlbum(directAlbum, true)
 	directToken := assertLinked(getDirect, directTrack, "direct")
-	assertInline(getDirect, directTrack, "music/direct-album/direct.mp3")
+	assertInline(getDirect, directTrack, directToken)
 	hideAlbum(directAlbum, false)
 	_, err = routing.CommitMasterPublicIngress(ctx, masterOrigin, selected.Generation, store.NodeAudit{})
 	must(err)
@@ -426,14 +426,14 @@ func TestOpaqueKaraokeNativeIngress(t *testing.T) {
 		t.Fatalf("expected an offline, paired owner, got %s/%s", offline.Status, offline.State)
 	}
 	assertLinked(getMaster, directTrack, "direct")
-	assertInline(getMaster, directTrack, "music/direct-album/direct.mp3")
+	assertInline(getMaster, directTrack, directToken)
 
 	// Only an authenticated unlink permits the built-in lyric, in both
 	// the player and the karaoke view.
 	_, revision, err = tree.GetFacts(ctx, directTrack)
 	must(err)
 	setLyric(directTrack, "", revision)
-	query := url.Values{"track": {"music/direct-album/direct.mp3"}, "resource_id": {directTrack}}
+	query := url.Values{"track": {directToken}, "resource_id": {directTrack}}
 	for _, url := range []string{mediaPath("lyrics", directToken), "/api/v1/media/lyrics/content?" + query.Encode()} {
 		code, body := getMaster(url)
 		var result struct {
