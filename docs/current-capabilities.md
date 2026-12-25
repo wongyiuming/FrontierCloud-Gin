@@ -8,20 +8,23 @@ production inspection or a new execution of every acceptance gate.
 | Roles | Standalone, one Master, Direct / Relay storage | No independent storage business site, multi-Master or automatic failover. |
 | Nodes | Compact summaries; manually expand resource, certificate and retirement details | Data refresh preserves expansion only for the current page session. |
 | Continuous audio | Compatible MP3 uses one MSE session, rolling buffering and interrupted-read retry | No 128 MiB total-track cap; other formats retain browser/single-track limits. |
-| Artwork | Visible queue metadata on demand; best-effort small player thumbnails | Pictures must not block playback; large covers keep original image quality. |
-| Encryption | Browser chunked AES-GCM; server permissions, descriptors and small key envelopes | No server decryption of ordinary media and no DRM guarantee. |
-| Upload reclamation | Leases, journals and physical-presence proofs | Refresh/offline alone never permits deletion; unknown bytes and pending work remain blocking. |
+| Artwork | Visible directory cards load embedded MP3 covers on demand at original quality. | The player uses filenames and directory labels without fetching covers. |
+| Encryption | Browsers use chunked AES-GCM. The Master issues playback key envelopes and read capabilities from the confirmed policy even while the storage owner is offline. | Cache misses need the selected reader. Reauthorization needs the Master and active ingress. Encryption provides no DRM guarantee. |
+| Upload recovery | Admin chooses a writable member. The browser encrypts files before transfer and the Master verifies the owner's receipt. | An interrupted transfer retains its reservation until completion or verified cleanup. |
+| Personal recordings | An authenticated user selects an eligible Direct storage node for a new sealed recording. | Guest preview stays in the browser. A Master alone cannot accept a new sealed recording. |
 | TLS | Go issuance/renewal; Admin status and audited certificate/key export | Certificate agent has no project-upgrade responsibility. |
 | Releases | Deploy reviewed images with Docker Compose | Per host; no automatic new service, mount or environment deployment. |
 
 ## Cache lifetimes
 
 - Versioned Logo: one-year browser HTTP cache, subject to browser eviction.
-- Plain artwork: five-minute private HTTP cache; ETag revalidation may return 304.
-- Decrypted metadata, artwork and thumbnails: page memory, without plaintext/key
-  persistence. The service worker separately caches at most 32 MiB of authenticated
-  ciphertext for five minutes; worker restart discards it. Reuse still checks
-  current authorization and authenticates GCM chunks.
+- The legacy plaintext artwork endpoint allows five minutes of private HTTP
+  caching and ETag revalidation. Encrypted directory covers live in page memory.
+- The service worker caches at most 32 MiB of authenticated ciphertext for five
+  minutes per chunk. MP3 prefetch prioritizes the current track, then the next
+  compatible track within the remaining budget. Larger tracks use rolling reads.
+  Reuse requires fresh authorization and GCM verification. Restarting the worker
+  discards the cache.
 - Catalog and artwork-candidate caches have separate bounds; neither may bypass
   hidden, deleted, replaced or no-longer-authorized object checks.
 

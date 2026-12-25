@@ -1,35 +1,41 @@
 # Automatic node TLS
 
-TLS_ENABLED is the only TLS switch. True always means Go-managed ACME issuance,
-renewal and recovery. There is no manual certificate mode or renewal toggle.
-SERVER_NAME accepts a DNS name or a bare public IPv4/IPv6 address. A DNS name
-requires working public DNS; an IP identity needs no DNS record. Both require
-reachable TCP 80 for HTTP-01, not prepared PEM files, Certbot or a host service.
-Business HTTPS uses Nginx on 443;
-Direct Storage uses native Go HTTPS on 443; Relay Storage uses its configured
-communication high port (default 8443). Relay has no idle 80/443 listener.
+Set `TLS_ENABLED=true` for an encrypted Master. Storage requires it. The Go
+controller manages ACME issuance, renewal and recovery. Use a public DNS name
+or bare public IP in `SERVER_NAME`. DNS names need working public DNS. Both
+identity types need public TCP 80 for HTTP-01 and outbound access to the CA.
+Each node must also reach its own advertised HTTPS address.
 
-The required certificate-init and certificate-agent services are included in the
-base Compose files. The storage agent shares the host network solely to open 80
-for the bounded HTTP-01 operation. All success, failure and cancellation paths
-close that listener. Port conflicts fail visibly without taking over another
-application. Business uses a private challenge listener behind Nginx. Bootstrap
-allows ACME challenge only and does not expose business APIs or Admin over HTTP.
+Master Nginx keeps TCP 80/443 published, forwards challenges to the private
+controller and checks the served certificate at loopback and the public origin.
+Direct Storage uses native Go HTTPS on 443. Relay Storage requires an explicit
+high port such as 8443 in [storage Compose](storage-appliance.md#fresh-installation).
+The storage certificate agent uses host networking and binds TCP 80 only
+during validation. A busy port causes a retry. No plaintext business or Admin
+endpoint is exposed during TLS bootstrap.
 
 ## Public IP identities and shared hosts
 
-Public IP identities use the approved Let's Encrypt `shortlived` profile
-(currently 160 hours). The controller selects it automatically and rejects an
+Public IP identities use the Let's Encrypt `shortlived` profile.
+The controller selects it automatically and rejects an
 IP certificate whose total validity exceeds seven days. It checks IP SANs with
-normal chain, identity, time and key validation; it never substitutes a DNS SAN
+normal chain, identity, time and key validation. It never substitutes a DNS SAN
 or disables TLS verification. Private, loopback, link-local, multicast and
 reserved IP identities, IPv6 zones, bracketed literals, URLs and ports are not
-SERVER_NAME values. IPv6 brackets belong only in an HTTPS endpoint URL.
+SERVER_NAME values. Enclose IPv6 literals in brackets in HTTPS URLs.
 An IP change requires fresh authorization just as a DNS identity change does.
+
+The README installer uses IPv4. For dual-stack Master HTTP and HTTPS, use
+the [Master example](../.env.example) with `PUBLIC_BIND_ADDRESS=0.0.0.0`,
+`MASTER_PUBLIC_IPV6=true` and `MASTER_PUBLIC_IPV6_BIND_ADDRESS=::`. Verify
+both A and AAAA records, Docker IPv6 routing, and HTTP-01 reachability on
+both addresses. These Master options do not change storage port bindings
+or add an IPv6 STUN binding. Verify each node's published addresses before
+advertising them.
 
 The controller admits an IP certificate into its cache only after the complete
 new key and chain pass these checks. A CA response violating the selected
-profile is rejected before replacing the prior cache; the diagnostic code is
+profile is rejected before replacing the prior cache. The diagnostic code is
 `certificate_issuance_invalid`. The valid old serving pair remains available
 while the library retries. Certificate-cache write failures remain a separate
 `certificate_cache_unwritable` condition.
@@ -37,28 +43,23 @@ while the library retries. Certificate-cache write failures remain a separate
 IP renewal uses the library's ARI information when available, a five-minute
 maintenance check and a half-lifetime fallback renewal window. IP certificates
 have a much shorter recovery margin than ordinary DNS certificates. An occupied
-80 causes a visible failure and bounded retry; an existing valid serving pair
+80 causes a visible failure and bounded retry. An existing valid serving pair
 remains available. Persistent occupation or repeated collisions can still
 prevent renewal and eventually expire that pair. No controller stops another
 application, shares its account/key storage or assumes that an occupied port
 can answer this deployment's challenge.
 
-Reserve HTTP-01 ingress for FrontierCloud's automatic validation. A cohosted
-HTTPS application can use a separate port and its own independently maintained
-static certificate. It must not open 80 in the background or borrow FrontierCloud's
-certificate. Its HTTPS availability then lasts only until its certificate's
-actual expiry unless its operator renews it. Coordinate any separate HTTP-01
-renewal through an explicit maintenance window; do not silently take 80 from
-FrontierCloud or describe a static certificate as automatically renewing.
-There is no external challenge-router mode or cross-project certificate sharing.
-See the [Let's Encrypt IP certificate announcement](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability).
+Keep TCP 80 available for future validation. The controller cannot share
+another project's certificate, keys or HTTP-01 listener. Review the
+[host requirements](../protocol/v2/native-deployment.md#host-requirements)
+before colocating any other service.
 
 Private account/cache/journal, controller socket and complete published pairs
-use three separate persistent project volumes. The account is root-private;
-serving consumers see only a read-only published volume. Updates publish a fully
+use three separate persistent project volumes. The account is root-private.
+Serving consumers mount the published volume read-only. Updates publish a
 validated generation before atomically changing its pointer. Go uses
-GetCertificate for new connections; Nginx validates and gracefully reloads fixed
-local configuration with a serialized control helper and no Docker socket.
+`GetCertificate` for new connections. Nginx validates and gracefully reloads
+its local configuration with a serialized control helper.
 A serving TLS handshake independently verifies hostname, chain and fingerprint.
 Older generations are reclaimed only after that proof, preserving failed-load
 recovery. Back up all three volumes with the deployment's identity and data.
@@ -69,68 +70,60 @@ Node management shows DISABLED, PENDING, VALIDATING, ISSUING, ACTIVE, RENEWING,
 DEGRADED or FAILED, plus actual SAN, issuer, validity, remaining lifetime,
 renewal result/plan, last error, controller liveness and serving agreement.
 HTTPS availability and agreement with the newly managed generation are separate
-facts: a valid old certificate can keep service available during a failed reload.
+facts. A valid old certificate can keep service available during a failed reload.
 A process being alive is never proof that HTTPS is ready.
 
-The owner explicitly allows downloading each node's certificate/private-key
-pair. The authenticated, CSRF-protected action is audited and returns no-store
+An administrator can download a node's certificate and private key.
+The authenticated, CSRF-protected action is audited and returns no-store
 responses. Storage wraps its complete validated pair to a fresh browser P-256
-key using HKDF-SHA256 and AES-256-GCM. The Master forwards only the ciphertext;
-plaintext is produced and saved in the browser as one PEM bundle. Fresh wrapping
+key using HKDF-SHA256 and AES-256-GCM. The Master forwards only ciphertext.
+The browser decrypts and saves one PEM bundle. Fresh wrapping
 keys/nonces and authenticated hostname/fingerprint/request nonce bind the export.
 There is no upload, certificate/path selection, manual renewal or disable action.
 Protect downloaded private material just as the node's private backup.
 
 ## Diagnostics
 
-Run in this deployment's Compose directory:
+Use the [command prefix for your installation](compose-rebuild.md#image-selection).
+The following examples use the README layout with `compose.yaml` and
+`compose.override.yaml` in the project's directory. For repository filenames,
+include both the base and lock files with `-f` on every command.
 
 ```sh
+# Master or storage
 docker compose exec -T certificate-agent /app/frontiercloud certificate-status
-docker compose logs --tail 100 certificate-agent nginx
+docker compose exec -T web /app/frontiercloud certificate-ready
+docker compose logs --tail 100 certificate-agent
+# Master only
+docker compose logs --tail 100 nginx
 ```
 
-Storage selects docker-compose.storage.yaml instead. certificate-healthcheck
-checks controller liveness only; certificate-ready requires a verified served
-identity (or explicit TLS disabled on an eligible business deployment).
-Storage deployment waits for HTTPS before generating a fresh five-minute
-one-use pairing package. Failure to become ready is a deployment failure, not a
-successful pairing; the controller remains available for bounded retries.
+Storage Web logs can contain a live pairing package. Keep them private.
 
-DNS where applicable, occupied 80, HTTP-01 reachability, authorization, CAA,
-CA rate limit/service,
-clock, cache/journal persistence and certificate/serving errors have distinct
-bounded diagnostics. CertMagic owns account persistence, ACME transactions,
-storage locking, renewal scheduling and ARI when the CA supplies it. A failed
-renewal preserves the valid old serving pair. Nginx logs sanitized
-nginx_validation/nginx_reload codes for failed switches; the controller keeps
-serving agreement false until a real handshake confirms the replacement.
+`certificate-healthcheck` checks controller liveness. With TLS enabled,
+`certificate-ready` also requires a verified HTTPS handshake and agreement
+with the managed fingerprint. Storage Web health uses a local TLS probe, so
+check controller readiness separately before [pairing](storage-appliance.md#pairing).
+If readiness fails, inspect DNS, NAT loopback and any TLS proxy that might
+serve a different certificate. The controller retries bounded operations.
 
-SSL_CERT_PATH, SSL_KEY_PATH, STORAGE_TLS_CERT, STORAGE_TLS_KEY, ACME_WEBROOT,
-STORAGE_CERTIFICATE_DIRECTORY, STORAGE_CERTIFICATE_SOCKET and
-CERTIFICATE_ACME_DIRECTORY are retired. Residual values produce name-only
-warnings and never select key files. HTTP_PORT and HTTPS_PORT are retired;
-nonstandard public-port values fail startup. Remove the former optional
-certificate Compose overlays. Existing deployments need the separately backed-up
-[automatic TLS migration](automatic-tls-migration.md); changing an old .env is
-not a certificate, database, identity or endpoint migration.
+Check HTTP-01 reachability, DNS authorization, CA rate limits, system time
+and certificate volume permissions. CertMagic handles ACME transactions,
+storage locking, renewal scheduling and ARI when the CA supplies it. Failed
+renewals preserve a valid old serving pair. Nginx logs `nginx_validation` or
+`nginx_reload` for failed switches. The controller checks the replacement
+through a real handshake.
+
+Certificate path overrides and manual renewal are retired. Business ports
+are fixed at 80/443. When changing releases, follow the [TLS migration and
+recovery procedure](automatic-tls-migration.md) and use the current Compose
+files without legacy certificate overlays.
 
 ## Development verification
 
-scripts/test-storage-certificate-containers.sh exercises Business, Direct and
-Relay Compose profiles with a compiled test-only local CA fixture, real Nginx
-and native Go serving processes. It issues real ACME orders/challenges/CSRs,
-checks actual serving fingerprints, recreates serving containers, restores the
-controller account/cache and verifies online renewal. Fixture trust/CA options
-exist only in the test binary. No product CA/path override, public CA request,
-host port publication or host service is added. Python is the operator/test
-harness language and is not packaged into any product image.
-
-The same development-only script also covers literal public-form IP identities
-on isolated internal Docker networks: Business, Direct and Relay use real
-HTTP-01, shipping TLS consumers, container recreation, persistent accounts and
-online ARI scheduling. A failed automatic renewal must preserve trusted service
-with the old certificate, then recover through the normal automatic retry.
-IPv6 runs only when an actual Docker dual-stack network probe succeeds;
-otherwise the evidence records an explicit unsupported skip. No fixture
-changes public-IP admission or contacts the corresponding public Internet IP.
+`scripts/test-storage-certificate-containers.sh` runs Master, Direct and Relay
+fixtures with a private CA and isolated Docker networks. It exercises HTTP-01,
+certificate and key persistence, real TLS handshakes, serving container
+recreation, renewal failure and recovery. Record any skipped IPv6 cases
+separately. These fixtures cannot establish public CA issuance, reachability
+through the host firewall or behavior under real DNS propagation.

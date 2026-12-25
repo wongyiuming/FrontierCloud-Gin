@@ -19,6 +19,7 @@ def require(condition: bool, message: str) -> None:
 workflow = read(".github/workflows/docker.yml")
 compose = read("docker-compose.yaml")
 web = read("Dockerfile")
+# These paths must stay absent. They are regression cases, never install commands.
 for path in ("cmd/fc", "internal/operator", "internal/release", "scripts/foc",
              "internal/updater", "cmd/frontiercloud-updater", "updater", "ci/Dockerfile.updater",
              "scripts/test-go-updater.sh", "cmd/frontiercloud/staging.go"):

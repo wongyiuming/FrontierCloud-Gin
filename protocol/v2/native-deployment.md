@@ -1,31 +1,71 @@
 # Go-only deployment
 
-The root `Dockerfile` and `docker-compose.yaml` select native Go. The retained
-`Dockerfile.gin` build alias is identical. The duplicate `docker-compose.gin.yaml`
-is no longer shipped. SQLite is the sole supported database. Use the business
-Compose file for Master/Standalone and the storage Compose file for a storage
-node. Changing revisions requires a fresh Compose deployment and a verified data restore.
+## Deployment inputs
 
-Use a distinct `COMPOSE_PROJECT_NAME`, `DATA_DIRECTORY`, database and secrets
-volume for acceptance fixtures. These are optional overrides, not fresh-start
-requirements. Normal HTTPS startup needs only TLS_ENABLED and SERVER_NAME,
-then `docker compose up -d --wait`. Certificate issuance and renewal are automatic;
-no certificate paths or external certificate tools are accepted. Compose pulls the pinned revision from the registry and has no build definitions.
-Set `FRONTIERCLOUD_REVISION` to the full published SHA. Local acceptance
-may explicitly run `bash scripts/build-native-images.sh` (default commit: HEAD),
-then set that exact revision and use `--pull never`. The builder sends only
-allowlisted immutable Git archive paths, never `.env`, data, keys or mutable
-edits. It prepares both public-name and historical local-name image aliases;
-no services are replaced. Pull/network/provenance failures never compile.
+The [README installer](../../README.md) downloads one release's Master or
+storage file as `compose.yaml`. It writes the settings to `.env` and locks
+image digests in `compose.override.yaml`. Use `docker compose` inside that
+directory with both files present and no `COMPOSE_FILE` override.
 
-The fixed Web commands and initializers use native binaries. The Web
-process is UID/GID 10001, has no Docker socket, drops capabilities and has a
-read-only root filesystem. Default Compose has no updater service, control
-socket or updater maintenance volume. Online upgrade/status/history/rollback
-HTTP routes and AdminGUI controls are removed. Operator-managed Compose
-releases require an independently restorable copy and data prepared outside the application; see
-[release procedure](../../docs/compose-rebuild.md). Redis,
-Nginx and coturn retain their established protocol roles.
+For repository filenames, pair the [Master file](../../docker-compose.yaml)
+with the [Master example](../../.env.example), or the
+[storage file](../../docker-compose.storage.yaml) with the
+[storage example](../../.env.storage.example). Copy the example to `.env`.
+Use the published 40-character main commit for `FRONTIERCLOUD_REVISION`,
+`TLS_ENABLED=true` and a DNS name or bare public IP for `SERVER_NAME`.
+Storage also requires `STORAGE_ENDPOINT`. Follow the [storage
+profiles](../../docs/storage-appliance.md#fresh-installation) for Direct or Relay.
+
+[Generate and verify the image lock](../../docs/compose-rebuild.md#image-selection)
+before starting with repository filenames. Replace `docker compose` in all
+examples below with `docker compose -f docker-compose.yaml -f compose.override.yaml`
+for the Master or `docker compose -f docker-compose.storage.yaml -f compose.override.yaml`
+for storage. A lone `-f` omits the lock.
+
+## Host requirements
+
+- Use a dedicated Linux amd64 host per node, rootful Docker Engine and a
+  Compose plugin supporting `config --lock-image-digests`, optional `env_file`,
+  `start_interval` and Master `gw_priority`. Verify the merged configuration
+  with `docker compose config --quiet`.
+- Both projects run `host-port-monitor` as root in the host network with
+  `NET_ADMIN`. It installs IPv4 and IPv6 raw PREROUTING rules for host-wide
+  bans and observation. It needs readable TCP/UDP socket tables for both
+  families, compatible `iptables` and `ip6tables` Docker NAT chains and NFLOG
+  group 57010. The Master waits up to 15 seconds for a fresh healthy host
+  address report during startup. Missing or unsupported rules can prevent
+  startup even with IPv4-only published ports.
+- Prefer one node per host. The monitor shares fixed host chains across
+  projects, and a source ban can affect SSH and unrelated services. Check
+  management access, existing firewall rules and independent console access
+  before starting. Reserve TCP 80 for validation and renewal.
+- Initializers use root permissions to prepare data, secrets and certificate
+  volumes. Use a dedicated writable data directory supporting Linux ownership
+  and permissions. Web runs as UID/GID 10001 with a read-only root filesystem,
+  no capabilities and no Docker socket. Storage also uses a host-network
+  certificate agent. See [automatic TLS](../../docs/storage-certificate-control.md).
+
+## Master startup
+
+Reserve TCP 80/443 for Nginx. Web uses UDP 3478 and coturn uses TCP 3478
+by default. `WEBRTC_STUN_PORT` selects their published port. Redis runs
+inside Compose. The node must reach its advertised HTTPS origin. On empty
+storage, HTTPS bootstrap creates an encrypted Master with a 1 GiB local
+allocation. Keep additional
+space for the 1 GiB physical reserve and application data.
+
+```sh
+# On a new project, after checking the locked digests
+docker compose pull
+docker compose up -d --no-build --pull never --wait --wait-timeout 600
+docker compose exec -T web /app/frontiercloud certificate-ready
+docker compose exec -T web cat /run/frontiercloud-secrets/admin_key
+```
+
+Read the key in a private terminal. Open `/api/v1/media/admin/login` on the
+Master's management HTTPS origin, which defaults to `https://<SERVER_NAME>`.
+The login page requires TLS. Changing revisions requires a [separate deployment
+and verified restore](../../docs/compose-rebuild.md).
 
 ## Database selection is durable configuration
 
@@ -36,42 +76,33 @@ empty database. If an older vault exists without a binding, native admission
 must first decrypt the identity in the selected *existing* store. Missing or
 unrelated identity, unknown binding bytes and symlinks fail closed.
 
-Changing `.env` is not a database migration. SQLite paths must
-remain stable; intentional data migration requires separately verified offline
-transfer. A failed first connection may leave the intended binding; it must not
-silently select an unrelated store on the next attempt.
+Keep SQLite paths stable. Intentional migration requires a verified offline
+transfer. A failed first connection may leave a binding to the selected store.
 
 ## Evidence and remaining boundary
 
-`scripts/test-go-deployment.sh` parses actual Docker Compose JSON and checks
-commands, permissions, source labels, database isolation and project
-selection and rejects updater/Docker/control mounts in normal deployment.
-Development acceptance uses independent native Compose fleets.
-Previous runs remain available as audit evidence.
+`scripts/test-go-deployment.sh` checks the rendered Master Compose model and
+runs deployment tests. It does not start production services. The [private
+acceptance fleet](../../docs/private-browser-acceptance.md) uses a Master,
+two Direct nodes and two Relay nodes with isolated networks, synthetic host
+status and private test certificates. These checks cannot verify host firewall
+behavior, public DNS, NAT loopback or public certificate issuance.
 
-Compose build labels by themselves do not prove that a mutable build context
-matches the supplied SHA. Reviewed production artifacts require immutable Git
-archive builds and exact CI evidence; an operator transition retains this boundary.
-Development acceptance uses five native SQLite nodes (one Master, two Direct,
-two Relay) on the development host.
+On the development host, `FRONTIERCLOUD_IMAGE_SOURCE=local bash scripts/build-native-images.sh "$(git rev-parse HEAD)"`
+builds the committed sources into local `frontiercloud-go-*` names. Use the
+test overlays for those names. The published Compose files select GHCR images.
 
 ## Native role restart provenance
 
-After every service and media/recording recovery has initialized, native startup
-publishes a fsynced private `.native-runtime` receipt under a retained local
-lease. The vault-sealed receipt binds the current node ID and `.native-store`
-fingerprint. A later native Master/Follower may restart only with matching
-provenance, and still runs all recovery before accepting traffic. Missing,
-foreign, malformed and non-regular receipts fail closed for cluster roles.
-No environment switch disables this check. A confirmed empty identity reset
-returns to Standalone and may republish its new identity after complete startup.
-
-Historical cluster identities without native provenance remain fenced;
-storage/recording adoption alone does not issue a startup admission receipt.
-Offline historical migration admission remains an explicit, separately verified operation. Removing Python runtime support does not remove historical data-format checks or permit bypassing provenance.
+Fresh encrypted bootstrap writes a private `.native-runtime` receipt before
+promoting the initial identity. Startup checks this receipt against the node
+ID and `.native-store` fingerprint and records admission again after service
+initialization and recovery. Missing, foreign, malformed and non-regular
+receipts block cluster startup. Preserve the entire data root and the matching
+vault. A copy of media and recordings alone cannot establish native provenance.
 
 Nginx workers retain their own UID and use the fixed native media group 10001.
-Private recording directories are group-traversable; only hash/size-verified
+Private recording directories allow group traversal. Only hash/size-verified
 published native recordings become mode 0640. Secrets, operation intents,
 leases and incomplete upload stages remain private. Recording byte locations
 are internal and require the established account/capability authorization.

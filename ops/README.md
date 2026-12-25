@@ -1,22 +1,20 @@
 # Native development operations
 
-Python operator drivers live in scripts/ops, never inside Web. They target the
-five-node Gin inventory only (one Master, two Direct, two Relay); old ten-node
-inventories fail closed. Provision with SQLite and verified native
-image seeds. Heavy acceptance remains on the development host, not hosted CI.
+Run acceptance on a dedicated Linux development host with disposable projects,
+generated test identities and independent SQLite data. Keep production
+addresses, credentials and media out of the fixtures.
 
-Changing these repository files does not modify an installed timer, service or
-existing host inventory. Retire/rebuild an old development topology only as a
-separate explicitly scoped operation. Do not run chaos/import/reconcile against
-production or reuse its data. Operator dependencies belong to the host driver,
-not the native Web image.
+1. Check the [validation scopes](../docs/validation-and-promotion.md) and
+   use the [private browser setup](../docs/private-browser-acceptance.md)
+   to prepare the exact revision, local images and host lock.
+2. Run `bash ops/dev_candidate_acceptance.sh` from the repository root for
+   the Gin API, business, Compose and five-node checks. Run the remaining
+   browser and network checks listed in the validation guide separately.
+3. Record the revision, each executed check, skips and remaining risks for
+   [candidate review](../docs/staging-cd.md).
 
-Install host-only operator dependencies with `pip install '.[operator]'`.
-The Gin HTTP test driver uses only the Python standard library.
+The development CD service and timer are retired. Removing repository
+files leaves any previously installed host units unchanged. Handle those
+units separately when decommissioning an old development host.
 
-The former `frontiercloud-dev-cd.service` and timer are retired and are no
-longer distributed. `dev_control.py` direct invocation fails explicitly. On a
-host that still has these units installed, disable/remove those units during
-its separately reviewed development-host retirement; deleting repository files
-does not uninstall existing systemd units.
-Use the [Compose upgrade procedure](../docs/compose-upgrade.md) for deployed environments.
+For a version change, follow the [Compose rebuild procedure](../docs/compose-rebuild.md).

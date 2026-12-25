@@ -46,7 +46,7 @@ FrontierCloud continues to accept the existing music upload formats. A non-MP3 a
 
 This is deliberate. FrontierCloud does not silently transcode, remux, rewrite, or replace an uploaded media object.
 
-If an administrator later normalizes an incompatible file with an external tool or service, the normalized file must be uploaded again through the existing Admin upload workflow. The bytes accepted by Admin remain the bytes stored by FrontierCloud.
+If an administrator normalizes an incompatible file externally, upload the normalized file again through Admin. The browser encrypts the selected bytes without converting the audio. Authorized decryption restores those bytes.
 
 ## Resource model
 
@@ -60,9 +60,24 @@ The browser fetches each existing media URL and streams response bytes into the 
 - a continuous-media database table;
 - a server-side concatenation endpoint.
 
-The implementation keeps a bounded playback window with two logical tracks: the current compatible track and one look-ahead compatible track. Appends are backpressured to at most 30 seconds ahead of the media clock. Played SourceBuffer ranges are removed within the active track as well as across boundaries, retaining 30 seconds behind the clock with removal steps of at least five seconds. A browser `QuotaExceededError` pauses the append pipeline until playback frees capacity, then retries the same bytes silently; it must never mark the track as interrupted or skip it.
+The playback window covers the current compatible track and one look-ahead
+track. Appends pause once the buffered range reaches 30 seconds ahead of
+the media clock. The player removes played ranges within and across tracks
+in steps of at least five seconds, keeping 30 seconds behind the clock. A
+browser `QuotaExceededError` pauses appends until playback frees capacity.
+The player then retries the same bytes silently without skipping the track.
 
-There is no total-file size cap for continuous MP3 playback. File size is not a memory budget: the response reader, 64 KiB startup / 512 KiB regular append batches, playback backpressure and rolling removal bound live work independently of song length. Browser-owned network chunks are split into these batches; the player never materializes the whole track. A separate 16 MiB no-decoder-progress budget prevents a malformed endless body from accumulating in the MPEG parser; successful decoded progress resets this budget, so it is not a track-length cap. Safe-integer byte accounting remains enforced. Playback and Range requests keep using the existing browser-only authenticated decryption path; no server obtains plaintext or media keys.
+The continuous MP3 core imposes no total-track size cap. The response reader splits browser chunks into 64 KiB startup and 512 KiB regular append batches. Playback backpressure and rolling removal bound live work independently of song length. A separate 16 MiB no-decoder-progress budget prevents a malformed endless body from accumulating in the MPEG parser. Decoded progress resets this budget. Safe-integer byte accounting remains enforced.
+
+The Master issues the wrapped file key and short-lived read capability from
+the confirmed policy, without probing the storage owner. The browser
+authenticates and decrypts each chunk for playback and Range requests.
+After the first successful append the worker prefetches ciphertext for the
+current MP3, then the next compatible track within the remaining 32 MiB
+budget. Each chunk expires after five minutes. A larger track uses rolling
+reads. A cache hit still needs fresh Master authorization. A cache miss
+during an owner outage waits for that route to recover. See the
+[browser encryption contract](browser-media-encryption.md).
 
 ## Playback performance invariants
 
@@ -76,7 +91,7 @@ The following are P0 release contracts:
 - network chunks are accumulated into bounded append batches instead of issuing one `SourceBuffer.appendBuffer()` / `updateend` cycle for every fetch chunk;
 - SourceBuffer capacity is bounded by playback-clock backpressure, and quota pressure retries the same append without changing playlist state or displaying a warning;
 - the first append is intentionally small enough for fast startup, while later appends are larger to reduce main-thread and SourceBuffer churn;
-- normal MSE fetches may use the browser HTTP cache and must not force `cache: no-store`;
+- normal MSE fetches may use the browser HTTP cache. The worker serves decrypted responses with `Cache-Control: no-store` and manages its bounded ciphertext cache separately.
 - an all-compatible MP3 catalog must not perform a second per-row DOM decoration scan after the normal playlist render;
 - compatibility warning DOM work is performed only when an incompatible-format item actually exists.
 
@@ -236,7 +251,7 @@ The release must protect at least the following:
 - manual single-track fallback remains available;
 - media-folder affinity uses the immediate parent only;
 - a bound folder cannot spill to another member when its owner becomes unavailable;
-- child folders independently use normal fair placement on their first reservation;
+- each child folder binds independently to the writable member selected for its first reservation.
 - video pages do not load the audio continuous-stream core.
 
 Lightweight policy and JS smoke tests run in bounded hosted CI. Native runtime, database, real Chromium, five-node HTTPS, Compose and Admin/Public acceptance run on the development host only. See the [2026-10-07 incident report](audits/2026-10-07-audio-sourcebuffer.md).

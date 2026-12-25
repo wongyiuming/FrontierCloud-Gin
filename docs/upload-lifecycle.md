@@ -1,11 +1,41 @@
 # Upload lifecycle and abandoned-browser recovery
 
-An upload is a reservation, a byte transfer and a confirmed publication, not
-one database INSERT. Refresh/close can interrupt transfer or lose finalize.
-Browser `finally` is best-effort only; it is not run reliably on page teardown.
+Refreshing a page can interrupt a transfer or lose the reply after the owner
+has already written the file. A browser disconnect, an expired capability or
+a missing response alone cannot justify deleting data or refunding quota.
 
+## Current encrypted-tree uploads
 
-## Recovery rules
+Select a writable member in Admin. Select the Master for lyrics. The browser
+encrypts the file and computes its ciphertext digest before requesting a
+reservation at `/api/v1/media/admin/upload/selected/prepare`. The Master binds
+the upload ID, destination member, path, digest and encryption descriptor.
+Direct uploads send ciphertext to the named owner. Local and Relay transfers
+enter through the Master. The Master verifies the signed owner receipt before
+completing publication.
+
+If the transfer or its final reply is interrupted, keep the page open. The
+browser checks the original task's status and can recover its receipt.
+When prompted after a disconnect, restore connectivity and use the button
+in the upload progress panel to recheck the original task. The client can
+finish an existing receipt without resending
+the bytes. If it must cancel, the Master first records cancellation and blocks
+completion. The original owner must confirm cleanup of that operation before
+the Master releases its pending name and quota. A transient write failure can
+trigger one clean retry after confirmed cancellation.
+
+After reloading, select the same destination and files again. The Admin UI
+skips occupied names. For a pending conflict, review the old task before
+confirming completion or cancellation. Confirm other windows have stopped
+uploading before authorizing cleanup. If the owner is offline, restore its
+availability and recheck the original task. Preserve the original data and
+operation records until recovery succeeds.
+
+The encrypted-tree workflow uses signed publication and cleanup receipts.
+The legacy reservation expiry schedule below does not provide a deadline for
+releasing a selected upload.
+
+## Legacy upload-session recovery
 
 The Master retains the existing 30-minute reservation deadline. A background
 sweep runs immediately at startup, then waits a full 30 seconds after each
@@ -53,7 +83,7 @@ renew them. An admitted long upload still holds its storage stage lease.
 Server-relayed transfers hold the Master session lease. Timeout cannot race
 these live writers. No unload beacon is trusted as physical cleanup proof.
 
-## Browser refresh and storage upgrade boundary
+### Browser refresh and storage upgrade boundary
 
 Refreshing or closing a browser does not by itself prove an incomplete upload
 safe to discard. The Master investigates after the original 30-minute deadline,
@@ -83,7 +113,7 @@ also retains the consumed file-key/nonce tombstone while allowing a fresh
 same-path selection. Added tests are not deployment evidence; executed results
 are recorded separately in the current validation evidence.
 
-## Atomic absence and storage upgrade boundary
+### Atomic absence and storage upgrade boundary
 
 An old `stat -> delete -> refund` sequence was unsafe: a direct PUT could commit
 between the stat's 404 and delete. The deletion endpoint is intentionally allowed
@@ -101,8 +131,8 @@ a request authenticated earlier but still queued cannot start writing after the
 absence receipt. A fresh reservation has a different generation and can upload
 the same path. Explicit cancellation uses the same non-destructive operation.
 
-Storage nodes must be manually upgraded to implement this capability. Existing
-nodes (including the old 8a runtime) still support complete-object stat/finalize
+Storage nodes must be manually upgraded to implement this capability. Older
+nodes without this operation may support complete-object stat/finalize
 recovery, but cannot automatically release absent uploads: missing API, auth,
 network errors or invalid receipts retain the reservation. There is deliberately
 **no fallback to the legacy destructive endpoint**, and no automatic storage
@@ -123,21 +153,12 @@ temporary artifacts after all writers stop; never remove final fences by age or
 mistake them for cache. Missing media-root metadata backups weaken admission
 fencing and must not be presented as lossless restoration.
 
-## 2026-10-09 production incident
+## Distinguishing placement conflicts from invalid paths
 
-Read-only checks found exactly two expired reservations for Beyond CD1/CD2
-in `vido/大型演出`, occupying 354,081,484 bytes on EVOXT. The storage node had
-neither published identities, corresponding files nor partial stages.
-Two existing Gin `DELETE /api/v1/media/admin/upload/session/{id}` calls
-returned 200; read-only postchecks proved both reservations gone, reserved
-capacity reduced by exactly that amount and used capacity unchanged. No
-direct SQL writes or media deletions were performed.
-
-Reservations also enforce directory placement affinity. A stale Direct
+Direct children of a media directory share a storage member. A pending
 reservation can block other filenames in that directory when a different
-site type is selected; a hash blacklist is not required to cause the symptom.
-Historical completed session rows without a live global placement are not
-the proof of that affinity and were not deleted in this repair.
+member is selected. A historical completed session without live placement
+alone cannot establish that affinity.
 
 MP3 under `vido/` is a separate type/path rejection, not a stale reservation:
 audio belongs under `music/`. Do not weaken category validation or silently
@@ -145,17 +166,13 @@ move an operator's file while repairing reservations.
 
 ## Regression coverage
 
-Admin explicitly aborts active multipart and raw storage requests on `pagehide`
-and browser `offline`, settles aborted raw-upload promises, and stops admitting
-later files in that selection. Prepared browser ciphertext still follows its
-`finally` cleanup. An interrupted queue reports completed, failed and unstarted
-counts; it never silently resumes on reconnect. Retrying a selection while the
-browser reports offline returns before encryption, reservation or transfer work.
-A genuinely lost network peer
-may not deliver cancellation, so server inactivity deadlines and the existing
-leased recovery protocol remain required. Timeout alone never proves remote
-bytes absent or authorizes quota refund.
+The selected upload HTTP tests cover Local, Direct and Relay completion.
+The [private browser suite](private-browser-acceptance.md) exercises the real
+Admin picker and encrypted uploads. Admin aborts active byte transfers on
+`pagehide` and `offline`. Browser cleanup is best effort, so a lost peer
+may leave the server to resolve the operation through its durable state.
 
+The following checks apply to the legacy upload-session protocol.
 Tests cover abandoned retry, live lease, unknown bytes, completed placement,
 unexpired reservation, audit rollback, periodic dead-stage cleanup without
 restart, Direct/Relay lost-finalize preservation, offline deferral and wrong
