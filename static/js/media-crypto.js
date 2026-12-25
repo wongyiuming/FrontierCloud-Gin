@@ -27,7 +27,7 @@
         return admin && typeof requestHeaders === 'function'
             ? requestHeaders() : {'Content-Type': 'application/json'};
     }
-    async function jsonRequest(path, body) {
+    async function jsonRequest(path, body, requestSession = session) {
         // Bound both headers and body to the worker's grant wait. Otherwise a
         // hung handshake keeps every retry waiting on the same session promise.
         const controller = new AbortController();
@@ -36,6 +36,16 @@
             const response = await fetch(apiBase + path, {method: 'POST', credentials: 'same-origin',
                 cache: 'no-store', headers: headers(), body: JSON.stringify(body), signal: controller.signal});
             if (response.ok) return await response.json();
+            // The Master can lose the browser session before its local deadline.
+            // Reject this request and let the next selection establish a new one.
+            if (!admin && response.status === 401 && requestSession && body.session_id === requestSession.session_id) {
+                requestSession.revoked = true;
+                if (requestSession === session) {
+                    session = null;
+                    envelopes.clear();
+                    navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-revoke', token});
+                }
+            }
             // A proxy may send plain text. Keep its status for the worker's retry policy.
             const data = await response.json().catch(() => null);
             const error = new Error(typeof data?.detail === 'string' ? data.detail : '浏览器密钥授权失败');
@@ -149,7 +159,7 @@
             .every(field => a[field] === b[field]);
     }
     function sameSourceDescriptor(a, b) {
-        return ['transport', 'object_id', 'resource_id', 'track_resource_id', 'size_bytes', 'native_source', 'source_identity_version', 'kind', 'encrypted']
+        return ['transport', 'object_id', 'resource_id', 'track_resource_id', 'size_bytes', 'native_source', 'source_identity_version', 'kind', 'encrypted', 'audioPlayback']
             .every(field => a[field] === b[field]) && sameEncryptionDescriptor(a.encryption, b.encryption);
     }
     async function fileGrant(filePath, expectedFileId = '', revalidate = false) {
@@ -207,11 +217,16 @@
             const activeSession = await getSession();
             const data = await jsonRequest('/key', {session_id: activeSession.session_id, file_path: filePath,
                 ...(descriptor?.native_source ? {resource_id: descriptor.resource_id, object_id: descriptor.object_id,
-                    ...(descriptor.kind === 'lyric' ? {track_resource_id: descriptor.track_resource_id} : {})} : {})});
+                    ...(descriptor.kind === 'lyric' ? {track_resource_id: descriptor.track_resource_id} : {})} : {})}, activeSession);
             if (expectedFileId && data.encryption?.file_id !== expectedFileId) {
                 const error = new Error('文件已替换，请刷新目录后重新选择'); error.status = 409; throw error;
             }
             const key = await unwrap(activeSession, data.encryption, data.key_envelope);
+            // A proactive handshake can replace a still-live session while
+            // this request is in flight. Only a refusal retires it early.
+            if (activeSession.revoked) {
+                const error = new Error('临时密钥会话已失效'); error.status = 401; throw error;
+            }
             if (data.source_error || !(data.source_url || data.download_url)) {
                 const error = new Error('当前资源数据路径不可用，请联系管理员');
                 error.status = 503;
@@ -297,7 +312,8 @@
                         || !descriptor.encryption || !metaFields.every(field => descriptor.encryption[field] === data.encryption[field])) {
                         const error = new Error('媒体资源授权无效'); error.status = 403; throw error;
                     }
-                    Object.assign(grant, {transport: 'Native', kind: 'media', source_identity_version: 1, resource_id: data.resource_id, object_id: data.object_id,
+                    Object.assign(grant, {transport: 'Native', kind: 'media', audioPlayback: descriptor.audioPlayback,
+                        source_identity_version: 1, resource_id: data.resource_id, object_id: data.object_id,
                         source_object_id: alias, source_owner_id: data.source_owner_id, source_revision: data.source_revision});
                 }
                 grant.source_headers = {[capabilityHeader]: signed[capabilityHeader]};
@@ -394,6 +410,7 @@
         const data = event.data;
         if (!data || data.token !== token || event.source !== navigator.serviceWorker.controller) return;
         if (data.type === 'fc-crypto-fault') {
+            envelopes.delete(workerPaths.get(data.file_path) || data.file_path);
             faults.set(data.file_path, data.error || '加密媒体完整性校验失败');
             window.dispatchEvent(new CustomEvent('frontier-crypto-fault', {detail: data}));
             return;
@@ -420,7 +437,8 @@
         const query = new URLSearchParams();
         if (download) query.set('download', '1');
         if (fileId) query.set('object', fileId);
-        return `/__fc_media/${token}/${encodeURIComponent(workerPath(filePath))}${query.size ? '?' + query : ''}`;
+        const suffix = query.toString();
+        return `/__fc_media/${token}/${encodeURIComponent(workerPath(filePath))}${suffix ? '?' + suffix : ''}`;
     }
     function preloadAudio(current, next) {
         const items = [];
@@ -447,6 +465,7 @@
             if (!path) throw new Error('加密媒体路径缺失');
             if (media.source_identity_version !== undefined && (media.source_identity_version !== 1 || media.native_source !== true)) throw new Error('媒体身份版本无效');
             const descriptor = {transport: media.transport, object_id: media.object_id, resource_id: media.resource_id,
+                audioPlayback: !admin && media.type === 'audio',
                 size_bytes: media.size_bytes, native_source: media.native_source, source_identity_version: media.source_identity_version, kind: 'media', encryption: media.encryption, encrypted: media.encrypted};
             const previous = sources.get(path);
             if (previous?.source_identity_version === 1 && descriptor.source_identity_version !== 1) throw new Error('媒体身份版本已变化，请刷新页面');
@@ -816,6 +835,9 @@
         const handle = workerPath(filePath);
         faults.delete(handle);
         envelopes.delete(filePath);
+        // A late grant reply from before a manual retry must not refill the cache.
+        const descriptor = sources.get(filePath);
+        if (descriptor) sources.set(filePath, {...descriptor});
         navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-invalidate', token, file_path: handle});
     }
 
@@ -883,6 +905,7 @@
     window.addEventListener('pagehide', event => {
         if (event.persisted) return;
         navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-revoke', token});
+        if (session) session.revoked = true;
         session = null;
         envelopes.clear();
         workerPaths.clear();
