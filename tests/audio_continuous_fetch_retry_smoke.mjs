@@ -9,7 +9,7 @@ const requests = [];
 let firstPulls = 0;
 
 async function nativeFetch(input, init = {}) {
-    const url = new URL(String(input), 'https://520mall.cc');
+    const url = new URL(String(input), 'https://media.fixture.test');
     const range = new Headers(init.headers || {}).get('Range');
     requests.push({input: url.href, range});
 
@@ -90,8 +90,8 @@ const context = {
         getElementById(id) { return id === 'playerDirectoryLabel' ? host : null; },
     },
     location: {
-        href: 'https://520mall.cc/media/player?path=music%2Ffixture',
-        origin: 'https://520mall.cc',
+        href: 'https://media.fixture.test/media/player?path=music%2Ffixture',
+        origin: 'https://media.fixture.test',
         search: '?path=music%2Ffixture',
     },
     fetch: nativeFetch,
@@ -405,7 +405,7 @@ const requestSignal = await isolatedRetry(async (_input, init) => {
         start(c) { init.signal.addEventListener('abort', () => c.error(init.signal.reason), {once: true}); },
     }));
 });
-const requestSignalResponse = await requestSignal.fetch(new Request('https://520mall.cc/api/v1/media/stream',
+const requestSignalResponse = await requestSignal.fetch(new Request('https://media.fixture.test/api/v1/media/stream',
     {signal: requestAbort.signal}), {credentials: 'same-origin'});
 requestAbort.abort(new DOMException('request cancelled', 'AbortError'));
 await assert.rejects(requestSignalResponse.arrayBuffer(), error => error.name === 'AbortError');

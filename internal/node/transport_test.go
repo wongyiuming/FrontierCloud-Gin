@@ -75,12 +75,12 @@ func TestStorageDigestStatUsesIndependentBoundedPool(t *testing.T) {
 }
 
 func TestEndpointRejectsNonRootAndUnsafeAddresses(t *testing.T) {
-	for _, value := range []string{"http://192.168.6.201", "https://localhost", "https://127.0.0.1", "https://169.254.169.254", "https://224.0.0.1", "https://0.0.0.0", "https://[::1]", "https://user:password@node.test", "https://node.test/path", "https://node.test/?secret=abc", "https://node.test/#fragment", "https://node.test?", "https://node.test:0", "https://node.test:65536", "https://metadata.google.internal", "https://test.localhost"} {
+	for _, value := range []string{"http://10.23.45.67", "https://localhost", "https://127.0.0.1", "https://169.254.169.254", "https://224.0.0.1", "https://0.0.0.0", "https://[::1]", "https://user:password@node.test", "https://node.test/path", "https://node.test/?secret=abc", "https://node.test/#fragment", "https://node.test?", "https://node.test:0", "https://node.test:65536", "https://metadata.google.internal", "https://test.localhost"} {
 		if _, err := Endpoint(value); err == nil {
 			t.Fatalf("accepted endpoint %s", value)
 		}
 	}
-	for value, want := range map[string]string{"https://NODE.test:443/": "https://node.test", "https://192.168.6.201:14443": "https://192.168.6.201:14443", "https://例子.测试/": "https://xn--fsqu00a.xn--0zwm56d"} {
+	for value, want := range map[string]string{"https://NODE.test:443/": "https://node.test", "https://10.23.45.67:14443": "https://10.23.45.67:14443", "https://例子.测试/": "https://xn--fsqu00a.xn--0zwm56d"} {
 		got, err := Endpoint(value)
 		if err != nil || got != want {
 			t.Fatalf("%s => %s %v", value, got, err)
@@ -235,7 +235,7 @@ func TestControlPrivateCAIdentityPinningBoundedBodiesAndNoRedirects(t *testing.T
 	}))
 	transport := testTransport(t, server, roots)
 	peer, err := transport.Identity(ctx, "https://node.test", id, public, "Follower")
-	if err != nil || peer.ID != id || peer.VerifiedAddress.String()!=server.Listener.Addr().(*net.TCPAddr).IP.String() {
+	if err != nil || peer.ID != id || peer.VerifiedAddress.String() != server.Listener.Addr().(*net.TCPAddr).IP.String() {
 		t.Fatalf("private CA identity %+v %v", peer, err)
 	}
 	if _, err = transport.Identity(ctx, "https://node.test", strings.Repeat("3", 32), public, "Follower"); err == nil {
