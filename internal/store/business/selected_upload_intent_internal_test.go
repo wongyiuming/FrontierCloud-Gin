@@ -304,6 +304,47 @@ func TestSelectedOpaqueReservationPinsPolicyAndRollsBackAtomically(t *testing.T)
 	if _, err = reserve(intent, binding, 1, origin); !errors.Is(err, store.ErrNodeState) {
 		t.Fatal("superseded policy accepted", err)
 	}
+	// A new capability follows an acknowledged administrative change. The
+	// original reservation, relationship and descriptor stay immutable.
+	checkRoute := func(want nativeTransportReceipt) {
+		t.Helper()
+		if err := r.ingressWrite(ctx, func(q queryer) error {
+			rec, found, e := r.recoverSelectedOpaqueCapacityTx(ctx, q, key, upload)
+			if e != nil || !found || rec.Capacity.capacity() != intent || rec.Policy != "Direct" || rec.Revision != 1 {
+				return errors.New("policy change rewrote the durable reservation")
+			}
+			for _, live := range []bool{true, false} {
+				got, e := r.selectedOperationPolicyTx(ctx, q, key, rec, live)
+				if want.Transport == "" {
+					if !errors.Is(e, store.ErrNodeState) {
+						return errors.New("unacknowledged policy accepted")
+					}
+				} else if e != nil || got != want {
+					return fmt.Errorf("route mismatch: got %+v, want %+v, err %v", got, want, e)
+				}
+			}
+			rec.RelationshipBinding = strings.Repeat("b", 64)
+			if _, e = r.selectedOperationPolicyTx(ctx, q, key, rec, false); !errors.Is(e, store.ErrNodeState) {
+				return errors.New("changed relationship accepted")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkRoute(nativeTransportReceipt{})
+	if err = r.RecordNativeTransportApplication(ctx, relID, 2, "Relay"); err != nil {
+		t.Fatal(err)
+	}
+	checkRoute(nativeTransportReceipt{Transport: "Relay", Revision: 2})
+	if _, err = r.ConfirmNativeTransport(ctx, owner, "Direct", 2, store.NodeAudit{}); err != nil {
+		t.Fatal(err)
+	}
+	checkRoute(nativeTransportReceipt{})
+	if err = r.RecordNativeDirectApplication(ctx, relID, 3, origin); err != nil {
+		t.Fatal(err)
+	}
+	checkRoute(nativeTransportReceipt{Transport: "Direct", Revision: 3, Origin: origin})
 }
 
 func TestSelectedPendingBindingCoversEncryptionDescriptor(t *testing.T) {

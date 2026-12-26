@@ -142,6 +142,7 @@ func TestSelectedOwnerIntentSurvivesRestartAndRejectsChangedBinding(t *testing.T
 		t.Fatal(err)
 	}
 	claim := protocol.SelectedStorageUpload{Master: strings.Repeat("1", 32), Owner: strings.Repeat("2", 32), Relationship: strings.Repeat("3", 32), RelationshipBinding: strings.Repeat("4", 64), Generation: strings.Repeat("5", 64), StageID: strings.Repeat("6", 64), ObjectID: strings.Repeat("7", 64), ContentSHA256: strings.Repeat("8", 64), PublishChallenge: strings.Repeat("9", 64), CleanupChallenge: strings.Repeat("a", 64), OperationID: strings.Repeat("c", 64), Size: 1, AdminBinding: strings.Repeat("d", 64), ExpiresAt: 1}
+	claim.Policy, claim.Revision, claim.ResourceOrigin = "Direct", 1, "https://owner.test"
 	lease, err := acquireOperationLease(context.Background(), root, claim.OperationID)
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +171,20 @@ func TestSelectedOwnerIntentSurvivesRestartAndRejectsChangedBinding(t *testing.T
 	if err = persistOwnerIntent(context.Background(), root, v, claim, true, false); err != nil {
 		t.Fatal("authenticated retry changed only session", err)
 	}
+	claim.Policy, claim.Revision, claim.ResourceOrigin = "Relay", 2, ""
+	if err = persistOwnerIntent(context.Background(), root, v, claim, true, false); err != nil {
+		t.Fatal("recovery lost the same operation after Relay application", err)
+	}
+	claim.Policy, claim.Revision, claim.ResourceOrigin = "Direct", 3, "https://new-owner.test"
+	if err = persistOwnerIntent(context.Background(), root, v, claim, true, true); err != nil {
+		t.Fatal("cleanup lost the same operation after Direct reapplication", err)
+	}
 	changed := claim
+	changed.RelationshipBinding = strings.Repeat("b", 64)
+	if err = persistOwnerIntent(context.Background(), root, v, changed, true, true); err == nil {
+		t.Fatal("changed relationship accepted")
+	}
+	changed = claim
 	changed.StageID = strings.Repeat("b", 64)
 	if err = persistOwnerIntent(context.Background(), root, v, changed, true, false); err == nil {
 		t.Fatal("changed scope accepted")

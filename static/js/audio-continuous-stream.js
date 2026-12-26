@@ -65,28 +65,12 @@
         return entries;
     }
 
-    function compatibleIndices() {
-        const result = [];
-        for (let index = 0; index < (currentMediaList?.length || 0); index += 1) {
-            if (streamCompatible(currentMediaList[index])) result.push(index);
-        }
-        return result;
-    }
-
-    function cyclicOrder(startIndex) {
-        const indices = compatibleIndices();
-        if (!indices.length) return [];
-        const startAt = indices.indexOf(startIndex);
-        if (startAt < 0) return indices;
-        return [...indices.slice(startAt), ...indices.slice(0, startAt)];
-    }
-
-    function nextCompatibleIndex(fromIndex, direction) {
-        const length = currentMediaList?.length || 0;
+    function nextCompatibleIndex(fromIndex, direction, entries = currentMediaList) {
+        const length = entries?.length || 0;
         if (!length) return null;
         for (let offset = 1; offset <= length; offset += 1) {
             const index = (fromIndex + direction * offset + length * 2) % length;
-            if (streamCompatible(currentMediaList[index])) return index;
+            if (streamCompatible(entries[index])) return index;
         }
         return null;
     }
@@ -346,10 +330,8 @@
     }
 
     class ContinuousAudioSession {
-        constructor(startIndex, options = {}) {
+        constructor(options = {}) {
             this.generation = ++sessionGeneration;
-            this.order = cyclicOrder(startIndex);
-            this.orderPosition = 0;
             this.mediaSource = new MediaSource();
             this.objectUrl = URL.createObjectURL(this.mediaSource);
             this.sourceBuffer = null;
@@ -359,7 +341,6 @@
             this.appendPromise = null;
             this.closed = false;
             this.fetchController = new AbortController();
-            this.startIndex = startIndex;
             this.lastPrunedBefore = 0;
             this.quotaWaitCount = 0;
             this.seekTimer = null;
@@ -480,6 +461,7 @@
             if (this.closed || session !== this || this.generation !== sessionGeneration) throw new Error('stale session');
             const video = art?.video;
             if (!video) return;
+            const signal = this.reading?.controller.signal || this.fetchController.signal;
             await new Promise(resolve => {
                 let settled = false;
                 const finish = () => {
@@ -487,12 +469,12 @@
                     settled = true;
                     window.clearTimeout(timer);
                     video.removeEventListener('timeupdate', finish);
-                    this.fetchController.signal.removeEventListener('abort', finish);
+                    signal.removeEventListener('abort', finish);
                     resolve();
                 };
                 const timer = window.setTimeout(finish, 500);
                 video.addEventListener('timeupdate', finish, {once: true});
-                this.fetchController.signal.addEventListener('abort', finish, {once: true});
+                signal.addEventListener('abort', finish, {once: true});
             });
         }
 
@@ -500,6 +482,7 @@
             const initialTime = Number(art?.video?.currentTime) || 0;
             let waitForAdvance = quotaExceeded;
             while (!this.closed && session === this && this.generation === sessionGeneration) {
+                this.reading?.controller.signal.throwIfAborted();
                 await this.pruneBeforeActive();
                 const currentTime = Number(art?.video?.currentTime) || 0;
                 if (waitForAdvance && currentTime > initialTime + BOUNDARY_EPSILON) waitForAdvance = false;
@@ -524,7 +507,8 @@
 
         appendBufferOnce(chunk) {
             return this.serializeSourceBuffer(() => waitForEvent(this.sourceBuffer, 'updateend',
-                ['error', 'abort'], this.fetchController.signal, () => this.sourceBuffer.appendBuffer(chunk)));
+                ['error', 'abort'], this.reading?.controller.signal || this.fetchController.signal,
+                () => this.sourceBuffer.appendBuffer(chunk)));
         }
 
         async appendBytes(value) {
@@ -554,19 +538,84 @@
             window.FrontierMediaCrypto?.preloadAudio?.(currentMediaList[index], currentMediaList[next]);
         }
 
+        reconcileCatalog(previous) {
+            // Segment offsets belong to MSE. Only their catalog positions
+            // change when the fresh listing replaces the session snapshot.
+            const positions = new Map();
+            currentMediaList.forEach((media, i) => positions.set(mediaIdentity(media), i));
+            const rebind = track => {
+                const media = previous[track.index];
+                const index = positions.get(mediaIdentity(media));
+                track.index = mediaSourceKey(media) === mediaSourceKey(currentMediaList[index]) ? index : -1;
+            };
+            const upcoming = this.activeSegment && previous[nextCompatibleIndex(this.activeSegment.index, 1, previous)];
+            this.segments.forEach(rebind);
+            if (this.reading) rebind(this.reading);
+            if (!this.activeSegment) return;
+
+            // Only a contiguous run around the active track can be reused
+            // for both forward playback and a manual jump to a previous track.
+            let tail = this.segments.indexOf(this.activeSegment);
+            let head = tail;
+            while (head > 0 && this.segments[head - 1].index === nextCompatibleIndex(this.segments[head].index, -1)) head--;
+            while (tail + 1 < this.segments.length
+                && this.segments[tail + 1].index === nextCompatibleIndex(this.segments[tail].index, 1)) tail++;
+            const stale = this.segments[tail + 1];
+            this.segments = this.segments.slice(head, tail + 1);
+            if (stale || (this.reading && !this.reading.segment
+                && this.reading.index !== this.nextAppendIndex())) this.cancelRead();
+            if (stale) this.trimLookahead(stale.start);
+            const next = currentMediaList[nextCompatibleIndex(this.activeSegment.index, 1)];
+            if (mediaSourceKey(upcoming) !== mediaSourceKey(next)) this.preloadActive();
+        }
+
+        trimLookahead(start) {
+            // Replace only the obsolete suffix. In sequence mode the next
+            // append must start at the retained tail, not the old group end.
+            this.trimming = this.serializeSourceBuffer(async () => {
+                const buffer = this.sourceBuffer;
+                buffer.abort();
+                const end = this.bufferedEnd();
+                if (end > start) {
+                    await waitForEvent(buffer, 'updateend', ['error', 'abort'],
+                        this.fetchController.signal, () => buffer.remove(start, end));
+                }
+                buffer.timestampOffset = start;
+            });
+            void this.trimming.then(() => {
+                this.trimming = null;
+                return this.ensureLookahead();
+            }).catch(error => this.fail(error));
+        }
+
         nextAppendIndex() {
-            if (!this.order.length) return null;
-            const index = this.order[this.orderPosition % this.order.length];
-            this.orderPosition = (this.orderPosition + 1) % this.order.length;
-            return index;
+            const tail = this.segments[this.segments.length - 1];
+            return tail ? nextCompatibleIndex(tail.index, 1) : currentIndex;
+        }
+
+        cancelRead() {
+            this.reading?.controller.abort();
+            void this.reading?.reader?.cancel().catch(() => {});
         }
 
         async appendTrack(index) {
-            const media = currentMediaList?.[index];
-            if (!media || !streamCompatible(media)) return false;
+            const request = {index, controller: new AbortController()};
+            this.reading = request;
+            try {
+                return await this.readTrack(request);
+            } catch (error) {
+                if (!request.controller.signal.aborted) throw error;
+                return false;
+            } finally {
+                this.reading = null;
+            }
+        }
+
+        async readTrack(request) {
+            const media = currentMediaList[request.index];
 
             let seek = null;
-            if (index === this.startIndex && this.initialSeek && !this.initialSeekConsumed) {
+            if (this.initialSeek && !this.initialSeekConsumed) {
                 this.initialSeekConsumed = true;
                 seek = seekRangePlan(
                     this.initialSeek.seekSeconds,
@@ -575,20 +624,18 @@
                 );
             }
 
-            let response;
-            try {
-                let headers = seek?.rangeStart > 0 ? {Range: `bytes=${seek.rangeStart}-`} : undefined;
-                // This hint stays on the virtual request. The worker decides
-                // whether the owning page still has a matching audio grant.
-                if (media.encryption && media.source_identity_version === 1 && media.url.startsWith('/__fc_media/')) {
-                    headers = {...headers, 'X-Fc-Audio-Playback': '1'};
-                }
-                response = await fetch(media.url, {
-                    credentials: 'same-origin', headers, signal: this.fetchController.signal,
-                });
-            } catch (error) {
-                if (this.closed || session !== this) return false;
-                throw error;
+            let headers = seek?.rangeStart > 0 ? {Range: `bytes=${seek.rangeStart}-`} : undefined;
+            // This hint stays on the virtual request. The worker decides
+            // whether the owning page still has a matching audio grant.
+            if (media.encryption && media.source_identity_version === 1 && media.url.startsWith('/__fc_media/')) {
+                headers = {...headers, 'X-Fc-Audio-Playback': '1'};
+            }
+            const response = await fetch(media.url, {
+                credentials: 'same-origin', headers, signal: request.controller.signal,
+            });
+            if (request.controller.signal.aborted) {
+                void response.body?.cancel().catch(() => {});
+                return false;
             }
             if (!response.ok || !response.body) {
                 throw new Error('audio response unavailable');
@@ -605,7 +652,7 @@
 
             const start = this.bufferedEnd();
             const segment = {
-                index,
+                index: request.index,
                 start,
                 end: null,
                 duration: null,
@@ -622,9 +669,11 @@
                 segment.durationHint = seek.duration;
                 latchPresentationDuration(segment, seek.duration);
             }
+            request.segment = segment;
             this.segments.push(segment);
             if (!this.activeSegment) this.activeSegment = segment;
             const reader = response.body.getReader();
+            request.reader = reader;
             let bytes = 0;
             let pending = [];
             let pendingBytes = 0;
@@ -707,7 +756,7 @@
                     }
                     if (pendingBytes && Date.now() - pendingSince >= APPEND_MAX_WAIT_MS) await flush();
                 }
-                if (this.closed || session !== this) return false;
+                if (request.controller.signal.aborted) return false;
                 await flush();
                 if (responseLength && bytes !== responseLength) throw new Error('audio response length mismatch');
             } finally {
@@ -736,19 +785,12 @@
         async ensureLookahead() {
             if (this.appendPromise || this.closed || this.blockedError || session !== this) return this.appendPromise;
             this.appendPromise = (async () => {
-                let failures = 0;
-                while (!this.closed && session === this && this.futureSegmentCount() < LOOKAHEAD_TRACKS) {
+                while (!this.closed && session === this && !this.trimming && this.futureSegmentCount() < LOOKAHEAD_TRACKS) {
                     const index = this.nextAppendIndex();
                     if (index === null) break;
-                    const appended = await this.appendTrack(index);
-                    if (!appended) {
-                        failures += 1;
-                        if (failures >= Math.max(1, this.order.length)) break;
-                    } else {
-                        failures = 0;
-                    }
+                    await this.appendTrack(index);
                 }
-                if (!this.segments.length) throw new Error('no continuous audio track could be appended');
+                if (!this.closed && !this.segments.length) throw new Error('no continuous audio track could be appended');
             })();
             try {
                 await this.appendPromise;
@@ -855,6 +897,7 @@
         stop() {
             if (this.closed) return;
             this.closed = true;
+            this.cancelRead();
             this.fetchController.abort();
             window.clearTimeout(this.seekTimer);
             if (session === this) {
@@ -904,7 +947,7 @@
             activeObjectUrl = null;
         }
 
-        const next = new ContinuousAudioSession(index, options);
+        const next = new ContinuousAudioSession(options);
         session = next;
         const media = currentMediaList[index];
         ++playerSwitchSequence;
@@ -934,8 +977,16 @@
     }
 
     applyMediaCatalog = function applyContinuousAudioCatalog(entries) {
+        const previous = currentMediaList;
+        const active = session;
         annotateCatalog(entries);
+        if (Array.isArray(entries) && !entries.length) {
+            active?.stop();
+        }
         legacy.applyMediaCatalog(entries);
+        if (active && active === session && entries === currentMediaList && previous !== entries) {
+            active.reconcileCatalog(previous);
+        }
         decoratePlaylist();
     };
 

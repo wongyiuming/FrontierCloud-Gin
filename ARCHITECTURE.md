@@ -84,7 +84,12 @@ actionable error; never silently select another member or move existing data.
 Historical split-owner folders fail closed. The server rechecks destination,
 relationship, applicable policy and capacity in the reservation transaction.
 Concurrent reservations account for `reserved_bytes`, and resume, cancel and
-recovery remain bound to the original member and object identity.
+recovery remain bound to the original member, relationship and object identity.
+A new upload ticket uses the currently acknowledged owner policy. An
+administrator can explicitly change it while work is pending. Loss of
+connectivity never selects another route. After a cleanup receipt is durable,
+retrying cancellation with the same upload ID finishes the original settlement
+without another request to the owner.
 
 Historical media requires **no migration** for this feature. Existing `storage_member_id`, `member_kind`, and `transport` remain the source of truth for the existing placement/site-type model; they are not a substitute for the independent native transport policy and ingress-relative effective access. A missing transport in a local/Standalone media tree is treated as primary/local for that existing presentation. Changing this presentation must not rewrite historical ownership.
 
@@ -265,7 +270,7 @@ For mutable catalog APIs, the HTTP client revalidates while a single-process cac
 
 ## 9. Playback continuity
 
-Compatible MP3 playback is one continuous browser media session: one audio element, one `MediaSource`, and one `audio/mpeg` `SourceBuffer` in sequence mode. A track boundary updates business metadata and accounting; it must not recreate the player, switch `src`, call `load()`, or introduce a second standby element.
+Compatible MP3 playback is one continuous browser media session: one audio element, one `MediaSource`, and one `audio/mpeg` `SourceBuffer` in sequence mode. Each appended segment retains its media identity when a catalog refresh reorders the queue. A track boundary updates business metadata and accounting; it must not recreate the player, switch `src`, call `load()`, or introduce a second standby element.
 
 The browser keeps a bounded playback window rather than downloading an album into an unbounded SourceBuffer. Appends are backpressured by the playback clock, old ranges are pruned after a boundary, and `QuotaExceededError` retries the same bytes silently without marking a track as failed.
 

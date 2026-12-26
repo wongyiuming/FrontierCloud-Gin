@@ -11,6 +11,7 @@ python3 scripts/check_ci_assets.py
 git diff --check
 for file in static/js/*.js; do node --check "$file"; done
 node scripts/obfuscate-media-crypto.mjs --check
+node tests/account_navigation_smoke.mjs
 node tests/media_crypto_build_smoke.mjs
 node tests/media_crypto_smoke.mjs
 FC_CRYPTO_COMPILED=1 node tests/media_crypto_smoke.mjs

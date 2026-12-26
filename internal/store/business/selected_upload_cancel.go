@@ -17,7 +17,7 @@ import (
 // transaction and returning a distinct short-lived cleanup capability. It
 // deliberately retains tree pending state and quota until a verified Owner
 // cleanup and a separate atomic completion. It is not a product endpoint.
-func (r *Repository) beginSelectedCancel(ctx context.Context, tree *sealedtree.SQLStore, key []byte, v *vault.Vault, uploadID, sessionHash, adminOrigin string, check func(context.Context, queryer, *sealedtree.CoordinatedMutation, sealedtree.SelectedPending, string) error) (string, error) {
+func (r *Repository) beginSelectedCancel(ctx context.Context, tree *sealedtree.SQLStore, key []byte, v *vault.Vault, uploadID, sessionHash, adminOrigin string, check selectedGrantCheck) (string, error) {
 	if r == nil || ctx == nil || tree == nil || !validCapacityKey(key) || v == nil || !nodeIDPattern.MatchString(uploadID) || !nodeHashPattern.MatchString(sessionHash) || check == nil {
 		return "", store.ErrNodeState
 	}
@@ -32,10 +32,11 @@ func (r *Repository) beginSelectedCancel(ctx context.Context, tree *sealedtree.S
 		if err != nil || verifySelectedPendingBinding(key, selected, pending) != nil {
 			return store.ErrNodeState
 		}
-		if err = check(c, q, m, pending, sessionHash); err != nil {
+		route, err := r.selectedOperationPolicyTx(c, q, key, selected, false)
+		if err != nil {
 			return err
 		}
-		if err = r.selectedFinalizePolicyTx(c, q, key, selected); err != nil {
+		if err = check(c, q, m, pending, sessionHash, route); err != nil {
 			return err
 		}
 		scope, found, err := r.selectedScopeTx(c, q, key, selected)
@@ -78,7 +79,7 @@ func (r *Repository) beginSelectedCancel(ctx context.Context, tree *sealedtree.S
 			return store.ErrNodeState
 		}
 		now := time.Now().Unix()
-		claim := protocol.SelectedStorageUpload{Relationship: relation.ID, Master: capacity.MasterID, Owner: capacity.MemberID, MediaID: pending.Placement.ReadAlias, ObjectID: capacity.BlobID, UploadID: selected.UploadID, OperationID: capacity.OperationID, ContentSHA256: capacity.Digest, Size: capacity.Bytes, Policy: selected.Policy, Revision: selected.Revision, ResourceOrigin: pending.Admission.Origin, AdminOrigin: adminOrigin, AdminBinding: admin, RelationshipBinding: scope.RelationshipBinding, Generation: scope.Generation, StageID: scope.StageID, PublishChallenge: scope.PublishChallenge, CleanupChallenge: scope.CleanupChallenge, ExpiresAt: now + protocol.TokenSeconds, Encryption: pending.Placement.Encryption}
+		claim := protocol.SelectedStorageUpload{Relationship: relation.ID, Master: capacity.MasterID, Owner: capacity.MemberID, MediaID: pending.Placement.ReadAlias, ObjectID: capacity.BlobID, UploadID: selected.UploadID, OperationID: capacity.OperationID, ContentSHA256: capacity.Digest, Size: capacity.Bytes, Policy: route.Transport, Revision: route.Revision, ResourceOrigin: route.Origin, AdminOrigin: adminOrigin, AdminBinding: admin, RelationshipBinding: scope.RelationshipBinding, Generation: scope.Generation, StageID: scope.StageID, PublishChallenge: scope.PublishChallenge, CleanupChallenge: scope.CleanupChallenge, ExpiresAt: now + protocol.TokenSeconds, Encryption: pending.Placement.Encryption}
 		token, err = protocol.SignSelectedStorageCleanup(credential, claim, now)
 		return err
 	})
@@ -86,6 +87,10 @@ func (r *Repository) beginSelectedCancel(ctx context.Context, tree *sealedtree.S
 		return "", err
 	}
 	return token, nil
+}
+
+func selectedCleanupReceipt(capacity OpaqueCapacityIntent, scope OpaqueCapacityScope) protocol.OpaqueCapacityReceipt {
+	return protocol.OpaqueCapacityReceipt{Kind: "opaque-capacity-cleaned-v1", MasterID: capacity.MasterID, OwnerID: capacity.MemberID, RelationshipID: scope.RelationshipID, RelationshipBinding: scope.RelationshipBinding, Generation: scope.Generation, OperationID: capacity.OperationID, StageID: scope.StageID, BlobID: capacity.BlobID, Digest: capacity.Digest, Challenge: scope.CleanupChallenge, Bytes: capacity.Bytes, State: "cleaned"}
 }
 
 func selectedCleanupBinding(key []byte, receipt protocol.OpaqueCapacityReceipt, signature string) (string, error) {
@@ -125,7 +130,7 @@ func (r *Repository) finishSelectedCancel(ctx context.Context, tree *sealedtree.
 		if err != nil || !found || scope.Settled || scope.CompletionBinding != "" || scope.CleanupSignature != signature {
 			return store.ErrNodeState
 		}
-		expected := protocol.OpaqueCapacityReceipt{Kind: "opaque-capacity-cleaned-v1", MasterID: capacity.MasterID, OwnerID: capacity.MemberID, RelationshipID: scope.RelationshipID, RelationshipBinding: scope.RelationshipBinding, Generation: scope.Generation, OperationID: capacity.OperationID, StageID: scope.StageID, BlobID: capacity.BlobID, Digest: capacity.Digest, Challenge: scope.CleanupChallenge, Bytes: capacity.Bytes, State: "cleaned"}
+		expected := selectedCleanupReceipt(capacity, scope)
 		if receipt != expected {
 			return store.ErrNodeState
 		}

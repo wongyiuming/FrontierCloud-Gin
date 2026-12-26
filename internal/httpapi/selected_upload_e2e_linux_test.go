@@ -65,6 +65,9 @@ func (selectedE2ELease) Release()                        {}
 func TestSelectedAdminToOwnerHTTPAndDurableCompletion(t *testing.T) {
 	selectedAdminE2E(t, selectedFixtureOptions{})
 }
+func TestSelectedAdminRecoveryAcrossAppliedPolicies(t *testing.T) {
+	selectedAdminE2E(t, selectedFixtureOptions{changePolicy: true})
+}
 func TestSelectedAdminRelayAndDurableCompletion(t *testing.T) {
 	selectedAdminE2E(t, selectedFixtureOptions{relay: true})
 }
@@ -110,6 +113,7 @@ func TestSelectedRecordingHTTPSRealRedis(t *testing.T) {
 
 type selectedFixtureOptions struct {
 	relay, local, directRecording, deleteFollower bool
+	changePolicy                                  bool
 	deleteFolder                                  bool
 	realRecordingRedis                            *redis.Client
 	downloadFollower                              bool
@@ -345,7 +349,7 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if relay {
+	if relay || options.changePolicy {
 		relationNow, e := masterDB.Nodes().Relationship(ctx, rid)
 		if e != nil {
 			t.Fatal(e)
@@ -609,6 +613,27 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	if collision.Code != 409 || !strings.Contains(collision.Body.String(), "upload_name_pending") || !strings.Contains(collision.Body.String(), uploadID) {
 		t.Fatalf("pending collision: %d %s", collision.Code, collision.Body.String())
 	}
+	// Keep a direct path to the actual Owner after the active route has changed.
+	sendDirectOwner := func(method, route, token string, body []byte) *http.Response {
+		t.Helper()
+		req, e := http.NewRequest(method, ownerServer.URL+route, bytes.NewReader(body))
+		if e != nil {
+			t.Fatal(e)
+		}
+		req.Header.Set("Origin", "https://master.test")
+		if token != "" {
+			req.Header.Set("X-Fc-Selected-Upload", token)
+		}
+		if method == "OPTIONS" {
+			req.Header.Set("Access-Control-Request-Method", "PUT")
+			req.Header.Set("Access-Control-Request-Headers", "content-type, x-fc-selected-upload")
+		}
+		result, e := ownerServer.Client().Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return result
+	}
 	sendOwner := func(method, route, token string, body []byte) *http.Response {
 		t.Helper()
 		if relay || local {
@@ -645,23 +670,7 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 			masterRouter.ServeHTTP(w, r)
 			return w.Result()
 		}
-		req, e := http.NewRequest(method, ownerServer.URL+route, bytes.NewReader(body))
-		if e != nil {
-			t.Fatal(e)
-		}
-		req.Header.Set("Origin", "https://master.test")
-		if token != "" {
-			req.Header.Set("X-Fc-Selected-Upload", token)
-		}
-		if method == "OPTIONS" {
-			req.Header.Set("Access-Control-Request-Method", "PUT")
-			req.Header.Set("Access-Control-Request-Headers", "content-type, x-fc-selected-upload")
-		}
-		result, e := ownerServer.Client().Do(req)
-		if e != nil {
-			t.Fatal(e)
-		}
-		return result
+		return sendDirectOwner(method, route, token, body)
 	}
 	if !relay && !local {
 		preflight := sendOwner("OPTIONS", "/api/v1/node/selected-upload", "", nil)
@@ -678,10 +687,51 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	if upload.StatusCode != 200 {
 		t.Fatal("Owner upload", upload.StatusCode)
 	}
+	switchPolicy := func(next, operation string) {
+		t.Helper()
+		policy, err = routing.ConfirmNativeTransport(ctx, ownerID.ID, next, policy.Revision, store.NodeAudit{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked := requestAdmin("POST", base+"/upload/selected/"+uploadID+"/"+operation, nil); blocked.Code != http.StatusConflict {
+			t.Fatal("unapplied policy used", operation, blocked.Code)
+		}
+		relay = next == "Relay"
+		if relay {
+			if err = ownerRepo.AcceptNativeTransportApplication(ctx, rid, policy.Revision, next); err != nil {
+				t.Fatal(err)
+			}
+			err = repo.RecordNativeTransportApplication(ctx, rid, policy.Revision, next)
+		} else {
+			if err = ownerRepo.AcceptNativeDirectApplication(ctx, rid, policy.Revision, "https://follower.test"); err != nil {
+				t.Fatal(err)
+			}
+			err = repo.RecordNativeDirectApplication(ctx, rid, policy.Revision, "https://follower.test")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkOriginalRecovery := func(want int) {
+		t.Helper()
+		resp := sendDirectOwner(http.MethodPost, "/api/v1/node/selected-upload/recover", ticket.Capability, nil)
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("original Direct grant under %s revision %d: got %d, want %d", policy.ConfiguredTransport, policy.Revision, resp.StatusCode, want)
+		}
+	}
+	if options.changePolicy {
+		checkOriginalRecovery(http.StatusOK)
+		switchPolicy("Relay", "resume")
+		checkOriginalRecovery(http.StatusServiceUnavailable)
+	}
 	resume := requestAdmin("POST", base+"/upload/selected/"+uploadID+"/resume", nil)
 	var retried business.SelectedDirectTicket
 	if resume.Code != 200 || json.Unmarshal(resume.Body.Bytes(), &retried) != nil || retried.MemberID != selectedMember {
 		t.Fatal("resume", resume.Code, resume.Body.String())
+	}
+	if options.changePolicy && (retried.Transport != "Relay" || retried.Capability != "") {
+		t.Fatal("resume did not use the applied Relay route")
 	}
 	recovery := sendOwner("POST", "/api/v1/node/selected-upload/recover", retried.Capability, nil)
 	recoveryRaw, err := io.ReadAll(recovery.Body)
@@ -710,6 +760,11 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	}
 	if beforeComplete.Code != 200 || json.Unmarshal(beforeComplete.Body.Bytes(), &pendingStatus) != nil || pendingStatus.State != "pending" || pendingStatus.Receipt == nil || *pendingStatus.Receipt != receipt.Receipt || pendingStatus.Signature != receipt.Signature {
 		t.Fatal("pending receipt recovery", beforeComplete.Code, beforeComplete.Body.String())
+	}
+	if options.changePolicy {
+		switchPolicy("Direct", "resume")
+		// Returning to Direct does not restore the first revision.
+		checkOriginalRecovery(http.StatusServiceUnavailable)
 	}
 	complete := requestAdmin("POST", base+"/upload/selected/"+uploadID+"/complete", receipt)
 	if complete.Code != 200 {
@@ -1916,6 +1971,10 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	if secondAdmission.Code != 200 || json.Unmarshal(secondAdmission.Body.Bytes(), &secondTicket) != nil || (!relay && !local && secondTicket.Capability == "") || ((relay || local) && secondTicket.Capability != "") {
 		t.Fatal("second admission", secondAdmission.Code)
 	}
+	if options.changePolicy {
+		uploadID = cancelID
+		switchPolicy("Relay", "cancel")
+	}
 	cancelResponse := requestAdmin("POST", base+"/upload/selected/"+cancelID+"/cancel", nil)
 	var cleanupTicket business.SelectedDirectTicket
 	if cancelResponse.Code != 200 || json.Unmarshal(cancelResponse.Body.Bytes(), &cleanupTicket) != nil || (!relay && !local && cleanupTicket.Capability == "") || ((relay || local) && cleanupTicket.Capability != "") {
@@ -1934,6 +1993,36 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	if err = json.Unmarshal(cleanupRaw, &cleanupReceipt); err != nil {
 		t.Fatal(err)
 	}
+	if options.changePolicy {
+		// Fail only the second commit after durable receipt storage. A new
+		// login retries by ID alone, without calling the owner again.
+		db := masterDB.Database()
+		if _, err = db.ExecContext(ctx, "CREATE TRIGGER fail_settlement BEFORE UPDATE OF state ON selected_upload_intents WHEN NEW.state='cancelled' BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+			t.Fatal(err)
+		}
+		first := requestAdmin("POST", base+"/upload/selected/"+cancelID+"/cancel/finish", cleanupReceipt)
+		if first.Code != http.StatusConflict {
+			t.Fatal("settlement interruption ignored", first.Code)
+		}
+		if _, err = db.ExecContext(ctx, "DROP TRIGGER fail_settlement"); err != nil {
+			t.Fatal(err)
+		}
+		login, err = auth.Login(ctx, key, admin.RequestInfo{IP: "192.0.2.1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			retry := requestAdmin("POST", base+"/upload/selected/"+cancelID+"/cancel", nil)
+			var result business.SelectedDirectTicket
+			if retry.Code != http.StatusOK || json.Unmarshal(retry.Body.Bytes(), &result) != nil || result.State != "cancelled" || result.UploadID != cancelID || result.MemberID != selectedMember || result.URL != "" || result.Capability != "" {
+				t.Fatal("failed to settle by stable upload ID", retry.Code)
+			}
+		}
+		var reserved, pending, parents int64
+		if err = db.QueryRowContext(ctx, "SELECT reserved_bytes,(SELECT COUNT(*) FROM sealed_tree_pending_files),(SELECT COUNT(*) FROM selected_upload_parent_scopes) FROM cluster_storage_members WHERE member_id=?", selectedMember).Scan(&reserved, &pending, &parents); err != nil || reserved != 0 || pending != 0 || parents != 0 {
+			t.Fatal("cleanup did not release the reservation", reserved, pending, parents, err)
+		}
+	}
 	finishCancel := requestAdmin("POST", base+"/upload/selected/"+cancelID+"/cancel/finish", cleanupReceipt)
 	if finishCancel.Code != 200 {
 		t.Fatal("finish cancel", finishCancel.Code)
@@ -1941,6 +2030,15 @@ func selectedAdminE2E(t *testing.T, options selectedFixtureOptions) {
 	cancelStatus := requestAdmin("GET", base+"/upload/selected/"+cancelID+"/status", nil)
 	if cancelStatus.Code != 200 || !strings.Contains(cancelStatus.Body.String(), `"cancelled"`) {
 		t.Fatal("cancel status", cancelStatus.Code)
+	}
+	if options.changePolicy {
+		// The current Relay request below carries no bearer. Exercise the
+		// original Direct ticket separately against the Owner's TLS router.
+		stale := sendDirectOwner(http.MethodPut, "/api/v1/node/selected-upload", secondTicket.Capability, ciphertext)
+		stale.Body.Close()
+		if stale.StatusCode != http.StatusServiceUnavailable {
+			t.Fatal("Owner replay of old Direct capability after cancellation", stale.StatusCode)
+		}
 	}
 	replay := sendOwner("PUT", "/api/v1/node/selected-upload", secondTicket.Capability, ciphertext)
 	replay.Body.Close()

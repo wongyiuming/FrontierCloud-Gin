@@ -71,6 +71,10 @@ To select a published commit yourself, use the [project setup guide](docs/compos
 For storage joining an existing Master, use its saved 40-character SHA to
 avoid mismatched releases. After installation, use the same Python command
 from the project directory. Restarts check the lock and reuse local images.
+If the first install stops while publishing the files, keep the project
+directory and `.frontiercloud-install` intact. Rerun the same command to finish
+publishing the selected revision. If an existing installation has lost its
+lock, restore its matching files from backup before restarting.
 Only the installer resolves a blank revision. Running the repository's
 Compose files directly still requires an explicit commit.
 
