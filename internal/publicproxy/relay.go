@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 )
 
 const relayPrefix = "/api/v1/media/master-relay/"
@@ -67,13 +69,11 @@ func (h *Handler) serveRelay(w http.ResponseWriter, r *http.Request) {
 	if !h.admitRelayBody(w, r) {
 		return
 	}
-	select {
-	case h.relays <- struct{}{}:
-		defer func() { <-h.relays }()
-	default:
+	if !h.relays.TryAcquire(r.Header) {
 		fail(w, http.StatusServiceUnavailable)
 		return
 	}
+	defer h.relays.Release()
 	ctx, cancel := context.WithTimeout(r.Context(), relayReadLimit)
 	defer cancel()
 	target := *h.master
@@ -84,7 +84,7 @@ func (h *Handler) serveRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Host = h.public.Host
-	for _, name := range []string{"Origin", "Sec-Fetch-Site", "Range", "If-Range", "If-None-Match", "If-Modified-Since", "X-Media-Relay"} {
+	for _, name := range []string{"Origin", "Sec-Fetch-Site", "Range", "If-Range", "If-None-Match", "If-Modified-Since", "X-Media-Relay", network.AudioPrefetchHeader} {
 		for _, value := range r.Header.Values(name) {
 			out.Header.Add(name, value)
 		}

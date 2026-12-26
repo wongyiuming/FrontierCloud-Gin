@@ -74,7 +74,7 @@
             || start < 0 || start >= size || end < start) return null;
         return {start, end: Math.min(end, size - 1), partial: true};
     }
-    async function boundedBytes(response, maximum) {
+    async function boundedBytes(response, maximum, onProgress) {
         if (!response.body) throw new Error('加密数据读取失败');
         const reader = response.body.getReader();
         const chunks = [];
@@ -83,6 +83,8 @@
             while (true) {
                 const {done, value} = await reader.read();
                 if (done) break;
+                if (!value.byteLength) continue;
+                onProgress?.(value.byteLength);
                 length += value.byteLength;
                 if (length > maximum) {
                     const error = new Error('存储响应超过加密分块边界'); error.status = 422; throw error;

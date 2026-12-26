@@ -165,6 +165,14 @@ match a still-valid playback grant. Expiry, known invalidation or an identity
 change requires fresh authorization. After server-side revocation, cached
 audio may still play until the page learns of the change or the grant expires.
 The worker keeps at most 32 MiB in memory for up to five minutes per chunk.
+Sealed audio read-ahead follows the MSE append position and yields to
+foreground reads when playable time runs low. The worker measures idle time
+at the owner while retaining the grant deadline and full-block verification.
+On same-origin Relay GETs, the optional `X-Fc-Audio-Prefetch: 1` hint can
+only lower scheduling priority. It grants no access. Remote ingress binds
+the hint to its signed request to the Master. Storage receives no such hint.
+Each participating relay limits reads to four and admits a speculative read
+only while fewer than three are active.
 
 ## 5. Managed media mutation
 

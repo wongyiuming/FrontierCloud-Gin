@@ -43,7 +43,7 @@ func RegisterOpaqueLocalFollowerRelay(router *gin.Engine, settings config.Config
 	if err != nil {
 		return nil, err
 	}
-	h := &OpaqueFollowerRelay{origin: origin, media: service, control: control, sessions: sessions, tree: tree, reads: make(chan struct{}, 4)}
+	h := &OpaqueFollowerRelay{origin: origin, media: service, control: control, sessions: sessions, tree: tree}
 	serve := func(c *gin.Context) {
 		noStore(c)
 		identity := edge.Resolve(c.Request)

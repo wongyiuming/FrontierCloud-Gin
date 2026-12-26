@@ -179,6 +179,24 @@ stalled.setTimeout = (callback, delay) => setTimeout(callback, delay >= 30000 ? 
 const afterStalls = await stalled.fetch('/__fc_media/session/file', {credentials: 'same-origin'});
 assert.deepEqual([...new Uint8Array(await afterStalls.arrayBuffer())], [1, 2, 3, 4]);
 assert.deepEqual(stalledRanges, [null, null, 'bytes=2-']);
+assert.equal(stalled.frontierCloudContinuousFetchRetry.status().page_timeout_count, 2);
+
+// A new page can be controlled by an old worker during rollout. Only a
+// virtual body with the worker's explicit acknowledgement gets a long guard.
+for (const [url, acknowledged, bodyTimeout] of [
+    ['/__fc_media/session/file', true, 330000],
+    ['/__fc_media/session/file', false, 30000],
+    ['/api/v1/media/stream', true, 30000],
+]) {
+    const delays = [];
+    const probe = await isolatedRetry(async () => new Response(new Uint8Array([7]), {
+        headers: {'Content-Length': '1', ...(acknowledged ? {'X-Fc-Owner-Idle': '1'} : {})},
+    }));
+    probe.setTimeout = (callback, delay) => { delays.push(delay); return setTimeout(callback, delay); };
+    const result = await probe.fetch(url, {credentials: 'same-origin'});
+    assert.equal((await result.arrayBuffer()).byteLength, 1);
+    assert.deepEqual(delays, [30000, bodyTimeout, bodyTimeout]);
+}
 
 let zeroRetries = 0;
 const beforeFirstByte = await isolatedRetry(async () => {

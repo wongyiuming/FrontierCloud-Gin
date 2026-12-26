@@ -27,7 +27,7 @@ type MasterRelay struct {
 	media      *media.Service
 	control    *node.Service
 	sessions   *mediacrypto.Manager
-	reads      chan struct{}
+	reads      network.RelayReads
 	opaqueTree *sealedtree.SQLStore
 }
 
@@ -50,7 +50,7 @@ func RegisterMasterRelay(router *gin.Engine, service *media.Service, control *no
 	if router == nil || service == nil || control == nil || sessions == nil {
 		return nil, errors.New("incomplete Master relay configuration")
 	}
-	h := &MasterRelay{media: service, control: control, sessions: sessions, reads: make(chan struct{}, 4)}
+	h := &MasterRelay{media: service, control: control, sessions: sessions}
 	router.GET("/api/v1/media/master-relay/:resource", h.serve)
 	router.HEAD("/api/v1/media/master-relay/:resource", h.serve)
 	return h, nil
@@ -133,13 +133,11 @@ func (h *MasterRelay) serve(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "Resource authorization invalid or expired")
 		return
 	}
-	select {
-	case h.reads <- struct{}{}:
-		defer func() { <-h.reads }()
-	default:
+	if !h.reads.TryAcquire(c.Request.Header) {
 		detail(c, http.StatusServiceUnavailable, "Resource access busy")
 		return
 	}
+	defer h.reads.Release()
 	ctx, prerequisite, err := h.control.AcquireResourcePrerequisite(c.Request.Context())
 	if err != nil {
 		detail(c, http.StatusServiceUnavailable, "Resource access unavailable")
@@ -202,13 +200,11 @@ func (h *MasterRelay) serveOpaqueMedia(c *gin.Context) {
 		detail(c, http.StatusForbidden, "Resource access unavailable")
 		return
 	}
-	select {
-	case h.reads <- struct{}{}:
-		defer func() { <-h.reads }()
-	default:
+	if !h.reads.TryAcquire(c.Request.Header) {
 		detail(c, http.StatusServiceUnavailable, "Resource access busy")
 		return
 	}
+	defer h.reads.Release()
 	grantDeadline := time.Unix(claim.ExpiresAt, 0)
 	if !grantDeadline.After(time.Now()) {
 		detail(c, http.StatusForbidden, "Resource access unavailable")
@@ -234,7 +230,7 @@ func (h *MasterRelay) serveOpaqueMedia(c *gin.Context) {
 	defer prerequisite.Release()
 	stream, err := h.media.OpenOpaqueMasterRelayMedia(ctx, h.opaqueTree, h.sessions, values[0], c.Param("resource"), func(size int64) bool { return opaqueBrowserCipherRange(c.Request, size) })
 	if err != nil {
-		detail(c, http.StatusForbidden, "Resource access unavailable")
+		detail(c, opaqueMasterReadStatus(err), "Resource access unavailable")
 		return
 	}
 	defer stream.Close()

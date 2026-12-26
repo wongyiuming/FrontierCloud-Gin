@@ -357,7 +357,7 @@ func (h *MasterDirect) serveOpaqueMedia(c *gin.Context) {
 	defer controller.SetWriteDeadline(time.Time{})
 	stream, err := h.media.OpenOpaqueMasterDirectMedia(bounded, h.opaqueTree, h.sessions, values[0], h.origin, c.Param("resource"), func(size int64) bool { return opaqueBrowserCipherRange(c.Request, size) })
 	if err != nil {
-		detail(c, http.StatusForbidden, "Resource access unavailable")
+		detail(c, opaqueMasterReadStatus(err), "Resource access unavailable")
 		return
 	}
 	defer stream.Close()
