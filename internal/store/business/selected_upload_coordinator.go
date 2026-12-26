@@ -149,13 +149,7 @@ func (r *Repository) prepareSelectedAfterPreflight(ctx context.Context, tree *se
 			if e = check(c, q, m, pending); e != nil {
 				return e
 			}
-			identity, e := readNode(c, q, r.lock())
-			if e != nil {
-				return e
-			}
-			// Recovery must not reuse a valid old reservation after the applied
-			// relationship, policy revision or origin has changed.
-			if e = r.selectedCapacityPreparation(c, key, cap, admission.UploadID, entry.ParentID, admission.AdminBinding, admission.Policy, admission.Revision, admission.Origin, historical.PendingBinding)(q, identity); e != nil {
+			if _, e = r.selectedOperationPolicyTx(c, q, key, historical, true); e != nil {
 				return e
 			}
 			if e = proof.CheckContext(c); e != nil {
