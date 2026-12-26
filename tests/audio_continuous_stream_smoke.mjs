@@ -81,6 +81,8 @@ const context = {
     AbortController,
 };
 vm.createContext(context);
+vm.runInContext(playerSource.slice(playerSource.indexOf('function mediaIdentity'),
+    playerSource.indexOf('function showCatalogUnavailable')), context);
 const instrumented = source.replace(
     'window.frontierCloudContinuousAudio = {',
     'window.__estimateMp3Duration = estimateMp3Duration;\n'
@@ -238,7 +240,7 @@ function transferCandidate(reader, total) {
     let appended = 0;
     const batches = [];
     Object.assign(candidate, {
-        closed: false, generation: 9, startIndex: 0, segments: [], activeSegment: null,
+        closed: false, generation: 9, segments: [], activeSegment: null,
         fetchController: new AbortController(), initialSeek: null,
         bufferedEnd: () => appended / 32768,
         appendBytes: async bytes => { batches.push(bytes); appended += bytes.byteLength; },
@@ -377,7 +379,7 @@ for (const switched of [false, true]) {
     const {candidate} = transferCandidate({}, 0);
     context.activeObjectUrl = candidate.objectUrl = 'blob:lookahead';
     const first = {index: 0, start: 0, end: 42};
-    Object.assign(candidate, {segments: [first], activeSegment: first, order: [0, 1], orderPosition: 1});
+    Object.assign(candidate, {segments: [first], activeSegment: first});
     context.currentMediaList.push({type: 'audio', media_path: 'music/direct/next.mp3', encryption: {version: 1}});
     context.fetch = async () => { throw Object.assign(new Error('private denial'), {status: 403}); };
     await candidate.ensureLookahead().catch(error => candidate.fail(error));
@@ -458,5 +460,37 @@ assert.deepEqual(activatedTracks, context.currentMediaList,
     'manual activation and automatic MSE boundary crossing must update playback accounting');
 assert.equal(context.currentIndex, 1);
 assert.equal(context.art.title, 'Second');
+
+// A catalog can arrive before the outstanding next-track fetch has even
+// received headers. Rebind that read, and cancel only a superseded source.
+for (const replace of [false, true]) {
+    const [a, b, c] = ['a', 'b', 'c'].map(id => ({
+        media_id:id, type:'audio', media_path:id + '.mp3', url:'/' + id, object_id:id,
+    }));
+    const previous = context.currentMediaList = [a, b];
+    context.currentIndex = 0;
+    const {candidate, batches} = transferCandidate({}, 0);
+    const first = {index:0, start:0, end:10};
+    Object.assign(candidate, {segments:[first], activeSegment:first});
+    let resolveHeaders, pending;
+    context.fetch = (url, {signal}) => new Promise(resolve => {
+        assert.equal(url, b.url);
+        pending = signal;
+        resolveHeaders = resolve;
+    });
+    const read = candidate.appendTrack(1);
+    const updated = replace ? {...b, object_id:'new-version'} : {...b};
+    context.currentMediaList = [updated, c, {...a}];
+    context.currentIndex = 2;
+    candidate.reconcileCatalog(previous);
+    assert.equal(pending.aborted, replace);
+    assert.equal(first.index, 2);
+    resolveHeaders(new Response(new Uint8Array(65536)));
+    assert.equal(await read, !replace);
+    assert.equal(batches.length, replace ? 0 : 1);
+    if (!replace) assert.equal(candidate.segments[1].index, 0);
+    assert.equal(candidate.nextAppendIndex(), replace ? 0 : 1);
+    candidate.stop();
+}
 
 console.log('audio-continuous-stream-smoke-ok');

@@ -217,6 +217,7 @@ async function sendSelectedBytes(ticket, id, member, action, file) {
 async function cancelSelectedUpload(id, member) {
     const route = `${selectedUploadBase}/${id}`;
     const cleanup = await selectedUploadPost(`${route}/cancel`);
+    if (cleanup?.state === 'cancelled' && cleanup.upload_id === id && cleanup.member_id === member) return;
     const receipt = await sendSelectedBytes(cleanup, id, member, 'cleanup');
     const finished = await selectedUploadPost(`${route}/cancel/finish`, receipt);
     if (finished?.state !== 'cancelled') throw new Error('取消状态未确认');
@@ -228,6 +229,7 @@ async function resolveSelectedConflict(id, member, name) {
     const route = `${selectedUploadBase}/${id}`;
     const status = await api(`${route}/status`, {cache: 'no-store'});
     if (status.state === 'completed') return 'occupied';
+    if (status.state === 'cancelled') return 'retry';
     if (!['pending', 'cancelling'].includes(status.state)) throw new Error('无法核对原上传任务');
     if (status.receipt && status.signature) {
         if (!window.confirm(`${name} 的原任务已有存储回执。确认完成原任务并跳过本次同名文件？`))
@@ -290,6 +292,7 @@ async function publishSelectedUpload(encrypted, file, {folder, destination, id},
             if (!ticket?.upload_id) throw new Error('未收到上传凭证');
             break;
         } catch (error) {
+            if (error.status === 507 && error.responseData?.code === 'upload_capacity_unavailable') throw error;
             const heartbeat = error.status === 503 && error.responseData?.code === 'upload_heartbeat_unavailable';
             if (!heartbeat && (!error.status || error.status === 408 || error.status >= 500)) uncertain = true;
             if (!uncertain && (!heartbeat || retry >= 3)) throw error;

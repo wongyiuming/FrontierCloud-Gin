@@ -249,7 +249,7 @@ func TestSelectedCoordinatorRealLocksRollbackAndBoundedWait(t *testing.T) {
 	if err != nil || !existed || replayedScope != scope {
 		t.Fatal("selected scope replay changed identity", existed, err)
 	}
-	adminCheck := func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation, p sealedtree.SelectedPending, session string) error {
+	adminCheck := func(c context.Context, q queryer, m *sealedtree.CoordinatedMutation, p sealedtree.SelectedPending, session string, _ nativeTransportReceipt) error {
 		if session != selectedFacts.PendingSelectedUpload.AdminBinding {
 			return store.ErrNodeState
 		}

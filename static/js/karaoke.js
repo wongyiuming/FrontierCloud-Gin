@@ -32,7 +32,6 @@ const state = {
   accountStatus: null,
   recordingUpload: null,
   recordingUploadBusy: false,
-  recordingPlaybackUser: null,
   recordingPreviewID: null,
   authMode: 'login',
 };
@@ -637,21 +636,40 @@ function renderAccount() {
   }
 }
 
-async function refreshAccount() {
-  state.accountStatus = await accountApi('/status');
-  state.account = state.accountStatus.user || null;
-  if (state.recordingPlaybackUser && state.recordingPlaybackUser !== state.account?.user_id) {
-    window.FrontierMediaCrypto?.forgetRecordingPlayback?.();
-    stopRecordingPreview();
-    state.recordingPlaybackUser = null;
-  }
-  if (state.recordingUpload && state.recordingUpload.userID !== state.account?.user_id) {
-    const previous = state.recordingUpload;
-    state.recordingUpload = null;
-    await previous.encrypted.cleanup();
-  }
+let accountRequest = 0;
+
+function clearPrivateRecordings() {
+  stopRecordingPreview();
+  accountElements.recordingList.replaceChildren();
+  accountElements.profileSummary.textContent = '';
+  accountElements.authPassword.value = '';
+  accountElements.currentPassword.value = '';
+  accountElements.newPassword.value = '';
+  if (state.account) window.FrontierMediaCrypto?.forgetRecordingPlayback?.();
+  const previous = state.recordingUpload;
+  state.recordingUpload = null;
+  if (previous) void previous.encrypted.cleanup().catch(error => setStatus(errorText(error), true));
+}
+
+function applyAccount(status) {
+  if (state.account?.user_id !== status.user?.user_id) clearPrivateRecordings();
+  state.accountStatus = status;
+  state.account = status.user || null;
   renderAccount();
+}
+
+async function refreshAccount() {
+  const request = ++accountRequest;
+  const status = await accountApi('/status');
+  if (request !== accountRequest) return;
+  applyAccount(status);
   if (state.account) await loadRecordings();
+}
+
+async function signedOut() {
+  applyAccount({});
+  try { await refreshAccount(); }
+  catch (error) { accountElements.authMessage.textContent = errorText(error); }
 }
 
 function recordingButton(label, handler) {
@@ -670,7 +688,9 @@ function stopRecordingPreview(id) {
   state.recordingPreviewID = null;
   elements.preview.pause();
   elements.preview.removeAttribute('src');
+  elements.preview.load();
   elements.previewCard.hidden = true;
+  elements.previewHint.textContent = '';
   state.lyrics = [];
   state.activeLyric = -2;
 }
@@ -679,7 +699,6 @@ async function openSealedRecording(id, download = false) {
   const userID = state.account?.user_id;
   if (!userID || !/^[a-f0-9]{32}$/.test(id || '') || !window.FrontierMediaCrypto?.recordingPlayback)
     throw new Error('录音读取暂不可用');
-  state.recordingPlaybackUser = userID;
   const authorize = fields => {
     if (state.account?.user_id !== userID) throw new Error('录音账号已变化');
     return accountApi(`/recordings/${id}/audio-key`, {method: 'POST', headers: karaokeHeaders(),
@@ -697,8 +716,9 @@ async function loadRecordings() {
     return;
   }
   const userID = state.account?.user_id;
+  const request = accountRequest;
   const data = await accountApi('/recordings');
-  if (state.account?.user_id !== userID) return;
+  if (request !== accountRequest || state.account?.user_id !== userID) return;
   accountElements.recordingList.replaceChildren();
   for (const item of data.items) {
     const deleting = sealed && item.state === 'deleting';
@@ -724,10 +744,13 @@ async function loadRecordings() {
           state.lyrics = playback.lyrics;
           elements.preview.src = playback.url;
         } else {
-          state.lyrics = item.encrypted_lyrics
+          const lyrics = item.encrypted_lyrics
             ? await window.FrontierMediaCrypto.decryptRecordingLyrics(fields => accountApi(`/recordings/${item.recording_id}/lyrics-key`, {
               method: 'POST', headers: karaokeHeaders(), body: JSON.stringify(fields),
             })) : Array.isArray(item.lyrics) ? item.lyrics : [];
+          if (state.account?.user_id !== userID) return;
+          state.recordingPreviewID = item.recording_id;
+          state.lyrics = lyrics;
           elements.preview.src = `/api/v1/karaoke/account/recordings/${item.recording_id}/stream`;
         }
         state.activeLyric = -2;
@@ -1004,6 +1027,7 @@ accountElements.authForm.onsubmit = async event => {
   };
   try {
     await accountApi(`/${state.authMode}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    accountElements.authPassword.value = '';
     await refreshAccount(); accountElements.authMessage.textContent = ''; setStatus('卡拉OK账号已登录。');
   } catch (error) {
     accountElements.authMessage.textContent = errorText(error);
@@ -1027,12 +1051,19 @@ accountElements.uploadFileInput.onchange = async event => {
   finally { event.target.value = ''; }
 };
 accountElements.logoutAccount.onclick = async () => {
-  await accountApi('/logout', {method: 'POST', headers: karaokeHeaders(false)}); state.account = null; await refreshAccount();
+  try {
+    await accountApi('/logout', {method: 'POST', headers: karaokeHeaders(false)});
+    await signedOut();
+  } catch (error) { setStatus(errorText(error), true); }
 };
 accountElements.passwordForm.onsubmit = async event => {
   event.preventDefault();
-  await accountApi('/password', {method: 'POST', headers: karaokeHeaders(), body: JSON.stringify({current_password: accountElements.currentPassword.value, new_password: accountElements.newPassword.value})});
-  state.account = null; accountElements.accountModal.hidden = true; await refreshAccount(); setStatus('密码已修改，请重新登录。');
+  try {
+    await accountApi('/password', {method: 'POST', headers: karaokeHeaders(), body: JSON.stringify({current_password: accountElements.currentPassword.value, new_password: accountElements.newPassword.value})});
+    accountElements.accountModal.hidden = true;
+    await signedOut();
+    setStatus('密码已修改，请重新登录。');
+  } catch (error) { setStatus(errorText(error), true); }
 };
 accountElements.deleteAccount.onclick = async () => {
   const message = sealedRecordingUpload() ? '确认注销账号？请先清理个人主页中的录音和待确认上传。' : '注销账号会永久删除全部录音，确定继续？';
@@ -1040,9 +1071,8 @@ accountElements.deleteAccount.onclick = async () => {
   accountElements.deleteAccount.disabled = true;
   try {
     const result = await accountApi('', {method: 'DELETE', headers: karaokeHeaders(false)});
-    state.account = null;
     accountElements.accountModal.hidden = true;
-    await refreshAccount();
+    await signedOut();
     setStatus(result.status === 'deleted' ? '账号已注销。' : '账号正在注销。');
   } catch (error) {
     accountElements.recordingStorageStatus.textContent = errorText(error);

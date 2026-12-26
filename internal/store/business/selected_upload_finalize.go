@@ -3,6 +3,7 @@ package business
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/opaqueledger"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
@@ -11,44 +12,57 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/vault"
 )
 
-// selectedFinalizePolicyTx rechecks current Master/Owner authority under the
-// final transaction. A previously issued upload ticket is not authority to
-// commit after a relationship or applied policy changes.
-func (r *Repository) selectedFinalizePolicyTx(ctx context.Context, q queryer, key []byte, selected selectedOpaqueIntent) error {
+// The original admission remains authenticated by the pending binding. A new
+// request must use the same owner and relationship, but its route is the
+// administrator's currently acknowledged policy, never a fallback on failure.
+func (r *Repository) selectedOperationPolicyTx(ctx context.Context, q queryer, key []byte, selected selectedOpaqueIntent, requireOnline bool) (nativeTransportReceipt, error) {
 	capacity := selected.Capacity.capacity()
 	identity, err := readNode(ctx, q, r.lock())
 	if err != nil || identity.Role != "Master" || identity.ID != capacity.MasterID || capacityMasterBinding(identity) != selected.MasterBinding {
-		return store.ErrNodeState
+		return nativeTransportReceipt{}, store.ErrNodeState
 	}
 	member, err := scanMember(q.QueryRowContext(ctx, "SELECT "+memberColumns+" FROM cluster_storage_members WHERE member_id=?"+r.lock(), capacity.MemberID))
 	if err != nil || !validSelectedOwnerBinding(selected) {
-		return store.ErrNodeState
+		return nativeTransportReceipt{}, store.ErrNodeState
 	}
 	if selected.Policy == "Local" {
 		if member.ID != identity.ID || member.Kind != "MasterLocal" || member.RelationshipID != nil || selectedOriginBinding(key, "") != selected.OriginBinding {
-			return store.ErrNodeState
+			return nativeTransportReceipt{}, store.ErrNodeState
 		}
-		return nil
+		return nativeTransportReceipt{Transport: "Local", Revision: 1}, nil
 	}
 	if member.Kind != "Follower" || member.RelationshipID == nil || *member.RelationshipID != selected.RelationshipID {
-		return store.ErrNodeState
+		return nativeTransportReceipt{}, store.ErrNodeState
 	}
 	relation, err := scanRelation(q.QueryRowContext(ctx, "SELECT "+relationColumns+" FROM node_relationships WHERE relationship_id=?"+r.lock(), selected.RelationshipID))
 	if err != nil || relation.PeerID != capacity.MemberID || relation.Direction != "downstream" || relation.State != "active" || relation.Protocol != protocol.Version || relation.Endpoint == "" || relation.Credential == "" || relation.CreatedAt <= 0 {
-		return store.ErrNodeState
+		return nativeTransportReceipt{}, store.ErrNodeState
 	}
 	binding := store.PeerIngressBinding(store.PeerIngressEvidence{MemberID: relation.PeerID, RelationshipID: relation.ID, PublicKey: relation.PublicKey, ControlEndpoint: relation.Endpoint, CredentialDigest: store.PeerCredentialDigest(relation.Credential), CreatedAt: relation.CreatedAt})
+	if binding != selected.RelationshipBinding {
+		return nativeTransportReceipt{}, store.ErrNodeState
+	}
+	if requireOnline {
+		now := time.Now().Unix()
+		if relation.Status != "online" || relation.LastHeartbeat <= 0 || now < relation.LastHeartbeat || now-relation.LastHeartbeat >= 120 {
+			return nativeTransportReceipt{}, ErrSelectedHeartbeat
+		}
+	}
+	return r.appliedSelectedTransport(ctx, q, relation)
+}
+
+func (r *Repository) appliedSelectedTransport(ctx context.Context, q queryer, relation store.Relationship) (nativeTransportReceipt, error) {
 	var configured string
 	var revision int64
-	if binding != selected.RelationshipBinding || q.QueryRowContext(ctx, "SELECT configured_transport,revision FROM native_transport_policy WHERE member_id=?"+r.lock(), member.ID).Scan(&configured, &revision) != nil || configured != selected.Policy || revision != selected.Revision {
-		return store.ErrNodeState
+	if q.QueryRowContext(ctx, "SELECT configured_transport,revision FROM native_transport_policy WHERE member_id=?"+r.lock(), relation.PeerID).Scan(&configured, &revision) != nil || revision < 1 || configured != "Direct" && configured != "Relay" {
+		return nativeTransportReceipt{}, store.ErrNodeState
 	}
 	raw, err := json.Marshal(relation.Summary[nativeTransportReceiptKey])
 	var applied nativeTransportReceipt
-	if err != nil || json.Unmarshal(raw, &applied) != nil || applied.Transport != selected.Policy || applied.Revision != selected.Revision || !validSelectedTransport(selected.Policy, applied.Origin) || selected.Policy == "Direct" && relation.Summary["native_resource_origin"] != applied.Origin || selectedOriginBinding(key, applied.Origin) != selected.OriginBinding {
-		return store.ErrNodeState
+	if err != nil || json.Unmarshal(raw, &applied) != nil || applied.Transport != configured || applied.Revision != revision || !validSelectedTransport(configured, applied.Origin) || configured == "Direct" && relation.Summary["native_resource_origin"] != applied.Origin {
+		return nativeTransportReceipt{}, store.ErrNodeState
 	}
-	return nil
+	return applied, nil
 }
 
 // finalizeSelectedSigned is a private transaction composition, not an HTTP
@@ -73,7 +87,7 @@ func (r *Repository) finalizeSelectedSigned(ctx context.Context, tree *sealedtre
 		if err = checkAdmin(c); err != nil {
 			return err
 		}
-		if err = r.selectedFinalizePolicyTx(c, q, key, selected); err != nil {
+		if _, err = r.selectedOperationPolicyTx(c, q, key, selected, false); err != nil {
 			return err
 		}
 		scope, found, err := r.selectedScopeTx(c, q, key, selected)
