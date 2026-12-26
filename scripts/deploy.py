@@ -20,6 +20,7 @@ from scripts import install_release, offline_build
 
 BASE = "compose.yaml"
 LOCK = "compose.override.yaml"
+PUBLISHING = ".frontiercloud-install"
 KEY = "FRONTIERCLOUD_REVISION"
 REVISION = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?FRONTIERCLOUD_REVISION[ \t]*=([^\n]*)$")
 META = "x-frontiercloud"
@@ -145,10 +146,34 @@ def install(project: Path, text: str, storage: bool, offline: bool) -> None:
         (files / LOCK).write_text(json.dumps(
             {META: metadata, "services": entries}, indent=2) + "\n", encoding="utf-8")
         validate(model(project, files, True), metadata)
-        if (project / ".env").read_text(encoding="utf-8") != text:
-            raise ValueError("Settings changed during installation")
-        for name in (BASE, ".env", LOCK):
-            os.replace(files / name, project / name)
+        # The atomic rename publishes one recoverable, fully validated install.
+        # A fresh invocation resumes this selection without consulting main.
+        (files / "settings.sha256").write_text(hashlib.sha256(text.encode()).hexdigest())
+        os.replace(files, project / PUBLISHING)
+    finish_install(project)
+
+
+def finish_install(project: Path) -> None:
+    pending = project / PUBLISHING
+    original = pending / "settings.sha256"
+    if (pending / ".env").exists():
+        text = (project / ".env").read_text(encoding="utf-8")
+        if hashlib.sha256(text.encode()).hexdigest() != original.read_text():
+            raise ValueError("Settings changed during installation. Restore the original .env to resume")
+    for name in (".env", BASE, LOCK):
+        if (pending / name).exists():
+            os.replace(pending / name, project / name)
+    original.unlink(missing_ok=True)
+    pending.rmdir()
+
+
+def ensure_install(project: Path, storage: bool, offline: bool) -> None:
+    if (project / PUBLISHING).exists():
+        finish_install(project)
+    elif not (project / LOCK).exists():
+        if (project / BASE).exists():
+            raise ValueError("An existing project lacks its lock. Restore it before starting")
+        install(project, (project / ".env").read_text(encoding="utf-8"), storage, offline)
 
 
 def validate(config: dict, meta: dict) -> None:
@@ -208,10 +233,7 @@ def main() -> None:
     directory = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if not (project / LOCK).exists():
-            if (project / BASE).exists():
-                raise ValueError("An existing project lacks its lock. Restore it before starting")
-            install(project, (project / ".env").read_text(encoding="utf-8"), args.storage, args.offline)
+        ensure_install(project, args.storage, args.offline)
         start(project)
     finally:
         os.close(directory)
