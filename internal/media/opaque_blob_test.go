@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +21,21 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/sealedtree"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
+
+func TestOpaqueReadErrorKeepsOnlyTemporaryIOFailuresRetryable(t *testing.T) {
+	for _, cause := range []error{syscall.EAGAIN, syscall.EBUSY, syscall.EINTR, syscall.EMFILE, syscall.ENFILE, syscall.ETIMEDOUT} {
+		err := &os.PathError{Op: "open", Path: "private", Err: cause}
+		pathErr := opaqueReadError(err, store.ErrNodeState)
+		if pathErr != ErrTemporaryMediaRead || opaqueReadError(pathErr, ErrUnavailable) != ErrTemporaryMediaRead {
+			t.Fatalf("temporary path failure lost or leaked: %v", pathErr)
+		}
+	}
+	for _, err := range []error{nil, os.ErrNotExist, os.ErrPermission, store.ErrNodeState, ErrRecovery, context.Canceled, io.ErrUnexpectedEOF, syscall.EIO} {
+		if opaqueReadError(err, store.ErrNodeState) != store.ErrNodeState || opaqueReadError(err, ErrUnavailable) != ErrUnavailable {
+			t.Fatalf("non-transient failure changed classification: %v", err)
+		}
+	}
+}
 
 func TestOpaqueBrowserCipherUsesBoundedAEADAndRejectsDowngrade(t *testing.T) {
 	root, _, service, _ := ownedFixture(t)

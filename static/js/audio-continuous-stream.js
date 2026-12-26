@@ -10,6 +10,10 @@
     const APPEND_MAX_WAIT_MS = 1000;
     const DURATION_PROBE_BYTES = 128 * 1024;
     const MAX_BUFFER_AHEAD_SECONDS = 30;
+    // Hysteresis keeps a single append/timeupdate pair from repeatedly
+    // cancelling and restarting the same background owner read.
+    const PRELOAD_LOW_SECONDS = 10;
+    const PRELOAD_RESUME_SECONDS = 20;
     const MAX_BUFFER_BEHIND_SECONDS = 30;
     const PRUNE_MIN_STEP_SECONDS = 5;
     // Bound decoder/parser retention for malformed streams, independently of
@@ -531,11 +535,30 @@
             throw new Error('stale session');
         }
 
-        preloadActive() {
-            if (this.closed || session !== this || !this.activeSegment) return;
-            const index = this.activeSegment.index;
+        preloadActive(force = false) {
+            const segment = this.activeSegment;
+            if (this.closed || this.blockedError || session !== this || !segment?.appendedBytes) return;
+            const index = segment.index;
+            const media = currentMediaList[index];
+            const chunkSize = media?.encryption?.chunk_size;
+            if (!chunkSize || media.source_identity_version !== 1) return;
+            // Use the successful append frontier, not the playback clock or
+            // response length. A ranged seek can begin inside a sealed chunk.
+            const offset = segment.rangeStart + segment.appendedBytes;
+            const chunk = Math.ceil(offset / chunkSize);
+            const previous = this.preloadWindow;
+            const same = previous?.segment === segment;
+            const lowBuffer = this.bufferedAhead() < (same && previous.lowBuffer
+                ? PRELOAD_RESUME_SECONDS : PRELOAD_LOW_SECONDS);
+            if (!force && same && previous.chunk === chunk) {
+                // Once the last block is authenticated, approaching the end
+                // must not renew the old song or interrupt the next one.
+                if (previous.lowBuffer === lowBuffer || lowBuffer && segment.totalBytes > 0
+                    && chunk * chunkSize >= segment.totalBytes) return;
+            }
+            this.preloadWindow = {segment, chunk, lowBuffer};
             const next = nextCompatibleIndex(index, 1);
-            window.FrontierMediaCrypto?.preloadAudio?.(currentMediaList[index], currentMediaList[next]);
+            window.FrontierMediaCrypto?.preloadAudio?.(media, currentMediaList[next], {offset, lowBuffer});
         }
 
         reconcileCatalog(previous) {
@@ -566,7 +589,7 @@
                 && this.reading.index !== this.nextAppendIndex())) this.cancelRead();
             if (stale) this.trimLookahead(stale.start);
             const next = currentMediaList[nextCompatibleIndex(this.activeSegment.index, 1)];
-            if (mediaSourceKey(upcoming) !== mediaSourceKey(next)) this.preloadActive();
+            if (mediaSourceKey(upcoming) !== mediaSourceKey(next)) this.preloadActive(true);
         }
 
         trimLookahead(start) {
@@ -660,6 +683,7 @@
                 presentationDuration: 0,
                 totalBytes,
                 rangeStart: range?.start || seek?.rangeStart || 0,
+                appendedBytes: 0,
                 localOffset: seek?.localOffset || 0,
                 pendingSeekLocal: seek?.seekSeconds,
                 pendingSeekGlobal: seek ? start + seek.seekSeconds - seek.localOffset : null,
@@ -700,7 +724,7 @@
                     }
                 }
                 await this.appendBytes(merged);
-                if (firstAppend && segment === this.activeSegment) this.preloadActive();
+                segment.appendedBytes += merged.byteLength;
                 const nextEnd = this.bufferedEnd();
                 undecodedBytes = nextEnd > decodedEnd ? 0 : undecodedBytes + merged.byteLength;
                 decodedEnd = nextEnd;
@@ -722,6 +746,7 @@
                         break;
                     }
                 }
+                if (segment === this.activeSegment) this.preloadActive();
                 firstAppend = false;
             };
 
@@ -840,9 +865,9 @@
                 const previousIndex = this.activeSegment?.index ?? currentIndex;
                 this.activeSegment = candidate;
                 activateBusinessTrack(candidate.index, skippedBetween(previousIndex, candidate.index));
-                this.preloadActive();
                 void this.ensureLookahead().catch(error => this.fail(error));
             }
+            this.preloadActive();
             void this.pruneBeforeActive();
         }
 

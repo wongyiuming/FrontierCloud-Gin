@@ -48,6 +48,14 @@ if (warmSwitch) {
 const soak = process.argv.includes('--soak');
 const recover = process.argv.includes('--recover');
 const corrupt = process.argv.includes('--corrupt');
+const slowOwner = process.argv.includes('--slow-owner');
+const idleOwner = process.argv.includes('--idle-owner');
+const timedOwner = slowOwner || idleOwner;
+if (timedOwner) {
+    assert(sealed && slowOwner !== idleOwner && !(rapid || soak || corrupt || recover || warmSwitch || catalogRefresh),
+        'Use --silent --sealed with one owner timing scenario');
+    silence['07'] = silentFrames(7000);
+}
 const nativeFailure = process.argv.includes('--native-failure');
 const nativeReconnect = process.argv.includes('--native-reconnect');
 const native = nativeReconnect || nativeFailure;
@@ -70,7 +78,7 @@ if (warmSwitch) assert(!recover && !corrupt && !soak, 'Run warm switching separa
 if (soak) assert(sealed && !rapid, 'The endurance run requires --silent --sealed');
 if (sealed) assert(silent && !manual && !stall && !disconnect && !baseline, 'Use --silent --sealed without other fault modes');
 const fixture = sealed ? await (await import('./audio_sealed_fixture.mjs')).sealedFixture(tracks, silence,
-    option('--openssl') || 'openssl', {recover, corrupt, transport}) : null;
+    option('--openssl') || 'openssl', {recover, corrupt, slowOwner, idleOwner, transport}) : null;
 let html = fs.readFileSync(root+'/static/media/audio-player.html','utf8');
 if (sealed) html = html.replace('<script src="{{PLAYER_JS_URL}}">',
     '<script src="/static/js/media-crypto-common.js"></script><script src="/static/js/media-crypto.js"></script><script src="{{PLAYER_JS_URL}}">');
@@ -216,7 +224,8 @@ try {
         await page.evaluate(() => selectMedia(0));
     }
     try {
-        await page.waitForFunction(() => typeof art !== 'undefined' && art?.video?.currentTime > 0.05, null, {timeout:30000});
+        await page.waitForFunction(() => typeof art !== 'undefined' && art?.video?.currentTime > 0.05, null,
+            {timeout:timedOwner ? 60000 : 30000});
     } catch (error) {
         console.error(errors, fixture?.stats, await page.locator('#mediaList').innerText());
         throw error;
@@ -235,7 +244,16 @@ try {
         }, entries);
         await page.waitForFunction(() => previousList !== currentMediaList);
     }
-    if (catalogRefresh && !warmSwitch) {
+    if (timedOwner) {
+        const stats = await page.evaluate(() => frontierCloudContinuousFetchRetry.status());
+        assert.equal(stats.page_timeout_count, 0);
+        assert.equal(stats.owner_idle_count, Number(idleOwner));
+        assert.equal(stats.resume_count, Number(idleOwner));
+        assert.equal(fixture.stats.firstReads, idleOwner ? 2 : 1);
+        assert.equal(requests.length, 0);
+        assert(await page.evaluate(() => currentIndex === 0 && !art.video.paused && !art.video.error));
+        console.log(JSON.stringify({slowOwner, idleOwner, stats, owner:fixture.stats, notices:await checkNotices()}));
+    } else if (catalogRefresh && !warmSwitch) {
         const waitEnd = end => page.waitForFunction(expected => {
             const state = frontierCloudContinuousAudio.status();
             return state.buffered_tracks === 2 && Math.abs(art.video.buffered.end(0) - expected) < 0.01;
@@ -330,6 +348,7 @@ try {
     } else if (warmSwitch) {
         for (let i = 0; i < 120 && !fixture.ready(); i++) await page.waitForTimeout(100);
         assert(fixture.ready(), 'current and next ciphertext must be acquired before switching');
+        assert.equal(fixture.stats.prefetchHints > 0, transport === 'Relay', 'only Relay prefetch carries a scheduling hint');
         await page.waitForTimeout(300);
         fixture.stats.offline = true;
         fixture.stats.blockedAuth = 0;

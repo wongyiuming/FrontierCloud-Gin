@@ -609,6 +609,28 @@ func TestOpaqueMasterPeerMediaDirectAndRelay(t *testing.T) {
 	if w := request(relayDetails.Source, ingress.PublicOrigin, relayHeaders["X-Media-Relay"]); w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), ciphertext[1:5]) {
 		t.Fatal("Relay range", w.Code, w.Body.String())
 	}
+	t.Run("relay reserves foreground read", func(t *testing.T) {
+		for range 3 {
+			if !relay.reads.TryAcquire(nil) {
+				t.Fatal("relay read capacity leaked")
+			}
+			defer relay.reads.Release()
+		}
+		token := relayHeaders["X-Media-Relay"]
+		r := httptest.NewRequest(http.MethodGet, relayDetails.Source, nil).WithContext(streamContext)
+		r.Header.Set("Origin", ingress.PublicOrigin)
+		r.Header.Set("X-Media-Relay", token)
+		r.Header.Set("Range", "bytes=1-4")
+		r.Header.Set(network.AudioPrefetchHeader, "1")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(masterDirectRecorder{w}, r)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatal("speculative read took last relay slot", w.Code)
+		}
+		if w := request(relayDetails.Source, ingress.PublicOrigin, token); w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), ciphertext[1:5]) {
+			t.Fatal("foreground range could not use last slot", w.Code)
+		}
+	})
 	drainDeadline(relayDetails.Source, relayHeaders["X-Media-Relay"], "X-Media-Relay")
 	if w := request(relayDetails.Source, ingress.PublicOrigin, headers["X-Media-Capability"]); w.Code != http.StatusForbidden {
 		t.Fatal("Direct grant crossed into Relay", w.Code)

@@ -137,7 +137,7 @@ func (h *MasterLocalMedia) serve(c *gin.Context) {
 		return opaqueBrowserCipherRange(c.Request, size)
 	})
 	if err != nil {
-		detail(c, http.StatusForbidden, "Resource access unavailable")
+		detail(c, opaqueMasterReadStatus(err), "Resource access unavailable")
 		return
 	}
 	defer stream.Close()

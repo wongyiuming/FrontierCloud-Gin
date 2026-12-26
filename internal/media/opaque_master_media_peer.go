@@ -84,7 +84,7 @@ func (s *Service) openOpaqueMasterPeerMedia(ctx context.Context, tree *sealedtre
 	}
 	release, err := s.acquire(ctx, false)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, opaqueReadError(err, ErrUnavailable)
 	}
 	err = s.opaqueLocalMediaTreeLocked(ctx, visible)
 	release()
@@ -94,7 +94,7 @@ func (s *Service) openOpaqueMasterPeerMedia(ctx context.Context, tree *sealedtre
 	fast := visible.Placement.Encryption != nil && browserCipherRange != nil && browserCipherRange(visible.Placement.Bytes)
 	stream, err := s.openOpaqueBlob(ctx, visible.Placement.BlobID, visible.Placement.SHA256, visible.Placement.Bytes, true, nil, !fast)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, opaqueReadError(err, ErrUnavailable)
 	}
 	if s.opaqueLocalMediaTreeLocked(ctx, visible) != nil || reader.Check(ctx) != nil || !sessions.CheckDirectSession(sessionID) || time.Now().Unix() >= expiry {
 		stream.Close()

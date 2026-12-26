@@ -17,6 +17,9 @@
     const faults = new Map();
     const lyricReads = new Map();
     const recordingSources = new Map();
+    let windowWorker, legacyPreload;
+    const audioReads = {owner_idle_count: 0, cache_hit_count: 0, last_owner_ms: 0, last_owner_headers_ms: 0,
+        last_decrypt_ms: 0, last_received_bytes: 0};
     const temporaryNames = new Set();
 
     function requireCrypto() {
@@ -377,6 +380,7 @@
         const message = {type: 'fc-crypto-register', token};
         const controller = navigator.serviceWorker.controller;
         const features = await workerMessage(controller, message);
+        if (features?.audio_preload === 'window-v1') windowWorker = controller;
         if (!sealedDownload || features?.admin_download === 'sealed-v1' && controller === navigator.serviceWorker.controller)
             return controller;
         // An existing registration can resolve ready while an older worker
@@ -402,6 +406,7 @@
             if (!changed()) registration.update().catch(() => { if (!changed()) unavailable(); });
         });
         const updated = await workerMessage(changedWorker, message);
+        if (updated?.audio_preload === 'window-v1') windowWorker = changedWorker;
         if (updated?.admin_download !== 'sealed-v1' || changedWorker !== navigator.serviceWorker.controller)
             throw new Error('媒体服务正在更新，请刷新后重试下载');
         return changedWorker;
@@ -409,6 +414,20 @@
     navigator.serviceWorker?.addEventListener('message', async event => {
         const data = event.data;
         if (!data || data.token !== token || event.source !== navigator.serviceWorker.controller) return;
+        if (data.type === 'fc-audio-read') {
+            const sample = data.sample;
+            if (sample) {
+                if (sample.idle) audioReads.owner_idle_count++;
+                if (sample.cache_hit) audioReads.cache_hit_count++;
+                if (!sample.cache_hit) {
+                    audioReads.last_owner_ms = sample.owner_ms;
+                    audioReads.last_owner_headers_ms = sample.headers_ms ?? null;
+                    audioReads.last_received_bytes = sample.received;
+                }
+                audioReads.last_decrypt_ms = sample.decrypt_ms;
+            }
+            return;
+        }
         if (data.type === 'fc-crypto-fault') {
             envelopes.delete(workerPaths.get(data.file_path) || data.file_path);
             faults.set(data.file_path, data.error || '加密媒体完整性校验失败');
@@ -440,7 +459,7 @@
         const suffix = query.toString();
         return `/__fc_media/${token}/${encodeURIComponent(workerPath(filePath))}${suffix ? '?' + suffix : ''}`;
     }
-    function preloadAudio(current, next) {
+    function preloadAudio(current, next, {offset = 0, lowBuffer = false} = {}) {
         const items = [];
         for (const media of [current, next]) {
             const path = media?.media_path || media?.path;
@@ -449,7 +468,15 @@
             if (items[0]?.file_path === file_path) break;
             items.push({file_path, file_id: media.encryption.file_id});
         }
-        navigator.serviceWorker?.controller?.postMessage({type: 'fc-crypto-preload', token, items});
+        const controller = navigator.serviceWorker?.controller;
+        // Older workers restart from zero on every hint. Only notify them
+        // once per selection and always forward an explicit cancellation.
+        if (items.length && controller !== windowWorker) {
+            const selection = JSON.stringify(items);
+            if (legacyPreload?.controller === controller && legacyPreload?.selection === selection) return;
+            legacyPreload = {controller, selection};
+        } else legacyPreload = null;
+        controller?.postMessage({type: 'fc-crypto-preload', token, items, offset, lowBuffer});
     }
     async function prepareCatalog(entries) {
         for (const media of entries || []) {
@@ -917,6 +944,6 @@
     window.FrontierMediaCrypto = {prepareCatalog, ensureWorker, encryptFile, encryptUploadFile, textFor, lyricTextFor, plainTextFor,
         encryptRecordingAudio, encryptRecordingLyrics, decryptRecordingLyrics,
         recordingPlayback, forgetRecordingPlayback, withRecordingSession,
-        virtualUrl, preloadAudio, failureFor, resetFault, downloadPlan, parseLyrics: common?.parseLyrics, crcUpdate};
+        audioReadStatus: () => ({...audioReads}), virtualUrl, preloadAudio, failureFor, resetFault, downloadPlan, parseLyrics: common?.parseLyrics, crcUpdate};
     void cleanAbandonedTemporaryFiles().catch(() => {});
 })();

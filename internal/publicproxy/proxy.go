@@ -298,7 +298,7 @@ type Handler struct {
 	transport       *http.Transport
 	relayTransport  *http.Transport
 	ticketTransport *http.Transport
-	relays          chan struct{}
+	relays          network.RelayReads
 	bodies          chan struct{}
 	business        chan struct{}
 	assetWaiters    chan struct{}
@@ -349,16 +349,19 @@ func New(c Config) (*Handler, error) {
 		tr.DialContext = c.Peer.Signer.DialPublicIngress
 	}
 	relayTransport := tr.Clone()
-	relayTransport.MaxConnsPerHost = 4
-	relayTransport.MaxIdleConns = 4
-	relayTransport.MaxIdleConnsPerHost = 4
+	// A relay may still be waiting for the owner's 30 s response headers.
+	// Do not apply the shorter business header timeout to that path.
+	relayTransport.ResponseHeaderTimeout = 30 * time.Second
+	relayTransport.MaxConnsPerHost = network.RelayReadLimit
+	relayTransport.MaxIdleConns = network.RelayReadLimit
+	relayTransport.MaxIdleConnsPerHost = network.RelayReadLimit
 	ticketTransport := tr.Clone()
 	ticketTransport.ResponseHeaderTimeout = recordingTicketTimeout
 	ticketTransport.MaxConnsPerHost = 1
 	ticketTransport.MaxIdleConns = 1
 	ticketTransport.MaxIdleConnsPerHost = 1
 	return &Handler{master: master, public: public, transport: tr, relayTransport: relayTransport, ticketTransport: ticketTransport,
-		relays: make(chan struct{}, 4), bodies: make(chan struct{}, bodySlots), business: make(chan struct{}, businessSlots),
+		bodies: make(chan struct{}, bodySlots), business: make(chan struct{}, businessSlots),
 		assetWaiters: make(chan struct{}, assetWaitSlots), keys: make(chan struct{}, keySlots), keyResponses: make(chan struct{}, keyResponseSlots),
 		seal: seal, masterEdge: c.MasterEdge, recordingTicketReady: c.RecordingControlsReady}, nil
 }
@@ -850,6 +853,9 @@ func crossOriginFetchSite(site string) bool {
 }
 
 func validClientHeaders(h http.Header, public *url.URL, item route) bool {
+	if len(h.Values(network.AudioPrefetchHeader)) != 0 && (!relayRoute(item.path) || !network.ValidRelayPrefetch(item.method, h)) {
+		return false
+	}
 	// Bound all headers, including fields that will never be forwarded.
 	size := 0
 	for name, values := range h {

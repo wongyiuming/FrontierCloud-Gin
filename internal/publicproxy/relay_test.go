@@ -2,6 +2,7 @@ package publicproxy
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,67 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 )
+
+func TestRelayPrefetchProofCapacityAndHeaderBudget(t *testing.T) {
+	const hint = network.AudioPrefetchHeader
+	path := "/api/v1/media/opaque-follower-relay/" + strings.Repeat("a", 64)
+	server := httptest.NewUnstartedServer(nil)
+	v, _, _ := fixtureVerifier(t, "https://"+server.Listener.Addr().String())
+	verified := v.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1")
+		_, _ = io.WriteString(w, map[bool]string{true: "P", false: "F"}[r.Header.Get(hint) == "1"])
+	}))
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=1-1" {
+			r.Header.Del(hint) // removing the signed downgrade must invalidate the proof
+		}
+		verified.ServeHTTP(w, r)
+	})
+	server.StartTLS()
+	defer server.Close()
+	h := testProxy(t, server)
+	defer h.CloseIdleConnections()
+	var err error
+	h.seal, err = peerSeal(&PeerConfig{NodeID: testPeerID, Generation: 9, Signer: fixtureSigner{}}, h.master, h.public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.relayTransport.ResponseHeaderTimeout != 30*time.Second || h.transport.ResponseHeaderTimeout != 10*time.Second {
+		t.Fatal("relay should allow owner header latency without extending business requests")
+	}
+	check := func(method, target, byteRange string, status int, body string, hints ...string) {
+		t.Helper()
+		r := incoming(method, target, nil)
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("Range", byteRange)
+		r.Header.Set("X-Media-Relay", "payload.signature")
+		for _, value := range hints {
+			r.Header.Add(hint, value)
+		}
+		w := newRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || body != "" && w.Body.String() != body {
+			t.Fatalf("%s %s hints=%q: got %d %q", method, target, hints, w.Code, w.Body.String())
+		}
+	}
+	check("GET", path, "bytes=0-0", 200, "P", "1")
+	check("GET", path, "bytes=1-1", 403, "", "1")
+	check("GET", path, "bytes=0-0", 403, "", "0")
+	check("GET", path, "bytes=0-0", 403, "", "1", "1")
+	check("HEAD", path, "bytes=0-0", 403, "", "1")
+	check("GET", "/api/v1/media/music", "bytes=0-0", 403, "", "1")
+	for range 3 {
+		if !h.relays.TryAcquire(nil) {
+			t.Fatal("relay admission leaked")
+		}
+		defer h.relays.Release()
+	}
+	check("GET", path, "bytes=0-0", 503, "", "1")
+	check("GET", path, "bytes=0-0", 200, "F")
+}
 
 func TestRelayCapabilityAndRangeAreBoundToPeerProof(t *testing.T) {
 	const master = "https://master.example"

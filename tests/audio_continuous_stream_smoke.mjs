@@ -301,6 +301,54 @@ assert.equal(large.batches[0].length, 65536);
 assert.ok(large.batches.every(bytes => bytes.length <= 512 * 1024), 'MSE append size must not depend on native fetch chunk size');
 assert.deepEqual(Buffer.concat(large.batches), Buffer.from(largeChunk));
 
+// Ranged playback must schedule from the bytes already appended, even when
+// the transport supplies several chunks at once. A dwindling window must
+// reprioritize work without sending a new message on every timeupdate.
+{
+    const original = context.currentMediaList;
+    const chunk = 1024 * 1024;
+    const hints = [];
+    const [current, next] = context.currentMediaList = ['current', 'next'].map(id => ({
+        type: 'audio', media_path: id + '.mp3', url: '/__fc_media/' + id,
+        source_identity_version: 1, encryption: {chunk_size: chunk, file_id: id},
+    }));
+    windowObject.FrontierMediaCrypto = {preloadAudio(song, upcoming, hint) {
+        if (!song) return;
+        assert.equal(song, current);
+        assert.equal(upcoming, next);
+        hints.push({...hint});
+    }};
+    let reads = 0;
+    const {candidate} = transferCandidate({
+        read: async () => reads++ === 0 ? {done: false, value: largeChunk} : {done: true},
+        cancel: async () => {},
+    }, largeChunk.byteLength);
+    candidate.initialSeek = {seekSeconds: 75, totalBytes: 40 * chunk, duration: 100};
+    const seekPlan = windowObject.__seekRangePlan(75, 40 * chunk, 100);
+    context.activeObjectUrl = candidate.objectUrl = 'blob:seek';
+    await candidate.appendTrack(0);
+    assert.equal(hints[0].offset, seekPlan.rangeStart + api.first_append_bytes);
+    assert.equal(hints[0].lowBuffer, true);
+    assert.equal(hints.at(-1).lowBuffer, false);
+    assert.equal(Math.ceil(hints.at(-1).offset / chunk), Math.ceil((seekPlan.rangeStart + largeChunk.length) / chunk));
+    const before = hints.length;
+    const end = candidate.bufferedEnd();
+    for (const ahead of [18, 9, 9, 11, 18, 21, 21]) {
+        context.art.video.currentTime = end - ahead;
+        candidate.syncTrackFromVideo();
+    }
+    assert.deepEqual(hints.slice(before).map(h => h.lowBuffer), [true, false]);
+    assert.equal(hints.at(-1).offset, seekPlan.rangeStart + largeChunk.byteLength);
+    candidate.activeSegment.totalBytes = hints.at(-1).offset;
+    context.art.video.currentTime = end - 5;
+    candidate.syncTrackFromVideo();
+    assert.equal(hints.length, before + 2, 'the last sealed block needs no further low-water renewal');
+    candidate.stop();
+    delete windowObject.FrontierMediaCrypto;
+    context.art.video.currentTime = 0;
+    context.currentMediaList = original;
+}
+
 // Cross the former 128 MiB ceiling with both known and unknown response lengths.
 // Reuse one bounded network chunk and discard appended bytes in the test sink.
 for (const advertisedLength of [200 * 1024 * 1024, 0]) {

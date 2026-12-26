@@ -75,7 +75,12 @@ authenticates and decrypts each chunk for playback and Range requests.
 After the first successful append the worker prefetches ciphertext for the
 current MP3, then the next compatible track within the remaining 32 MiB
 budget. The cache stays in memory and each chunk expires after five minutes.
-A larger track uses rolling reads. Playback and prefetch share an in-flight
+A larger track warms up to four blocks ahead of the current read. The worker
+starts at the first unread block after the Range start plus successfully
+appended bytes. A seek skips the prefix, even after cache expiry. Below ten
+seconds of playable audio the player requests only the next missing block.
+The normal window resumes at twenty seconds. The authenticated final block
+allows the next song's prefix to proceed. Playback and prefetch share an in-flight
 chunk read under the same authorization. For sealed audio, the owning public
 page's MSE player can start a prefetched track without a network round trip
 while the identity matches and its grant remains valid. Expiry, known
@@ -123,9 +128,21 @@ English retry instruction. Autoplay restrictions prompt the user to tap Play.
 The player keeps decoder and authorization diagnostics out of these notices.
 Selecting a track or resuming playback clears the notice.
 
-Each HTTP attempt aborts after 30 seconds without headers or without progress
-on an outstanding body read. The timer stops between reads, including during
-MSE backpressure. A manual selection cancels the entire old transfer, its
+Header waits and ordinary page body reads time out after 30 seconds.
+For a virtual response marked `X-Fc-Owner-Idle: 1`, the worker enforces
+the 30-second idle limit at the owner. Headers and nonempty body reads
+restart the timer. A progressing block can take longer than 30 seconds to
+authenticate, subject to its grant deadline. The page retains a 330-second
+fallback for a lost worker. Older workers keep the ordinary page timeout.
+Idle timers stop between reads, including during MSE backpressure.
+The page-local `frontierCloudContinuousFetchRetry.status()` reports retry,
+resume, page timeout, owner idle and cache hit counts, plus the latest page
+header time. Sealed audio reports the last owner header and total times,
+received bytes and last decryption time. Shared reads include elapsed work
+before a foreground reader joined. Cache hits preserve the last owner sample.
+No diagnostic includes an object ID, URL, credential or media name.
+
+A manual selection cancels the entire old transfer, its
 retry delay and pending media events. An interruption before the first byte
 still pins the original strong ETag and total length.
 
@@ -168,6 +185,10 @@ requires six or more automatic transitions in one media session.
 Run the following cases separately with `--silent --sealed`. Add `--recover`
 to interrupt a ciphertext response and temporarily deny a required grant.
 The same playback session must recover both times.
+Use `--slow-owner` to deliver the first sealed block over 32 seconds with
+continuous progress. Only one request for the block is allowed. Use
+`--idle-owner` to stop after the first 32 KiB and verify one worker timeout
+and one silent resume. Run each scenario separately.
 Add `--corrupt` to damage a ciphertext chunk. Playback must stop before any
 unauthenticated audio is appended. Explicitly selecting the track again
 must succeed once the simulated owner serves the original bytes.
