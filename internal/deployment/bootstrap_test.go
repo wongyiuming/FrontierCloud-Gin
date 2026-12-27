@@ -77,9 +77,8 @@ func TestBootstrapArchivesExactCommitAndRejectsMutableSelections(t *testing.T) {
 	write("cmd/untracked.txt", "untracked-must-not-enter\n", 0600)
 	write("fake-bin/docker", `#!/usr/bin/env bash
 set -euo pipefail
-test "$1" = --host
-test "$2" = unix:///var/run/docker.sock
-test "$3" = build
+test "$1" = build
+test "$DOCKER_HOST" = unix:///fixture/engine.sock
 printf '%s\n' "$*" >> "$BOOTSTRAP_CAPTURE/args"
 dest=$(mktemp -d "$BOOTSTRAP_CAPTURE/archive-XXXXXXXX")
 tar xf - -C "$dest"
@@ -102,11 +101,11 @@ done
 		// inheriting a driver's setting or consulting the public registry.
 		for _, variable := range os.Environ() {
 			name, _, _ := strings.Cut(variable, "=")
-			if name != "PATH" && name != "BOOTSTRAP_CAPTURE" && name != "FRONTIERCLOUD_IMAGE_SOURCE" {
+			if name != "PATH" && name != "DOCKER_HOST" && name != "DOCKER_CONTEXT" && name != "BOOTSTRAP_CAPTURE" && name != "FRONTIERCLOUD_IMAGE_SOURCE" {
 				cmd.Env = append(cmd.Env, variable)
 			}
 		}
-		cmd.Env = append(cmd.Env, "PATH="+filepath.Join(root, "fake-bin")+":"+os.Getenv("PATH"), "BOOTSTRAP_CAPTURE="+capture, "FRONTIERCLOUD_IMAGE_SOURCE=local")
+		cmd.Env = append(cmd.Env, "DOCKER_HOST=unix:///fixture/engine.sock", "PATH="+filepath.Join(root, "fake-bin")+":"+os.Getenv("PATH"), "BOOTSTRAP_CAPTURE="+capture, "FRONTIERCLOUD_IMAGE_SOURCE=local")
 		return cmd.CombinedOutput()
 	}
 	for _, invalid := range []string{"HEAD", "gin_dev", revision[:12], strings.Repeat("f", 40)} {
