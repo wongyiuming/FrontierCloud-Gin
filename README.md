@@ -214,7 +214,7 @@ See [storage operations](docs/storage-appliance.md) for pairing and diagnostics.
   `docker compose logs --tail=80 certificate-agent host-port-monitor web`.
   For the site also check `docker compose logs --tail=80 nginx`. Check DNS,
   ports, the serving certificate and host firewall status before retrying.
-  Storage logs can include a live pairing package. Keep them private.
+  Only the local storage-pair command prints a pairing package. Keep its output private.
   Keep the initialized data and secrets. Do not run `down -v`.
 
 For a stopped manual v1.0.0 deployment, use `docker compose up -d --no-build --pull never --wait --wait-timeout 600`
