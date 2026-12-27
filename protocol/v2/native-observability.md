@@ -55,3 +55,12 @@ is a reviewed language-neutral JSON artifact embedded in the binary; a developme
 oracle compares it to the effective reference schema. Runtime startup, request
 handling and schema serving do not invoke Python. Interface coverage and behavior
 acceptance remain independent of schema registration.
+
+## Host policy synchronization
+
+Storage sends the digest of its last successfully installed complete policy
+with the next authenticated challenge. An unchanged response carries a signed
+`unchanged_sha256` bound to the fresh nonce, master, relationship, node and
+generation. The digest covers the ban list and port rules together. A first
+fetch, restart, failed local install or changed policy requires the full signed
+snapshot. A failed request leaves the last complete policy in effect.
