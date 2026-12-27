@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -259,3 +260,36 @@ class DeploymentTests(unittest.TestCase):
         self.build.assert_not_called()
         self.resolve.assert_not_called()
         self.assertEqual((self.data / "existing").read_bytes(), b"preserve")
+
+    def test_each_publish_boundary_recovers_same_lock_without_resolution(self):
+        for name in (".env", deploy.BASE, deploy.LOCK):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                self.project = Path(directory)
+                self.env = self.project / ".env"
+                self.env.write_text(self.text, encoding="utf-8")
+                self.commands.clear()
+                self.resolve.reset_mock()
+                replace = os.replace
+
+                def interrupt(src, dst):
+                    if dst == self.project / name:
+                        raise OSError("interruption")
+                    replace(src, dst)
+
+                with patch.object(os, "replace", side_effect=interrupt), self.assertRaises(OSError):
+                    deploy.ensure_install(self.project, False, False)
+                self.assertFalse((self.project / deploy.LOCK).exists())
+                self.assertFalse(any("up" in cmd for cmd in self.commands))
+                deploy.ensure_install(self.project, False, False)
+                self.resolve.assert_called_once_with("", False)
+                self.assertEqual(sum("pull" in cmd for cmd in self.commands), 1)
+                self.assertFalse((self.project / deploy.PUBLISHING).exists())
+                with patch("builtins.print"):
+                    deploy.start(self.project)
+
+    def test_unrelated_project_with_missing_lock_is_not_a_pending_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / deploy.BASE).write_bytes(b"existing")
+            with self.assertRaisesRegex(ValueError, "lacks its lock"):
+                deploy.ensure_install(project, False, False)

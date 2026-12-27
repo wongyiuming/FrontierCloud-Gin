@@ -55,7 +55,7 @@ func fixture(t *testing.T) (Snapshot, []byte, string, string) {
 	}
 	s := Snapshot{Version: 1, SourceProjectionSHA256: testID("f", 64), PremasterKeyID: manager.KeyID(),
 		DeclaredSections:  []string{"media", "lyrics", "directories", "links", "visibility", "preferences", "encryption_nonces"},
-		Mappings:          []Mapping{{testID("1", 32), testID("4", 32), "master", 1000}, {testID("2", 32), testID("5", 32), "direct", 1000}, {testID("3", 32), testID("6", 32), "relay", 1000}},
+		Mappings:          []Mapping{{SourceID: testID("1", 32), TargetID: testID("4", 32), Role: "master", Capacity: 1000}, {SourceID: testID("2", 32), TargetID: testID("5", 32), Role: "direct", Capacity: 1000}, {SourceID: testID("3", 32), TargetID: testID("6", 32), Role: "relay", Capacity: 1000}},
 		ExcludedSourceIDs: []string{testID("7", 32)},
 		Media:             []Media{{MediaID: testID("a", 64), ObjectID: testID("b", 64), SourceID: testID("1", 32), Path: "music/album/song.mp3", Kind: "audio", Size: meta.CiphertextSize, SHA256: digest(bytes.Repeat([]byte("c"), int(meta.CiphertextSize))), Encryption: &meta}, {MediaID: testID("c", 64), ObjectID: testID("d", 64), SourceID: testID("2", 32), Path: "vido/category/movie.mp4", Kind: "video", Size: 5, SHA256: digest([]byte("video"))}},
 		Lyrics:            []Lyric{{ID: testID("e", 64), Path: "lyrics/a/song.lrc", Size: 5, SHA256: digest([]byte("lyric"))}},

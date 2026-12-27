@@ -98,7 +98,7 @@ function revokeCapability(token) {
 }
 
 async function registerCapability(event, data) {
-    const supported = {ok: true, admin_download: 'sealed-v1'};
+    const supported = {ok: true, admin_download: 'sealed-v1', audio_preload: 'window-v1'};
     const existing = capabilities.get(data.token);
     if (existing) {
         if (existing.clientId !== event.source.id) {
@@ -146,15 +146,33 @@ self.addEventListener('message', event => {
     } else if (data.type === 'fc-crypto-preload'
         && capabilities.get(data.token)?.clientId === event.source.id && Array.isArray(data.items)) {
         const owner = capabilities.get(data.token);
-        owner.preload?.controller.abort();
-        if (!data.items.length) return;
-        const task = {controller: new AbortController(), items: data.items.slice(0, 2)};
+        const previous = owner.preload;
+        const items = data.items.slice(0, 2);
+        const {offset = 0, lowBuffer = false} = data;
+        if (!Number.isSafeInteger(offset) || offset < 0 || typeof lowBuffer !== 'boolean') return;
+        const first = Math.ceil(offset / common.CHUNK_SIZE);
+        // Advance the same job in place. A low buffer can preempt a distant
+        // or next-track read, but must not restart the imminent owner range.
+        if (previous && !previous.controller.signal.aborted && offset >= previous.offset
+            && items.length === previous.items.length && items.every((item, i) =>
+                item?.file_path === previous.items[i].file_path && item?.file_id === previous.items[i].file_id)
+            && !(lowBuffer && !previous.lowBuffer && (previous.next
+                ? first < previous.currentCount || previous.index > 0 : previous.index > first))) {
+            previous.offset = offset;
+            previous.lowBuffer = lowBuffer;
+            event.waitUntil(previous.done);
+            return;
+        }
+        previous?.controller.abort();
+        if (!items.length) return;
+        const task = {controller: new AbortController(), items, offset, lowBuffer};
         owner.preload = task;
         // Background reads never advance the player or decide its error state.
-        event.waitUntil(preloadAudio(data.token, task.items, task.controller)
+        task.done = preloadAudio(data.token, task)
             .catch(() => {}).finally(() => {
                 if (owner.preload === task) delete owner.preload;
-            }));
+            });
+        event.waitUntil(task.done);
     } else if (data.type === 'fc-crypto-invalidate'
         && capabilities.get(data.token)?.clientId === event.source.id && typeof data.file_path === 'string') {
         invalidateFile(data.token, data.file_path);
@@ -386,39 +404,90 @@ async function getGrant(token, filePath, expectedFileId = '', fallbackClientId =
     return pending;
 }
 
-async function preloadAudio(token, items, task) {
+async function preloadAudio(token, plan) {
+    const task = plan.controller;
     let remaining = CIPHER_CACHE_BYTES;
-    for (const [position, item] of items.entries()) {
-        if (task.signal.aborted || !remaining || !/^@sealed\/[a-f0-9]{32}$/.test(item.file_path)) return;
+    for (const [position, item] of plan.items.entries()) {
+        if (task.signal.aborted || !remaining || !/^@sealed\/[a-f0-9]{32}$/.test(item?.file_path)) return;
+        plan.next = position !== 0;
         const authorize = (fresh = false) => getGrant(token, item.file_path, item.file_id, '', fresh);
         const grant = await getGrant(token, item.file_path, item.file_id, '', false, true);
         if (task.signal.aborted || grant.source_identity_version !== 1 || !grant.encryption
             || grant.kind !== 'media' || grant.download_snapshot !== undefined) return;
         const metadata = grant.encryption;
-        // Large tracks use the ordinary rolling reader. A next-track prefix
-        // may consume only space left after accounting for the entire current track.
-        if (!position && metadata.ciphertext_size > remaining) return;
-        for (let i = 0; i * common.CHUNK_SIZE < metadata.plaintext_size; i++) {
-            remaining -= common.cipherRange(metadata, i).size;
-            if (remaining < 0 || task.signal.aborted) return;
+        const count = Math.ceil(metadata.plaintext_size / common.CHUNK_SIZE);
+        if (!position) plan.currentCount = count;
+        const rolling = !position && metadata.ciphertext_size > CIPHER_CACHE_BYTES;
+        if (!position && (plan.offset > metadata.plaintext_size || rolling && !plan.offset)) return;
+        // One authenticated byte means the entire containing block was read.
+        // Never backfill a skipped prefix after a seek or cache expiry.
+        const frontier = () => position ? 0 : Math.ceil(plan.offset / common.CHUNK_SIZE);
+        // Reserve room for the whole normal track so a warm switch back keeps
+        // its prefix. Oversized tracks use a small, moving read-ahead window.
+        if (!position && !rolling) remaining -= metadata.ciphertext_size;
+        for (let i = frontier(); i < count; i++) {
+            const first = frontier();
+            if (i < first) continue;
+            if (task.signal.aborted || (plan.lowBuffer && i > first) || (rolling && i >= first + 4)) return;
+            if (position) {
+                remaining -= common.cipherRange(metadata, i).size;
+                if (remaining < 0) return;
+            }
+            plan.index = i;
             if (cachedCipherChunk(cipherChunkKey(metadata, i))) continue;
             if (grant.deadline <= common.monotonicNow() + 10000) {
                 const fresh = await authorize();
                 if (task.signal.aborted || !sameResourceIdentity(grant, fresh)) return;
                 Object.assign(grant, fresh);
             }
-            const timer = setTimeout(() => task.abort(), 30000);
-            try { await readChunk(grant, i, task.signal, () => authorize(true)); }
-            finally { clearTimeout(timer); }
+            await readChunk(grant, i, task.signal, () => authorize(true), false, true);
         }
+        // Once the current tail has reached MSE even short songs can warm
+        // the next prefix. While starved, spend at most one block in total.
+        if (!position && (rolling || plan.lowBuffer) && frontier() < count) return;
+        plan.index = 0;
     }
 }
 
-// Only readers using the same validated grant can share an owner read.
-// Invalidating a file or replacing a grant gives the new reader a different
-// object. Never share a completed cache hit's authorization across readers.
+// A page cannot see ciphertext while it is being authenticated. Time the
+// actual owner request, including the gap before headers and after each read.
+// Never extend a capability or arm a timer while the media element is paused.
+const OWNER_IDLE_MS = 30000;
+async function ownerRead(parent, operation, deadline, metrics) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort(parent.reason);
+    if (parent.aborted) throw parent.reason;
+    parent.addEventListener('abort', cancel, {once: true});
+    const start = common.monotonicNow();
+    let timer;
+    const progress = (bytes = 0) => {
+        clearTimeout(timer);
+        const now = common.monotonicNow();
+        if (metrics) {
+            metrics.received += bytes;
+            if (!bytes && timer !== undefined) metrics.headers_ms = Math.round(now - start);
+        }
+        const remaining = deadline - now;
+        timer = setTimeout(() => {
+            if (metrics && remaining >= OWNER_IDLE_MS) metrics.idle = true;
+            controller.abort();
+        }, Math.max(0, Math.min(OWNER_IDLE_MS, remaining)));
+    };
+    progress();
+    try {
+        const result = await operation(controller.signal, progress);
+        if (controller.signal.aborted) throw controller.signal.reason;
+        return result;
+    } finally {
+        clearTimeout(timer);
+        parent.removeEventListener('abort', cancel);
+        if (metrics) metrics.owner_ms = Math.round(common.monotonicNow() - start);
+    }
+}
+
+// Share only in-flight reads under the identical validated grant object.
 const pendingAudioChunks = new WeakMap();
-async function readChunk(grant, index, signal, revalidate, reuseAudioGrant = false) {
+async function readChunk(grant, index, signal, revalidate, reuseAudioGrant = false, prefetch = false, sample) {
     if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
     const cacheKey = cipherChunkKey(grant.encryption, index);
     let ciphertext = grant.transport !== 'Recording' && grant.download_snapshot === undefined
@@ -449,16 +518,17 @@ async function readChunk(grant, index, signal, revalidate, reuseAudioGrant = fal
         }
     }
     if (ciphertext || grant.source_identity_version !== 1 || grant.kind !== 'media' || grant.download_snapshot !== undefined) {
-        return readVerifiedChunk(grant, index, signal, ciphertext);
+        if (sample) sample.cache_hit = !!ciphertext;
+        return readVerifiedChunk(grant, index, signal, ciphertext, false, sample);
     }
     let chunks = pendingAudioChunks.get(grant);
     if (!chunks) pendingAudioChunks.set(grant, chunks = new Map());
     let job = chunks.get(index);
     if (!job) {
         const controller = new AbortController();
-        job = {controller, readers: 0};
+        job = {controller, readers: 0, metrics: {received: 0}};
         chunks.set(index, job);
-        job.result = readVerifiedChunk(grant, index, controller.signal).finally(() => {
+        job.result = readVerifiedChunk(grant, index, controller.signal, null, prefetch, job.metrics).finally(() => {
             if (chunks.get(index) === job) chunks.delete(index);
         });
     }
@@ -472,11 +542,16 @@ async function readChunk(grant, index, signal, revalidate, reuseAudioGrant = fal
             reject(signal.reason);
         };
         signal?.addEventListener('abort', cancel, {once: true});
-        job.result.then(resolve, reject).finally(() => signal?.removeEventListener('abort', cancel));
+        const settle = complete => value => {
+            signal?.removeEventListener('abort', cancel);
+            if (sample) Object.assign(sample, job.metrics);
+            complete(value);
+        };
+        job.result.then(settle(resolve), settle(reject));
     });
 }
 
-async function readVerifiedChunk(grant, index, signal, ciphertext) {
+async function readVerifiedChunk(grant, index, signal, ciphertext, prefetch, metrics) {
     const expected = common.cipherRange(grant.encryption, index);
     if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
     const cacheKey = cipherChunkKey(grant.encryption, index);
@@ -484,17 +559,20 @@ async function readVerifiedChunk(grant, index, signal, ciphertext) {
     const adminDownload = grant.download_snapshot !== undefined;
     const localAdminDownload = adminDownload && grant.transport === undefined;
     const fetched = !ciphertext;
-    if (fetched) {
+    const fetchCiphertext = async (signal, progress) => {
         const localRecording = recording && grant.source_transport !== 'Direct';
         const capabilitySource = !localRecording && grant.source_headers;
         const response = await fetch(grant.source_url, {
             headers: {...(grant.source_headers || {}), Range: `bytes=${expected.start}-${expected.end}`,
+                ...(prefetch && grant.source_transport === 'Relay' && new URL(grant.source_url, self.location).origin === self.location.origin
+                    ? {'X-Fc-Audio-Prefetch': '1'} : {}),
                 ...(localAdminDownload ? {'X-Fc-Download-Session': grant.download_session_id} : {})},
             credentials: capabilitySource ? 'omit' : 'same-origin',
             ...(localRecording || localAdminDownload ? {mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer'}
                 : capabilitySource ? {mode: 'cors', redirect: 'error', referrerPolicy: 'no-referrer'} : {}),
             cache: 'no-store', signal,
         });
+        progress?.();
         if (recording && response.ok && response.headers.get('ETag') !== `"${grant.source_revision}"`) {
             await response.body?.cancel().catch(() => {});
             const error = new Error('录音密文身份不一致'); error.status = 422; throw error;
@@ -516,13 +594,19 @@ async function readVerifiedChunk(grant, index, signal, ciphertext) {
             else if (response.status < 400) { error.fatal = true; error.status = 409; }
             throw error;
         }
-        ciphertext = await common.boundedBytes(response, expected.size);
+        return common.boundedBytes(response, expected.size, progress);
+    };
+    if (fetched) {
+        ciphertext = recording || adminDownload || grant.kind !== 'media' ? await fetchCiphertext(signal)
+            : await ownerRead(signal, fetchCiphertext, grant.deadline, metrics);
     }
     // AES-GCM verifies each entire chunk before any of its bytes are delivered.
     // It does not prove later chunks exist or will authenticate successfully.
     try {
+        const started = common.monotonicNow();
         const plaintext = new Uint8Array(await crypto.subtle.decrypt(
             common.parameters(grant.encryption, index), grant.key, ciphertext));
+        if (metrics) metrics.decrypt_ms = Math.round(common.monotonicNow() - started);
         if (fetched && !recording && !adminDownload && !signal?.aborted) rememberCipherChunk(cacheKey, ciphertext);
         return plaintext;
     } catch (error) {
@@ -580,6 +664,7 @@ async function serveNative(request, grant, token, filePath, download, expectedFi
         await probe.body?.cancel().catch(() => {});
         return new Response(null, {status: selected.partial ? 206 : 200, headers});
     }
+    if (!download) headers.set('X-Fc-Owner-Idle', '1');
     let offset = selected.start;
     const epoch = grantEpochs.get(token)?.get(filePath) || 0;
     const controller = new AbortController();
@@ -597,8 +682,12 @@ async function serveNative(request, grant, token, filePath, download, expectedFi
                     Object.assign(grant, fresh);
                 }
                 const end = Math.min(selected.end, offset + common.CHUNK_SIZE - 1);
-                const response = await nativeRange(grant, offset, end, controller.signal);
-                output.enqueue(await common.boundedBytes(response, end - offset + 1));
+                const read = async (signal, progress) => {
+                    const response = await nativeRange(grant, offset, end, signal);
+                    progress?.();
+                    return common.boundedBytes(response, end - offset + 1, progress);
+                };
+                output.enqueue(download ? await read(controller.signal) : await ownerRead(controller.signal, read, grant.deadline));
                 offset = end + 1;
                 if (offset > selected.end) output.close();
             } catch (error) {
@@ -631,6 +720,8 @@ async function servePlaintext(request, token, filePath, download, expectedFileId
     if (download) headers.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(grant.filename || filePath.split('/').pop())}`);
     if (request.method === 'HEAD' || size === 0) return new Response(null,
         {status: selected.partial ? 206 : 200, headers});
+    if (grant.kind === 'media' && grant.transport !== 'Recording' && grant.download_snapshot === undefined && !download)
+        headers.set('X-Fc-Owner-Idle', '1');
     let index = Math.floor(selected.start / common.CHUNK_SIZE);
     const last = Math.floor(selected.end / common.CHUNK_SIZE);
     const epoch = grantEpochs.get(token)?.get(filePath) || 0;
@@ -667,8 +758,19 @@ async function servePlaintext(request, token, filePath, download, expectedFileId
                     Object.assign(grant, refreshed);
                     checkPlaybackGrant();
                 }
-                const plaintext = await readChunk(grant, index, controller.signal,
-                    () => getGrant(token, filePath, grant.encryption.file_id, fallbackClientId, true), audioPlayback);
+                const sample = audioPlayback ? {received: 0, owner_ms: 0, decrypt_ms: 0, cache_hit: false, idle: false} : null;
+                let plaintext;
+                try {
+                    plaintext = await readChunk(grant, index, controller.signal,
+                        () => getGrant(token, filePath, grant.encryption.file_id, fallbackClientId, true), audioPlayback, false, sample);
+                } finally {
+                    // Page-local counters only. Never include media names, URLs, keys or headers.
+                    if (sample && !controller.signal.aborted) {
+                        self.clients.get(owner.clientId).then(client => {
+                            if (capabilities.get(token) === owner) client?.postMessage({type: 'fc-audio-read', token, sample});
+                        }).catch(() => {});
+                    }
+                }
                 checkPlaybackGrant();
                 if (audioPlayback && grant.deadline <= common.monotonicNow()) {
                     throw new Error('播放授权已过期');

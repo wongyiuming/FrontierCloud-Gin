@@ -23,7 +23,7 @@ type OpaqueFollowerRelay struct {
 	control  *node.Service
 	sessions *mediacrypto.Manager
 	tree     *sealedtree.SQLStore
-	reads    chan struct{}
+	reads    network.RelayReads
 }
 
 // RegisterOpaqueFollowerRelay is explicit and is not called by product startup
@@ -32,7 +32,7 @@ func RegisterOpaqueFollowerRelay(router *gin.Engine, service *media.Service, con
 	if router == nil || service == nil || control == nil || sessions == nil || tree == nil {
 		return nil, errors.New("incomplete opaque relay configuration")
 	}
-	h := &OpaqueFollowerRelay{media: service, control: control, sessions: sessions, tree: tree, reads: make(chan struct{}, 4)}
+	h := &OpaqueFollowerRelay{media: service, control: control, sessions: sessions, tree: tree}
 	router.GET("/api/v1/media/opaque-follower-relay/:resource", h.serve)
 	router.HEAD("/api/v1/media/opaque-follower-relay/:resource", h.serve)
 	return h, nil
@@ -55,13 +55,15 @@ func (h *OpaqueFollowerRelay) serve(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "Resource authorization invalid or expired")
 		return
 	}
-	select {
-	case h.reads <- struct{}{}:
-		defer func() { <-h.reads }()
-	default:
+	if !network.ValidRelayPrefetch(c.Request.Method, c.Request.Header) {
+		detail(c, http.StatusBadRequest, "Invalid relay request")
+		return
+	}
+	if !h.reads.TryAcquire(c.Request.Header) {
 		detail(c, http.StatusServiceUnavailable, "Resource access busy")
 		return
 	}
+	defer h.reads.Release()
 	ctx := c.Request.Context()
 	var prerequisite store.IngressPrerequisite
 	var owned node.IngressPrerequisiteLease

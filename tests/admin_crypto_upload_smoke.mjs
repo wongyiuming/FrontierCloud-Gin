@@ -50,6 +50,8 @@ let existingNames = [];
 let heartbeatFailures = 0, lostPrepare = false, disconnected = false;
 let occupiedDuringPrepare = false;
 let reservedDuringPrepare = false;
+let savedCleanup = false;
+let capacityUnavailable = false;
 const priorID = 'e'.repeat(32);
 const selectedTransfers = [];
 const downloadPlans = [];
@@ -93,7 +95,7 @@ const context = {
                 throw Object.assign(new Error('reserved'), {status:409, responseData:{code:'upload_name_pending', upload_id:priorID}});
             }
             const id = url.includes('/'+priorID+'/') ? priorID : last.body.upload_id;
-            if (url.endsWith('/'+priorID+'/status')) return {state:'pending', ...savedOwnerReceipt};
+            if (url.endsWith('/'+priorID+'/status')) return {state:savedCleanup ? 'cancelling' : 'pending', ...savedOwnerReceipt};
             if (disconnected) {
                 context.uploadInterrupted = true;
                 throw new TypeError('offline');
@@ -106,12 +108,16 @@ const context = {
                 heartbeatFailures--;
                 throw Object.assign(new Error('offline'), {status: 503, responseData: {code: 'upload_heartbeat_unavailable'}});
             }
+            if (url.endsWith('/prepare') && capacityUnavailable) {
+                throw Object.assign(new Error('目标存储空间不可用'), {status: 507, responseData: {code: 'upload_capacity_unavailable'}});
+            }
             if (url.endsWith('/prepare') && occupiedDuringPrepare) {
                 throw Object.assign(new Error('同名资源已存在'), {status: 409, responseData: {code: 'upload_name_occupied'}});
             }
             const prefix = selectedTransport === 'Direct' ? 'https://direct.example/api/v1/node/selected-upload'
                 : `/api/v1/media/admin/upload/selected/${id}`;
             if (url.endsWith('/cancel/finish')) return {state: cancellationConfirmed ? 'cancelled' : 'pending'};
+            if (url.endsWith('/cancel') && savedCleanup) return {upload_id:id, member_id:memberID, state:'cancelled'};
             if (url.endsWith('/cancel')) return {upload_id:id, member_id:memberID, transport:'Direct',
                 upload_url:prefix+'/cleanup', capability:'fixture-owner-capability'};
             if (url.endsWith('/complete')) {
@@ -299,6 +305,14 @@ await context.runUploadTask([file]);
 assert.equal(results.at(-1)[1], 'skip');
 assert.equal(selectedTransfers.length, transferBeforeRace, 'a new conflicting name never receives bytes');
 occupiedDuringPrepare = false;
+capacityUnavailable = true;
+const beforeCapacity = requests.length;
+await context.runUploadTask([file]);
+assert.equal(results.at(-1)[1], 'error');
+assert.match(results.at(-1)[2], /目标存储空间不可用/);
+assert.equal(requests.slice(beforeCapacity).filter(r => r.url.includes('/selected/')).length, 1);
+assert.equal(selectedTransfers.length, transferBeforeRace);
+capacityUnavailable = false;
 heartbeatFailures = 1;
 const beforeHeartbeat = requests.length;
 await context.runUploadTask([file]);
@@ -405,16 +419,17 @@ assert.equal(transfers.length, noFallbackTransfers, 'sealed lyrics never use the
 
 selectedTransport = 'Direct';
 node('uploadSiteType').value = memberID;
-for (const mode of ['keep', 'published', 'unconfirmed', 'retry']) {
+for (const mode of ['keep', 'published', 'unconfirmed', 'retry', 'saved-cleanup']) {
     const start = requests.length;
     context.window.confirm = () => mode !== 'keep';
     reservedDuringPrepare = true;
     cancellationConfirmed = mode !== 'unconfirmed';
+    savedCleanup = mode === 'saved-cleanup';
     savedOwnerReceipt = mode === 'published' ? {receipt:{blob_id:'existing'},signature:'signed'} : undefined;
     await context.runUploadTask([file]);
     const actions = requests.slice(start).map(r=>r.url).filter(url=>url.includes('/'+priorID+'/')).map(url=>url.split(priorID)[1]);
-    assert.deepEqual(actions, mode==='keep' ? ['/status'] : mode==='published' ? ['/status','/complete'] : ['/status','/cancel','/cancel/finish']);
-    assert.equal(results.at(-1)[1], mode==='retry' ? 'ok' : mode==='published' ? 'skip' : 'error');
-    assert.equal(requests.slice(start).filter(r=>r.url.endsWith('/selected/prepare')).length, mode==='retry' ? 2 : 1);
+    assert.deepEqual(actions, savedCleanup ? ['/status','/cancel'] : mode==='keep' ? ['/status'] : mode==='published' ? ['/status','/complete'] : ['/status','/cancel','/cancel/finish']);
+    assert.equal(results.at(-1)[1], mode==='retry' || savedCleanup ? 'ok' : mode==='published' ? 'skip' : 'error');
+    assert.equal(requests.slice(start).filter(r=>r.url.endsWith('/selected/prepare')).length, mode==='retry' || savedCleanup ? 2 : 1);
 }
 console.log('admin-crypto-upload-smoke-ok');

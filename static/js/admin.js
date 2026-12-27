@@ -31,7 +31,6 @@ let mediaSearchTimer = null;
 let securityTimer = null;
 let storagePoolTimer = null;
 let storagePoolLoading = false;
-let securityLoading = false;
 let securityPage = 1;
 let securityPages = 1;
 let networkPage = 1;
@@ -371,6 +370,8 @@ function toggleSelection(item, event = {}) {
     updateToolbar();
 }
 
+let latestTreeRequest = 0;
+
 async function renderTree() {
     const rawQuery = $('mediaSearch').value.trim();
     const searching = Boolean(rawQuery);
@@ -383,7 +384,15 @@ async function renderTree() {
     const endpoint = scopedSearch
         ? `/api/v1/media/admin/tree/search?q=${encodeURIComponent(activeQuery)}&path=${encodeURIComponent(currentPath)}`
         : `/api/v1/media/admin/tree?path=${encodeURIComponent(currentPath)}`;
-    const data = await api(endpoint);
+    const request = ++latestTreeRequest;
+    let data;
+    try {
+        data = await api(endpoint);
+    } catch (error) {
+        if (request !== latestTreeRequest) return;
+        throw error;
+    }
+    if (request !== latestTreeRequest) return;
     visibleMediaItems = data.items || [];
     recoverPendingMediaDeletes(visibleMediaItems);
     for (const item of visibleMediaItems) {
@@ -906,6 +915,7 @@ for (const id of ['lyricsTrackUsage', 'lyricsFileUsage']) {
     };
 }
 $('mediaSearch').oninput = () => {
+    ++latestTreeRequest;
     clearTimeout(mediaSearchTimer);
     clearMediaSelection();
     mediaSearchTimer = setTimeout(() => renderTree().catch(error => alert(error.message)), 220);
@@ -1136,9 +1146,31 @@ async function loadHostPorts() {
 }
 $('hostPorts').addEventListener('toggle', loadHostPorts);
 
+// Each list owns its current request. Polls yield to operator actions,
+// and a response already being decoded cannot undo a newer selection.
+function createListReader() {
+    let pending = null;
+    return async (url, force = true) => {
+        if (pending && !force) return;
+        pending?.abort();
+        const request = new AbortController();
+        pending = request;
+        try {
+            const data = await api(url, {signal: request.signal});
+            if (!request.signal.aborted) return data;
+        } catch (error) {
+            if (!request.signal.aborted) throw error;
+        } finally {
+            if (pending === request) pending = null;
+        }
+    };
+}
+
+const readSecurity = createListReader();
+const readNetwork = createListReader();
+
 async function loadSecurityStatus(force = false) {
-    if (securityLoading || (document.hidden && !force)) return;
-    securityLoading = true;
+    if (document.hidden && !force) return;
     void loadHostPorts();
     try {
         const params = new URLSearchParams({
@@ -1151,11 +1183,10 @@ async function loadSecurityStatus(force = false) {
         params.set('match_mode', $('securityMatchMode').value);
         if (ip) params.set('ip', ip);
         if (status) params.set('status', status);
-        renderSecurityList(await api(`/api/v1/media/admin/security/blocks?${params}`));
+        const data = await readSecurity(`/api/v1/media/admin/security/blocks?${params}`, force);
+        if (data) renderSecurityList(data);
     } catch (error) {
         $('securitySummary').textContent = `加载失败：${error.message}`;
-    } finally {
-        securityLoading = false;
     }
 }
 
@@ -1555,8 +1586,8 @@ async function loadNetworkObservations() {
     params.set('match_mode', $('networkMatchMode').value);
     if (publicIp) params.set('public_ip', publicIp);
     if (webrtcIp && networkView !== 'attempts') params.set('webrtc_ip', webrtcIp);
-    const data = await api(`/api/v1/media/admin/network/observations?${params}`);
-    if (networkView === data.view) renderNetworkObservations(data);
+    const data = await readNetwork(`/api/v1/media/admin/network/observations?${params}`);
+    if (networkView === data?.view) renderNetworkObservations(data);
 }
 
 $('networkFilterForm').onsubmit = event => {
@@ -1817,14 +1848,23 @@ async function openPublicSite(event) {
 $('backPublic').onclick = openPublicSite;
 document.querySelectorAll('a[data-public-site], a.admin-navigation-brand').forEach(link => { link.onclick = openPublicSite; });
 $('logout').onclick = async () => {
-    if (storagePoolTimer) clearInterval(storagePoolTimer);
+    const button = $('logout');
+    button.disabled = true;
     let destination = '/api/v1/media/admin/login';
     try { destination = await publicSiteURL(); } catch (_) { /* Logout still proceeds if routing is unavailable. */ }
     try {
-        await fetch('/api/v1/media/admin/logout', {method: 'POST', headers: requestHeaders(false)});
-    } finally {
-        location.href = destination;
+        const response = await fetch('/api/v1/media/admin/logout', {
+            method: 'POST', headers: requestHeaders(false), redirect: 'error',
+        });
+        if (!response.ok || (await response.json()).status !== 'logged_out') throw new Error();
+    } catch {
+        button.disabled = false;
+        alert('未能确认退出，管理员会话可能仍然有效，请重试。');
+        return;
     }
+    if (securityTimer) clearInterval(securityTimer);
+    if (storagePoolTimer) clearInterval(storagePoolTimer);
+    location.replace(destination);
 };
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -1875,6 +1915,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!panel) return;
     const $u = id => document.getElementById(id);
     let page = 1, pages = 1;
+    const readUsers = createListReader();
     const human = value => `${(Number(value || 0) / 1048576).toFixed(1)} MiB`;
     async function mutate(userId, action, quotaMib = null) {
         await api(`/api/v1/media/admin/users/${userId}`, {
@@ -1889,7 +1930,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function load() {
         const params = new URLSearchParams({page: String(page), page_size: '50'});
         const query = $u('usersQuery').value.trim(); if (query) params.set('q', query);
-        const data = await api(`/api/v1/media/admin/users?${params}`);
+        const data = await readUsers(`/api/v1/media/admin/users?${params}`);
+        if (!data) return;
         page = data.pagination.page; pages = data.pagination.pages;
         $u('usersSummary').textContent = `共 ${data.pagination.total} 个用户`;
         $u('usersPageInfo').textContent = `第 ${page} / ${pages} 页`;

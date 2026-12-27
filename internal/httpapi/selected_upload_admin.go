@@ -50,6 +50,9 @@ func (a *Admin) selectedAdminAllowed(c *gin.Context, mutating bool) bool {
 }
 func selectedRuntimeError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, store.ErrStorageCapacity):
+		c.JSON(http.StatusInsufficientStorage, gin.H{"code": "upload_capacity_unavailable", "detail": "目标存储空间不可用，请检查节点写入状态、配额、磁盘剩余空间和未完成的上传预留"})
+		return
 	case errors.Is(err, sealedtree.ErrCategoryLayout):
 		detail(c, http.StatusConflict, "该分类已有不同层级的媒体。请沿用现有目录层级，或新建分类上传。")
 		return

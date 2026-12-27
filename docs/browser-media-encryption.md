@@ -172,11 +172,21 @@ back to normal authenticated source reads.
 For sealed MP3 playback, the first successful append starts a sequential
 background read. The current song has priority. The next compatible song
 can use the remaining byte budget, including authentication tags. When the
-current ciphertext alone exceeds 32 MiB the ordinary rolling reader takes
-over. Hits update eviction order without extending the five-minute lifetime
+current ciphertext alone exceeds 32 MiB, read-ahead moves with the append
+position and covers at most four additional blocks. Low playback buffers
+reduce speculative work to the imminent block. An older worker receives
+only selection changes and cancellations. Hits update eviction order without extending the five-minute lifetime
 of a chunk. Switching tracks, invalidating a descriptor or leaving the page
 cancels outstanding prefetch. Loss of the worker or expiry can require new
 source reads.
+
+Only same-origin Relay prefetch GETs carry `X-Fc-Audio-Prefetch: 1`.
+The relay keeps one of four slots available for foreground traffic. The
+dedicated ingress Relay connection pool waits up to 30 seconds for headers.
+Control and ticket pool budgets and absolute drain deadlines stay unchanged.
+Known temporary file-open failures and busy slots return HTTP 503. A
+foreground reader joining a speculative read can share its 503 and resume
+with ordinary priority. Identity and authorization errors remain terminal.
 
 In the sealed catalog, Admin directory hiding commits the discovery rule
 before success. The default listing omits hidden descendants. An exact media

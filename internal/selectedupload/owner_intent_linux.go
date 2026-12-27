@@ -84,7 +84,27 @@ func persistOwnerIntent(ctx context.Context, root *os.Root, v *vault.Vault, clai
 			return false
 		}
 		opened, err := v.Unseal(string(data))
-		return err == nil && bytes.Equal([]byte(opened), raw)
+		if err != nil {
+			return false
+		}
+		if bytes.Equal([]byte(opened), raw) {
+			return true
+		}
+		if recording || claim.Policy == "Local" {
+			return false
+		}
+		// The policy lease already covers the newly issued route. Compare the
+		// original admission with that same operation projected onto its first
+		// route, without rewriting the intent or changing any durable identity.
+		var first protocol.SelectedStorageUpload
+		if json.Unmarshal([]byte(opened), &first) != nil {
+			return false
+		}
+		expected := claim
+		expected.Policy, expected.Revision, expected.ResourceOrigin = first.Policy, first.Revision, first.ResourceOrigin
+		original, err := json.Marshal(expected)
+		defer clear(original)
+		return err == nil && bytes.Equal([]byte(opened), original)
 	}
 	if _, err = root.Lstat(name); err == nil {
 		if !match() {

@@ -298,7 +298,7 @@ type Handler struct {
 	transport       *http.Transport
 	relayTransport  *http.Transport
 	ticketTransport *http.Transport
-	relays          chan struct{}
+	relays          network.RelayReads
 	bodies          chan struct{}
 	business        chan struct{}
 	assetWaiters    chan struct{}
@@ -349,16 +349,19 @@ func New(c Config) (*Handler, error) {
 		tr.DialContext = c.Peer.Signer.DialPublicIngress
 	}
 	relayTransport := tr.Clone()
-	relayTransport.MaxConnsPerHost = 4
-	relayTransport.MaxIdleConns = 4
-	relayTransport.MaxIdleConnsPerHost = 4
+	// A relay may still be waiting for the owner's 30 s response headers.
+	// Do not apply the shorter business header timeout to that path.
+	relayTransport.ResponseHeaderTimeout = 30 * time.Second
+	relayTransport.MaxConnsPerHost = network.RelayReadLimit
+	relayTransport.MaxIdleConns = network.RelayReadLimit
+	relayTransport.MaxIdleConnsPerHost = network.RelayReadLimit
 	ticketTransport := tr.Clone()
 	ticketTransport.ResponseHeaderTimeout = recordingTicketTimeout
 	ticketTransport.MaxConnsPerHost = 1
 	ticketTransport.MaxIdleConns = 1
 	ticketTransport.MaxIdleConnsPerHost = 1
 	return &Handler{master: master, public: public, transport: tr, relayTransport: relayTransport, ticketTransport: ticketTransport,
-		relays: make(chan struct{}, 4), bodies: make(chan struct{}, bodySlots), business: make(chan struct{}, businessSlots),
+		bodies: make(chan struct{}, bodySlots), business: make(chan struct{}, businessSlots),
 		assetWaiters: make(chan struct{}, assetWaitSlots), keys: make(chan struct{}, keySlots), keyResponses: make(chan struct{}, keyResponseSlots),
 		seal: seal, masterEdge: c.MasterEdge, recordingTicketReady: c.RecordingControlsReady}, nil
 }
@@ -811,11 +814,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if sensitiveRoute(item) {
 		responseBody = bytes.NewReader(keyBody)
 	}
-	if _, err := io.CopyBuffer(flushWriter{w: w, controller: controller}, readerOnly{responseBody}, make([]byte, 32<<10)); err != nil {
-		// Headers are already committed. Abort the stream so truncation cannot
-		// appear as a complete response when no Content-Length was supplied.
-		panic(http.ErrAbortHandler)
+	copyProxyBody(w, controller, r, resp.StatusCode, responseBody, started)
+}
+
+// A peer ingress may send the body directly, outside the Gin middleware.
+// Keep the direction of a failed copy without logging either URL or error.
+func copyProxyBody(w http.ResponseWriter, controller *http.ResponseController, r *http.Request, status int, body io.Reader, started time.Time) {
+	out := &flushWriter{w: w, controller: controller}
+	n, err := io.CopyBuffer(out, readerOnly{body}, make([]byte, 32<<10))
+	if err == nil {
+		return
 	}
+	level, reason := slog.LevelWarn, "upstream_read"
+	switch {
+	case errors.Is(r.Context().Err(), context.Canceled):
+		level, reason = slog.LevelInfo, "cancelled"
+	case out.failed:
+		level, reason = slog.LevelInfo, "downstream_write"
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "timeout"
+	}
+	slog.LogAttrs(r.Context(), level, "public ingress response interrupted",
+		slog.String("method", r.Method), slog.Int("status", status),
+		slog.Int64("response_bytes", n), slog.Bool("range_requested", r.Header.Get("Range") != ""),
+		slog.Float64("duration_ms", float64(time.Since(started).Microseconds())/1000), slog.String("error_type", reason))
+	// The headers are committed. Preserve net/http's stream abort.
+	panic(http.ErrAbortHandler)
 }
 
 // Hide optional WriterTo methods to keep the fixed-size copy buffer and
@@ -825,19 +849,18 @@ type readerOnly struct{ io.Reader }
 // Flush each bounded chunk so clients can consume a response before the
 // upstream finishes. Writes remain synchronous and apply downstream pressure.
 type flushWriter struct {
+	failed     bool
 	w          http.ResponseWriter
 	controller *http.ResponseController
 }
 
-func (w flushWriter) Write(p []byte) (int, error) {
+func (w *flushWriter) Write(p []byte) (int, error) {
 	n, err := w.w.Write(p)
-	if err != nil {
-		return n, err
+	if err == nil {
+		err = w.controller.Flush()
 	}
-	if err = w.controller.Flush(); err != nil {
-		return n, err
-	}
-	return n, nil
+	w.failed = err != nil || n != len(p)
+	return n, err
 }
 
 const (
@@ -850,6 +873,9 @@ func crossOriginFetchSite(site string) bool {
 }
 
 func validClientHeaders(h http.Header, public *url.URL, item route) bool {
+	if len(h.Values(network.AudioPrefetchHeader)) != 0 && (!relayRoute(item.path) || !network.ValidRelayPrefetch(item.method, h)) {
+		return false
+	}
 	// Bound all headers, including fields that will never be forwarded.
 	size := 0
 	for name, values := range h {

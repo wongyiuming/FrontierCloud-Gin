@@ -3,6 +3,10 @@
     const RETRY_MAX_MS = 3000;
     const RETRY_EXPONENT_CAP = 4;
     const READ_IDLE_MS = 30000;
+    // A worker that enforces owner idle time can legitimately take longer
+    // than 30s to authenticate a block. Keep a final guard for a lost worker
+    // across one full 300s source grant plus a renewal and scheduling margin.
+    const WORKER_WATCHDOG_MS = 330000;
 
     function installContinuousAudioFetchRetry() {
         if (typeof PLAYER_KIND === 'undefined' || PLAYER_KIND !== 'audio') return;
@@ -11,6 +15,8 @@
         const nativeFetch = window.fetch.bind(window);
         let retryCount = 0;
         let resumeCount = 0;
+        let timeoutCount = 0;
+        let lastHeadersMs = 0;
 
         function mediaStreamRequest(input, init) {
             if (init?.credentials !== 'same-origin') return false;
@@ -111,8 +117,12 @@
             return {
                 signal: controller.signal,
                 release() { parent.removeEventListener('abort', abort); },
-                async read(operation) {
-                    const timer = window.setTimeout(() => controller.abort(), READ_IDLE_MS);
+                bodyTimeout: READ_IDLE_MS,
+                async read(operation, timeout = READ_IDLE_MS) {
+                    const timer = window.setTimeout(() => {
+                        timeoutCount++;
+                        controller.abort();
+                    }, timeout);
                     try { return await operation(); }
                     finally { window.clearTimeout(timer); }
                 },
@@ -130,7 +140,13 @@
                     const headers = new Headers(init?.headers || {});
                     if (offset > 0) headers.set('Range', `bytes=${offset}-`);
                     if (offset > 0 && identity?.etag) headers.set('If-Range', identity.etag);
+                    const started = Date.now();
                     response = await transfer.read(() => nativeFetch(input, {...init, headers, signal: transfer.signal}));
+                    lastHeadersMs = Math.max(0, Date.now() - started);
+                    if (response.headers.get('X-Fc-Owner-Idle') === '1'
+                        && new URL(input?.url || input, window.location.href).pathname.startsWith('/__fc_media/')) {
+                        transfer.bodyTimeout = WORKER_WATCHDOG_MS;
+                    }
                     if (response.ok && response.body && !transfer.signal.aborted && generationIsCurrent(generation)) {
                         const range = contentRange(response.headers);
                         const total = range?.total || Number(response.headers.get('Content-Length'));
@@ -219,7 +235,7 @@
                         }
 
                         try {
-                            const {done, value} = await transfer.read(() => reader.read());
+                            const {done, value} = await transfer.read(() => reader.read(), transfer.bodyTimeout);
                             if (closed) return;
                             if (init.signal.aborted || !generationIsCurrent(generation)) throw stalePlaybackError();
                             if (!done) {
@@ -296,7 +312,9 @@
             installed: true,
             base_delay_ms: RETRY_BASE_MS,
             max_delay_ms: RETRY_MAX_MS,
-            status: () => ({retry_count: retryCount, resume_count: resumeCount}),
+            status: () => ({retry_count: retryCount, resume_count: resumeCount,
+                page_timeout_count: timeoutCount, last_headers_ms: lastHeadersMs,
+                ...window.FrontierMediaCrypto?.audioReadStatus?.()}),
         };
     }
 

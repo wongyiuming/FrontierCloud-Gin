@@ -241,14 +241,8 @@ func (r *Repository) selectedCapacityPreparation(ctx context.Context, key []byte
 			if pub, err := protocol.Decode(relation.PublicKey); err != nil || len(pub) != 32 {
 				return store.ErrNodeState
 			}
-			var desired string
-			var currentRevision int64
-			if err = q.QueryRowContext(ctx, "SELECT configured_transport,revision FROM native_transport_policy WHERE member_id=?"+r.lock(), member.ID).Scan(&desired, &currentRevision); err != nil || desired != policy || currentRevision != revision {
-				return store.ErrNodeState
-			}
-			encoded, err := json.Marshal(relation.Summary[nativeTransportReceiptKey])
-			var receipt nativeTransportReceipt
-			if err != nil || json.Unmarshal(encoded, &receipt) != nil || receipt.Transport != policy || receipt.Revision != revision || receipt.Origin != origin || policy == "Direct" && relation.Summary["native_resource_origin"] != origin {
+			receipt, err := r.appliedSelectedTransport(ctx, q, relation)
+			if err != nil || receipt.Transport != policy || receipt.Revision != revision || receipt.Origin != origin {
 				return store.ErrNodeState
 			}
 			relationID = relation.ID

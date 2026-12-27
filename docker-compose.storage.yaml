@@ -23,6 +23,10 @@ x-storage-env: &storage-env
   SERVER_NAME: ${SERVER_NAME:?Set the storage certificate hostname}
   WEBRTC_STUN_PORT: ${WEBRTC_STUN_PORT:-3478}
 
+x-logging: &auxiliary-logging
+  driver: json-file
+  options: {max-size: "5m", max-file: "2"}
+
 services:
   host-port-monitor:
     image: *web-image
@@ -45,6 +49,8 @@ services:
     pids_limit: 32
     mem_limit: 64m
     restart: unless-stopped
+    logging: *auxiliary-logging
+
   secrets-init:
     <<: *storage-image
     user: "0:0"
@@ -58,6 +64,7 @@ services:
     volumes:
       - ${DATA_DIRECTORY:-./storage-data}:/app/data:z
       - storage_secrets:/run/frontiercloud-secrets
+    logging: *auxiliary-logging
 
   media-init:
     <<: *storage-image
@@ -71,6 +78,7 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     volumes:
       - ${DATA_DIRECTORY:-./storage-data}:/app/data:z
+    logging: *auxiliary-logging
 
   certificate-init:
     <<: *storage-image
@@ -90,9 +98,7 @@ services:
       - certificate_state:/var/lib/frontiercloud-certificate
       - certificate_runtime:/run/frontiercloud-certificate
       - certificate_published:/run/frontiercloud-tls
-    logging:
-      driver: json-file
-      options: {max-size: "5m", max-file: "2"}
+    logging: *auxiliary-logging
 
   certificate-agent:
     <<: *storage-image
@@ -129,9 +135,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-    logging:
-      driver: json-file
-      options: {max-size: "5m", max-file: "2"}
+    logging: *auxiliary-logging
 
   web:
     <<: *storage-image

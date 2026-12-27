@@ -35,7 +35,7 @@ for component in "${components[@]}"; do
   fi
   if [[ "$component" == nginx ]]; then args+=(--build-arg FRONTIERCLOUD_RUNTIME=go); fi
   git archive --format=tar "$revision" -- "${paths[@]}" |
-    DOCKER_BUILDKIT=0 docker --host unix:///var/run/docker.sock build --memory=1g --memory-swap=1g --cpu-period=100000 --cpu-quota=100000 -f "$dockerfile" "${args[@]}" -
+    DOCKER_BUILDKIT=0 docker build --memory=1g --memory-swap=1g --cpu-period=100000 --cpu-quota=100000 -f "$dockerfile" "${args[@]}" -
 done
 printf 'Prepared verified native images at %s; no services were replaced.\n' "$revision"
 printf '%s\n' 'Production publication still requires reviewed source/CI proof.'

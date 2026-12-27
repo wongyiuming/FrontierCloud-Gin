@@ -22,6 +22,15 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
+// The worker treats 403 as a terminal authorization failure. Only a known
+// temporary opening error may ask it to retry the same authorized resource.
+func opaqueMasterReadStatus(err error) int {
+	if errors.Is(err, media.ErrTemporaryMediaRead) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusForbidden
+}
+
 // Browser ciphertext reads request exactly one bounded GCM chunk. All other
 // requests retain the existing full-content verification path.
 func opaqueBrowserCipherRange(r *http.Request, size int64) bool {
@@ -204,7 +213,9 @@ func RegisterOpaqueNodeMedia(router *gin.Engine, settings config.Config, resolve
 			}
 		}
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if errors.Is(err, media.ErrTemporaryMediaRead) {
+				detail(c, http.StatusServiceUnavailable, "Resource access unavailable")
+			} else if errors.Is(err, os.ErrNotExist) {
 				detail(c, http.StatusNotFound, "Resource not found")
 			} else if errors.Is(err, store.ErrNodeState) {
 				detail(c, http.StatusConflict, "Resource changed since authorization")

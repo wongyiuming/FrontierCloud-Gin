@@ -11,9 +11,11 @@ import (
 )
 
 type selectedUploadStatus struct {
-	State, OperationID string
-	Receipt            *protocol.OpaqueCapacityReceipt
-	Signature          string
+	State, OperationID, MemberID string
+	cleanupReceipt               *protocol.OpaqueCapacityReceipt
+	cleanupSignature             string
+	Receipt                      *protocol.OpaqueCapacityReceipt
+	Signature                    string
 }
 
 // selectedStatus resolves an uncertain Master commit using authenticated
@@ -43,6 +45,12 @@ func (r *Repository) selectedStatus(ctx context.Context, tree *sealedtree.SQLSto
 			if e != nil || verifySelectedPendingBinding(key, selected, pending) != nil || scopeFound && (scope.Settled || scope.CleanupSignature != "" && !selected.CancelRequested) {
 				return store.ErrNodeState
 			}
+			if scopeFound && scope.CleanupSignature != "" {
+				// Private to BeginCancel. The settlement transaction verifies this
+				// saved receipt against the owner before releasing any reservation.
+				cleaned := selectedCleanupReceipt(capacity, scope)
+				result.cleanupReceipt, result.cleanupSignature = &cleaned, scope.CleanupSignature
+			}
 			if scopeFound && scope.PublishedSignature != "" && !selected.CancelRequested {
 				receipt := protocol.OpaqueCapacityReceipt{Kind: "opaque-capacity-published-v1", MasterID: capacity.MasterID, OwnerID: capacity.MemberID, RelationshipID: scope.RelationshipID, RelationshipBinding: scope.RelationshipBinding, Generation: scope.Generation, OperationID: capacity.OperationID, StageID: scope.StageID, BlobID: capacity.BlobID, Digest: capacity.Digest, Challenge: scope.PublishChallenge, Bytes: capacity.Bytes, State: "published"}
 				if opaqueledger.VerifyPublished(c, q, key, nodeVault, receipt, scope.PublishedSignature, r.lock()) != nil {
@@ -67,7 +75,7 @@ func (r *Repository) selectedStatus(ctx context.Context, tree *sealedtree.SQLSto
 			if !scopeFound || scope.Settled || scope.CleanupSignature == "" {
 				return store.ErrNodeState
 			}
-			receipt := protocol.OpaqueCapacityReceipt{Kind: "opaque-capacity-cleaned-v1", MasterID: capacity.MasterID, OwnerID: capacity.MemberID, RelationshipID: scope.RelationshipID, RelationshipBinding: scope.RelationshipBinding, Generation: scope.Generation, OperationID: capacity.OperationID, StageID: scope.StageID, BlobID: capacity.BlobID, Digest: capacity.Digest, Challenge: scope.CleanupChallenge, Bytes: capacity.Bytes, State: "cleaned"}
+			receipt := selectedCleanupReceipt(capacity, scope)
 			payload, e := receipt.Payload()
 			if e != nil {
 				return store.ErrNodeState
@@ -111,7 +119,7 @@ func (r *Repository) selectedStatus(ctx context.Context, tree *sealedtree.SQLSto
 		if selected.CancelRequested && selected.State == "pending" {
 			state = "cancelling"
 		}
-		result.State, result.OperationID = state, capacity.OperationID
+		result.State, result.OperationID, result.MemberID = state, capacity.OperationID, capacity.MemberID
 		return c.Err()
 	})
 	if err != nil {

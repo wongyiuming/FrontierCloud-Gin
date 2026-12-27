@@ -5,12 +5,14 @@
 The long-lived branches are `dev -> pre-release -> main`. Promote through
 reviewed same-repository PRs with successful push CI for the exact source
 commit and an identical tree after merge. Freeze the candidate for review.
+Advance `pre-release` and `main` only by merging their respective PRs.
+After a release, leave `pre-release` at the reviewed `dev` PR merge.
 Never force-push or commit directly to a promotion target.
 
 ## Change discipline
 
 1. Read `ARCHITECTURE.md` before changing a cross-cutting subsystem.
-2. Start from `dev`. After promotion, fast-forward the source branch to the reviewed merge when safe. Never rewrite branch history.
+2. Start from `dev`. Follow the [branch synchronization procedure](docs/validation-and-promotion.md#promotion-and-deployment-are-separate) when bringing a reviewed merge back to `dev`. Never rewrite branch history.
 3. Change the smallest coherent surface. Do not revive retired compatibility/product features to make a test pass.
    If a request would materially increase implementation, validation, or
    maintenance cost, explain the expected cost and what scope can be
@@ -108,8 +110,9 @@ Review `dev` into `pre-release`, freeze the candidate and repeat the
 blockers on `dev` and repeat the freeze. There is no public staging service.
 Record unverified public-network behavior, remaining risks and rollback
 steps. Obtain explicit release confirmation before merging the frozen
-`pre-release` PR into `main`. Verify the newest successful push CI for the
-exact PR source and equality of reviewed and merged trees at each transition.
+`pre-release` PR into `main`. At each transition, require the latest push CI
+run for the exact source branch and SHA to pass. Verify the merged tree
+matches the reviewed tree and the target branch's push checks pass.
 
 Tag the accepted main commit and publish the release notes. Verify the
 published Web and Nginx digests and record the matching raw Compose file

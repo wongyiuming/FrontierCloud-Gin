@@ -11,7 +11,7 @@ const common = globalThis.FrontierCryptoCommon;
 const {subtle} = webcrypto;
 const id = size => randomBytes(size).toString('hex');
 
-export async function sealedFixture(tracks, silence, openssl, {recover, corrupt, transport = 'Direct'}) {
+export async function sealedFixture(tracks, silence, openssl, {recover, corrupt, slowOwner, idleOwner, transport = 'Direct'}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-loopback-'));
     let tls;
     try {
@@ -43,7 +43,7 @@ export async function sealedFixture(tracks, silence, openssl, {recover, corrupt,
         files.set(track.media_path, {track, alias, raw, data: Buffer.concat(parts), revision: id(32)});
     }
     const stats = {chunks: chunks.size, reads: 0, grants: 0, offline: false, misses: 0,
-        damaged: 0, interruptions: 0, temporaryDenials: 0};
+        damaged: 0, interruptions: 0, temporaryDenials: 0, firstReads: 0, prefetchHints: 0};
     const prefix = {Direct:'/internal/v1/opaque-media/', Relay:'/api/v1/media/opaque-local-follower-relay/',
         Local:'/api/v1/media/master-local/'}[transport];
     const header = transport === 'Relay' ? 'X-Media-Relay' : 'X-Media-Capability';
@@ -60,10 +60,29 @@ export async function sealedFixture(tracks, silence, openssl, {recover, corrupt,
             res.writeHead(403).end(); return;
         }
         const [, start, end] = range.map(Number);
+        if (req.headers['x-fc-audio-prefetch']) stats.prefetchHints++;
         stats.reads++;
         res.writeHead(206, {'Content-Range': 'bytes ' + start + '-' + end + '/' + file.data.length,
             'Content-Length': end - start + 1, 'Cache-Control': 'no-store'});
         const ciphertext = file.data.subarray(start, end + 1);
+        if (file.track === tracks[0] && start === 0 && ++stats.firstReads === 1 && (slowOwner || idleOwner)) {
+            // Both cases withhold the first tag past the old page timeout.
+            // Only an actual gap in ciphertext delivery should force a resume.
+            let offset = 32768;
+            res.write(ciphertext.subarray(0, offset));
+            if (idleOwner) return;
+            const timer = setInterval(() => {
+                const next = offset + 32768;
+                if (next < ciphertext.length) res.write(ciphertext.subarray(offset, next));
+                else {
+                    clearInterval(timer);
+                    res.end(ciphertext.subarray(offset));
+                }
+                offset = next;
+            }, 1000);
+            res.once('close', () => clearInterval(timer));
+            return;
+        }
         if (recover && !stats.interruptions) {
             stats.interruptions++;
             res.write(ciphertext.subarray(0, 65536));
@@ -106,7 +125,7 @@ export async function sealedFixture(tracks, silence, openssl, {recover, corrupt,
         }
         const session = sessions.get(body.session_id), file = files.get(body.file_path);
         if (!session || !file || !req.url.endsWith('/key')) { res.writeHead(403).end('{}'); return; }
-        if (recover && stats.offline && !stats.temporaryDenials) {
+        if (recover && file.track === tracks[1] && stats.offline && !stats.temporaryDenials) {
             stats.temporaryDenials++;
             res.writeHead(503).end('{}');
             return;

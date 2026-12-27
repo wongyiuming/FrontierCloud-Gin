@@ -74,13 +74,11 @@ func (h *MasterRelay) serveOpaqueLyric(c *gin.Context) {
 		detail(c, http.StatusForbidden, "Resource access unavailable")
 		return
 	}
-	select {
-	case h.reads <- struct{}{}:
-		defer func() { <-h.reads }()
-	default:
+	if !h.reads.TryAcquire(c.Request.Header) {
 		detail(c, http.StatusServiceUnavailable, "Resource access busy")
 		return
 	}
+	defer h.reads.Release()
 	deadline := time.Unix(claim.ExpiresAt, 0)
 	if !deadline.After(time.Now()) {
 		detail(c, http.StatusForbidden, "Resource access unavailable")

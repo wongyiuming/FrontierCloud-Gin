@@ -81,6 +81,8 @@ const context = {
     AbortController,
 };
 vm.createContext(context);
+vm.runInContext(playerSource.slice(playerSource.indexOf('function mediaIdentity'),
+    playerSource.indexOf('function showCatalogUnavailable')), context);
 const instrumented = source.replace(
     'window.frontierCloudContinuousAudio = {',
     'window.__estimateMp3Duration = estimateMp3Duration;\n'
@@ -238,7 +240,7 @@ function transferCandidate(reader, total) {
     let appended = 0;
     const batches = [];
     Object.assign(candidate, {
-        closed: false, generation: 9, startIndex: 0, segments: [], activeSegment: null,
+        closed: false, generation: 9, segments: [], activeSegment: null,
         fetchController: new AbortController(), initialSeek: null,
         bufferedEnd: () => appended / 32768,
         appendBytes: async bytes => { batches.push(bytes); appended += bytes.byteLength; },
@@ -268,6 +270,39 @@ const timers = new Map();
 let timerSequence = 0;
 windowObject.setTimeout = (callback, delay) => { timers.set(++timerSequence, {callback, delay}); return timerSequence; };
 windowObject.clearTimeout = id => timers.delete(id);
+// A buffered correction supersedes a queued distant seek. The decode
+// head may need several bounded windows to reach a low-bitrate target.
+{
+    const session = new windowObject.__ContinuousAudioSession();
+    const segment = {index: 0, start: 0, end: null, presentationDuration: 180, totalBytes: 500000};
+    session.activeSegment = segment;
+    windowObject.__setContinuousSessionForTest(session);
+    const original = context.art;
+    let resumes = 0, tail = 32;
+    const video = {currentTime: 0, buffered: {length: 1, start: () => 0, end: () => tail}};
+    context.art = {video, playRequested: true, play() { resumes++; }};
+    session.seekLocal(90);
+    assert.equal(timers.size, 1);
+    session.seekLocal(4);
+    assert.equal(video.currentTime, 4);
+    assert.equal(timers.size, 0, 'a new buffered seek cancels the delayed restart');
+    Object.assign(segment, {pendingSeekLocal: 150, pendingSeekGlobal: 65});
+    video.currentTime = 0;
+    session.applyPendingSeek(segment);
+    assert(video.currentTime > 31 && video.currentTime < 32);
+    assert.equal(resumes, 0);
+    tail = 64.99;
+    session.applyPendingSeek(segment);
+    assert.equal(segment.pendingSeekGlobal, 65, 'a partial read is not proof of end');
+    segment.end = tail;
+    session.applyPendingSeek(segment);
+    assert.equal(segment.pendingSeekGlobal, null);
+    assert.equal(segment.pendingSeekLocal, null);
+    assert.equal(resumes, 1);
+    assert(video.currentTime > 64.9 && video.currentTime < tail);
+    context.art = original;
+}
+
 const slow = transferCandidate(slowReader, slowChunks.reduce((sum, chunk) => sum + chunk.length, 0));
 const transferring = slow.candidate.appendTrack(0);
 await new Promise(setImmediate);
@@ -298,6 +333,54 @@ await large.candidate.appendTrack(0);
 assert.equal(large.batches[0].length, 65536);
 assert.ok(large.batches.every(bytes => bytes.length <= 512 * 1024), 'MSE append size must not depend on native fetch chunk size');
 assert.deepEqual(Buffer.concat(large.batches), Buffer.from(largeChunk));
+
+// Ranged playback must schedule from the bytes already appended, even when
+// the transport supplies several chunks at once. A dwindling window must
+// reprioritize work without sending a new message on every timeupdate.
+{
+    const original = context.currentMediaList;
+    const chunk = 1024 * 1024;
+    const hints = [];
+    const [current, next] = context.currentMediaList = ['current', 'next'].map(id => ({
+        type: 'audio', media_path: id + '.mp3', url: '/__fc_media/' + id,
+        source_identity_version: 1, encryption: {chunk_size: chunk, file_id: id},
+    }));
+    windowObject.FrontierMediaCrypto = {preloadAudio(song, upcoming, hint) {
+        if (!song) return;
+        assert.equal(song, current);
+        assert.equal(upcoming, next);
+        hints.push({...hint});
+    }};
+    let reads = 0;
+    const {candidate} = transferCandidate({
+        read: async () => reads++ === 0 ? {done: false, value: largeChunk} : {done: true},
+        cancel: async () => {},
+    }, largeChunk.byteLength);
+    candidate.initialSeek = {seekSeconds: 75, totalBytes: 40 * chunk, duration: 100};
+    const seekPlan = windowObject.__seekRangePlan(75, 40 * chunk, 100);
+    context.activeObjectUrl = candidate.objectUrl = 'blob:seek';
+    await candidate.appendTrack(0);
+    assert.equal(hints[0].offset, seekPlan.rangeStart + api.first_append_bytes);
+    assert.equal(hints[0].lowBuffer, true);
+    assert.equal(hints.at(-1).lowBuffer, false);
+    assert.equal(Math.ceil(hints.at(-1).offset / chunk), Math.ceil((seekPlan.rangeStart + largeChunk.length) / chunk));
+    const before = hints.length;
+    const end = candidate.bufferedEnd();
+    for (const ahead of [18, 9, 9, 11, 18, 21, 21]) {
+        context.art.video.currentTime = end - ahead;
+        candidate.syncTrackFromVideo();
+    }
+    assert.deepEqual(hints.slice(before).map(h => h.lowBuffer), [true, false]);
+    assert.equal(hints.at(-1).offset, seekPlan.rangeStart + largeChunk.byteLength);
+    candidate.activeSegment.totalBytes = hints.at(-1).offset;
+    context.art.video.currentTime = end - 5;
+    candidate.syncTrackFromVideo();
+    assert.equal(hints.length, before + 2, 'the last sealed block needs no further low-water renewal');
+    candidate.stop();
+    delete windowObject.FrontierMediaCrypto;
+    context.art.video.currentTime = 0;
+    context.currentMediaList = original;
+}
 
 // Cross the former 128 MiB ceiling with both known and unknown response lengths.
 // Reuse one bounded network chunk and discard appended bytes in the test sink.
@@ -377,7 +460,7 @@ for (const switched of [false, true]) {
     const {candidate} = transferCandidate({}, 0);
     context.activeObjectUrl = candidate.objectUrl = 'blob:lookahead';
     const first = {index: 0, start: 0, end: 42};
-    Object.assign(candidate, {segments: [first], activeSegment: first, order: [0, 1], orderPosition: 1});
+    Object.assign(candidate, {segments: [first], activeSegment: first});
     context.currentMediaList.push({type: 'audio', media_path: 'music/direct/next.mp3', encryption: {version: 1}});
     context.fetch = async () => { throw Object.assign(new Error('private denial'), {status: 403}); };
     await candidate.ensureLookahead().catch(error => candidate.fail(error));
@@ -453,10 +536,45 @@ Object.assign(boundary, {closed: false, generation: 12, activeSegment: firstSegm
     segments: [firstSegment, {index: 1, start: 10, end: 20}],
     ensureLookahead: async () => {}, pruneBeforeActive: async () => {}});
 windowObject.__setContinuousSessionForTest(boundary);
+const outgoing = [];
+context.reportValidPlayback = () => outgoing.push([context.currentIndex, boundary.activeSegment.index]);
 boundary.syncTrackFromVideo();
+assert.deepEqual(outgoing, [[0, 0]], 'the old track must never be reported using the incoming duration');
 assert.deepEqual(activatedTracks, context.currentMediaList,
     'manual activation and automatic MSE boundary crossing must update playback accounting');
 assert.equal(context.currentIndex, 1);
 assert.equal(context.art.title, 'Second');
+
+// A catalog can arrive before the outstanding next-track fetch has even
+// received headers. Rebind that read, and cancel only a superseded source.
+for (const replace of [false, true]) {
+    const [a, b, c] = ['a', 'b', 'c'].map(id => ({
+        media_id:id, type:'audio', media_path:id + '.mp3', url:'/' + id, object_id:id,
+    }));
+    const previous = context.currentMediaList = [a, b];
+    context.currentIndex = 0;
+    const {candidate, batches} = transferCandidate({}, 0);
+    const first = {index:0, start:0, end:10};
+    Object.assign(candidate, {segments:[first], activeSegment:first});
+    let resolveHeaders, pending;
+    context.fetch = (url, {signal}) => new Promise(resolve => {
+        assert.equal(url, b.url);
+        pending = signal;
+        resolveHeaders = resolve;
+    });
+    const read = candidate.appendTrack(1);
+    const updated = replace ? {...b, object_id:'new-version'} : {...b};
+    context.currentMediaList = [updated, c, {...a}];
+    context.currentIndex = 2;
+    candidate.reconcileCatalog(previous);
+    assert.equal(pending.aborted, replace);
+    assert.equal(first.index, 2);
+    resolveHeaders(new Response(new Uint8Array(65536)));
+    assert.equal(await read, !replace);
+    assert.equal(batches.length, replace ? 0 : 1);
+    if (!replace) assert.equal(candidate.segments[1].index, 0);
+    assert.equal(candidate.nextAppendIndex(), replace ? 0 : 1);
+    candidate.stop();
+}
 
 console.log('audio-continuous-stream-smoke-ok');

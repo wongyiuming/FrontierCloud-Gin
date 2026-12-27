@@ -82,11 +82,7 @@ func (r *Repository) bindSelectedCapacityScope(ctx context.Context, tree *sealed
 		if err = check(c, q, m, pending); err != nil {
 			return err
 		}
-		identity, err := readNode(c, q, r.lock())
-		if err != nil {
-			return err
-		}
-		if err = r.selectedCapacityPreparation(c, key, capacity, selected.UploadID, selected.ParentID, selected.AdminBinding, selected.Policy, selected.Revision, pending.Admission.Origin, selected.PendingBinding)(q, identity); err != nil {
+		if _, err = r.selectedOperationPolicyTx(c, q, key, selected, true); err != nil {
 			return err
 		}
 		result, already, err = r.selectedScopeTx(c, q, key, selected)

@@ -67,7 +67,7 @@ func LogMasterIngressEdgeRejection() {
 const EdgePrefix = "/_fc_public_proxy"
 
 var nodeAuthHeaders = [...]string{"X-Node-Relationship", "X-Node-Time", "X-Node-Nonce", "X-Node-Signature"}
-var signedHeaders = [...]string{"Accept", "Accept-Language", "Content-Type", "Origin", "Sec-Fetch-Site", "Range", "If-Range", "If-None-Match", "If-Modified-Since", "Cookie", "X-Media-Relay", "X-Karaoke-CSRF", recordingSessionHeader}
+var signedHeaders = [...]string{"Accept", "Accept-Language", "Content-Type", "Origin", "Sec-Fetch-Site", "Range", "If-Range", "If-None-Match", "If-Modified-Since", "Cookie", "X-Media-Relay", "X-Karaoke-CSRF", recordingSessionHeader, network.AudioPrefetchHeader}
 
 // PeerSigner must use the existing active, paired upstream node relationship,
 // and sign only this protocol's domain; it must never expose its credential.
@@ -122,9 +122,8 @@ func browserHash(h http.Header) string {
 	values := make([]headerValue, 0, len(signedHeaders))
 	for _, name := range signedHeaders {
 		v := append([]string{}, h.Values(name)...)
-		// The new recording header extends the proof only for requests that
-		// carry it. All existing no-session proofs keep their wire format.
-		if name == recordingSessionHeader && len(v) == 0 {
+		// Optional headers extend only the proofs that carry them.
+		if (name == recordingSessionHeader || name == network.AudioPrefetchHeader) && len(v) == 0 {
 			continue
 		}
 		values = append(values, headerValue{Name: name, Values: v})

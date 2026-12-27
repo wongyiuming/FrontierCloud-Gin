@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/mediacrypto"
 )
 
+var ErrUploadSessionMissing = fmt.Errorf("%w: upload session not found", ErrNodeState)
 var ErrStorageCapacity = errors.New("storage lacks writable capacity")
 
 const GiB int64 = 1024 * 1024 * 1024

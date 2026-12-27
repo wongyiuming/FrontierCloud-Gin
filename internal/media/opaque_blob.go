@@ -2,13 +2,32 @@ package media
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"sync"
+	"syscall"
 
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/protocol"
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
+
+// ErrTemporaryMediaRead conveys only that the same authorized read may be
+// tried again. Never expose filesystem paths or causes to a browser.
+var ErrTemporaryMediaRead = errors.New("temporary media read failure")
+
+// Called only at volume and file operations. In particular, do not turn
+// missing files, identity mismatches, revocations or recovery fences into
+// retryable network failures. A failed check can have a nil OS error.
+func opaqueReadError(err, fallback error) error {
+	if errors.Is(err, ErrTemporaryMediaRead) || errors.Is(err, syscall.EAGAIN) ||
+		errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EINTR) ||
+		errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ETIMEDOUT) {
+		return ErrTemporaryMediaRead
+	}
+	return fallback
+}
 
 // OpaqueBlob retains the volume read lock and bounded read slot until Close.
 // The method that opens it determines whether Reader is content-verified or
@@ -134,12 +153,12 @@ func (s *Service) openOpaqueBlob(ctx context.Context, blob, digest string, size 
 	release, err := s.acquire(ctx, false)
 	if err != nil {
 		slot()
-		return nil, err
+		return nil, opaqueReadError(err, err)
 	}
 	fail := func(err error) (*VerifiedOpaqueBlob, error) { release(); slot(); return nil, err }
 	if checkReady {
 		if err = s.ready(); err != nil {
-			return fail(err)
+			return fail(opaqueReadError(err, err))
 		}
 	}
 	if binding != nil {
@@ -154,17 +173,17 @@ func (s *Service) openOpaqueBlob(ctx context.Context, blob, digest string, size 
 	before, err := parent.Leaf().Lstat(blob + ".blob")
 	if err != nil || !before.Mode().IsRegular() {
 		parent.Close()
-		return fail(store.ErrNodeState)
+		return fail(opaqueReadError(err, store.ErrNodeState))
 	}
 	file, err := parent.Leaf().Open(blob + ".blob")
 	if err != nil {
 		parent.Close()
-		return fail(err)
+		return fail(opaqueReadError(err, err))
 	}
 	failFile := func(err error) (*VerifiedOpaqueBlob, error) { _ = file.Close(); parent.Close(); return fail(err) }
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) || info.Size() != size {
-		return failFile(store.ErrNodeState)
+		return failFile(opaqueReadError(err, store.ErrNodeState))
 	}
 	var reader io.ReadSeeker
 	if verify {

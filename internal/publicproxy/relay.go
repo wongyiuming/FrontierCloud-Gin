@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/wongyiuming/FrontierCloud-Gin/internal/network"
 )
 
 const relayPrefix = "/api/v1/media/master-relay/"
@@ -67,13 +69,11 @@ func (h *Handler) serveRelay(w http.ResponseWriter, r *http.Request) {
 	if !h.admitRelayBody(w, r) {
 		return
 	}
-	select {
-	case h.relays <- struct{}{}:
-		defer func() { <-h.relays }()
-	default:
+	if !h.relays.TryAcquire(r.Header) {
 		fail(w, http.StatusServiceUnavailable)
 		return
 	}
+	defer h.relays.Release()
 	ctx, cancel := context.WithTimeout(r.Context(), relayReadLimit)
 	defer cancel()
 	target := *h.master
@@ -84,7 +84,7 @@ func (h *Handler) serveRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Host = h.public.Host
-	for _, name := range []string{"Origin", "Sec-Fetch-Site", "Range", "If-Range", "If-None-Match", "If-Modified-Since", "X-Media-Relay"} {
+	for _, name := range []string{"Origin", "Sec-Fetch-Site", "Range", "If-Range", "If-None-Match", "If-Modified-Since", "X-Media-Relay", network.AudioPrefetchHeader} {
 		for _, value := range r.Header.Values(name) {
 			out.Header.Add(name, value)
 		}
@@ -96,6 +96,7 @@ func (h *Handler) serveRelay(w http.ResponseWriter, r *http.Request) {
 	if h.masterEdge {
 		out.URL.Path = EdgePrefix + out.URL.Path
 	}
+	started := time.Now()
 	response, err := h.relayTransport.RoundTrip(out)
 	if err != nil {
 		fail(w, http.StatusBadGateway)
@@ -122,7 +123,5 @@ func (h *Handler) serveRelay(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(response.StatusCode)
-	if _, err := io.CopyBuffer(flushWriter{w: w, controller: controller}, readerOnly{response.Body}, make([]byte, 32<<10)); err != nil {
-		panic(http.ErrAbortHandler)
-	}
+	copyProxyBody(w, controller, r, response.StatusCode, response.Body, started)
 }

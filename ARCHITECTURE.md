@@ -84,7 +84,12 @@ actionable error; never silently select another member or move existing data.
 Historical split-owner folders fail closed. The server rechecks destination,
 relationship, applicable policy and capacity in the reservation transaction.
 Concurrent reservations account for `reserved_bytes`, and resume, cancel and
-recovery remain bound to the original member and object identity.
+recovery remain bound to the original member, relationship and object identity.
+A new upload ticket uses the currently acknowledged owner policy. An
+administrator can explicitly change it while work is pending. Loss of
+connectivity never selects another route. After a cleanup receipt is durable,
+retrying cancellation with the same upload ID finishes the original settlement
+without another request to the owner.
 
 Historical media requires **no migration** for this feature. Existing `storage_member_id`, `member_kind`, and `transport` remain the source of truth for the existing placement/site-type model; they are not a substitute for the independent native transport policy and ingress-relative effective access. A missing transport in a local/Standalone media tree is treated as primary/local for that existing presentation. Changing this presentation must not rewrite historical ownership.
 
@@ -160,6 +165,14 @@ match a still-valid playback grant. Expiry, known invalidation or an identity
 change requires fresh authorization. After server-side revocation, cached
 audio may still play until the page learns of the change or the grant expires.
 The worker keeps at most 32 MiB in memory for up to five minutes per chunk.
+Sealed audio read-ahead follows the MSE append position and yields to
+foreground reads when playable time runs low. The worker measures idle time
+at the owner while retaining the grant deadline and full-block verification.
+On same-origin Relay GETs, the optional `X-Fc-Audio-Prefetch: 1` hint can
+only lower scheduling priority. It grants no access. Remote ingress binds
+the hint to its signed request to the Master. Storage receives no such hint.
+Each participating relay limits reads to four and admits a speculative read
+only while fewer than three are active.
 
 ## 5. Managed media mutation
 
@@ -265,7 +278,7 @@ For mutable catalog APIs, the HTTP client revalidates while a single-process cac
 
 ## 9. Playback continuity
 
-Compatible MP3 playback is one continuous browser media session: one audio element, one `MediaSource`, and one `audio/mpeg` `SourceBuffer` in sequence mode. A track boundary updates business metadata and accounting; it must not recreate the player, switch `src`, call `load()`, or introduce a second standby element.
+Compatible MP3 playback is one continuous browser media session: one audio element, one `MediaSource`, and one `audio/mpeg` `SourceBuffer` in sequence mode. Each appended segment retains its media identity when a catalog refresh reorders the queue. A track boundary updates business metadata and accounting; it must not recreate the player, switch `src`, call `load()`, or introduce a second standby element.
 
 The browser keeps a bounded playback window rather than downloading an album into an unbounded SourceBuffer. Appends are backpressured by the playback clock, old ranges are pruned after a boundary, and `QuotaExceededError` retries the same bytes silently without marking a track as failed.
 
@@ -345,8 +358,9 @@ Absolute repository policy:
 
 - Promote in order through reviewed same-repository PRs, `dev -> pre-release -> main`.
 - Verify exact push CI on the PR source branch and exact tree equality after merge.
-- After promotion, fast-forward the source branch when safe.
-- never force-rewrite a canonical branch. Database selection does not change the release profile.
+- Keep `pre-release` and `main` at their own reviewed PR merge commits until
+  the next promotion into each branch. Only `dev` may fast-forward for synchronization.
+- Never rewrite canonical branch history. Database selection does not change the release profile.
 
 Use standard Docker Compose. Recreating containers at the same revision keeps
 the project and volumes. A different revision requires the
@@ -485,7 +499,7 @@ HTTP address matches authorize an IP ban.
 All product components are built and run through Docker/Compose. Do not install
 host executables, users, systemd units or invoke systemctl for product services.
 Enabling TLS requires automatic certificate control in a Compose container using the same Go image,
-a five-percent CPU/128 MiB/no-swap limit, read-only rootfs and dropped capabilities.
+a 0.20 CPU/128 MiB/no-swap limit, read-only rootfs and dropped capabilities.
 Its exiting initializer touches only explicit volume mount roots. No host PID,
 privileged mode, service-manager access, Docker socket or arbitrary commands exist.
 The default Linux temporary mode uses host networking and only NET_BIND_SERVICE: no Docker 80 publication persists after
@@ -612,3 +626,12 @@ revocation, so a lost acknowledgement can reconcile the same tombstone without
 restoring normal credentials. Identity reset cannot bypass an unfinished fence.
 Completed history, identities and recovery materials remain retained; business
 retirement never stops containers or removes volumes, certificates or disks.
+
+## Certificate lifecycle and local intervention
+
+The Master controller waits for the lifetime of the edge watcher on the shared
+published volume before attempting the public serving handshake. No address
+or port is exempted. A node operator may request renewal through the agent's
+private local socket, using the configured identity and automatic issuance
+path. Web and the shared status socket cannot request renewal. Success requires
+a new managed fingerprint verified at the advertised HTTPS endpoint.

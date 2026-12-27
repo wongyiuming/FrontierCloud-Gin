@@ -131,6 +131,7 @@ type SelectedPrepareRequest struct {
 	Preparation  string               `json:"preparation_token"`
 }
 type SelectedDirectTicket struct {
+	State       string `json:"state,omitempty"`
 	UploadID    string `json:"upload_id"`
 	MemberID    string `json:"member_id"`
 	Transport   string `json:"transport"`
@@ -285,17 +286,11 @@ func (s *SelectedUploadRuntime) observeNative(ctx context.Context, memberID stri
 	if relation.Status != "online" || relation.LastHeartbeat <= 0 || now < relation.LastHeartbeat || now-relation.LastHeartbeat >= 120 {
 		return 0, "", "", 0, ErrSelectedHeartbeat
 	}
-	var configured string
-	var revision int64
-	if s.repo.db.QueryRowContext(ctx, "SELECT configured_transport,revision FROM native_transport_policy WHERE member_id=?", memberID).Scan(&configured, &revision) != nil || (configured != "Direct" && configured != "Relay") || configured == "Relay" && selectedNil(s.relay) || revision < 1 {
+	receipt, err := s.repo.appliedSelectedTransport(ctx, s.repo.db, relation)
+	if err != nil || receipt.Transport == "Relay" && selectedNil(s.relay) {
 		return 0, "", "", 0, store.ErrNodeState
 	}
-	raw, err := json.Marshal(relation.Summary[nativeTransportReceiptKey])
-	var receipt nativeTransportReceipt
-	if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt.Transport != configured || receipt.Revision != revision || !validSelectedTransport(configured, receipt.Origin) || configured == "Direct" && relation.Summary["native_resource_origin"] != receipt.Origin {
-		return 0, "", "", 0, store.ErrNodeState
-	}
-	return revision, configured, receipt.Origin, 0, nil
+	return receipt.Revision, receipt.Transport, receipt.Origin, 0, nil
 }
 
 func (s *SelectedUploadRuntime) pendingForRetry(ctx context.Context, sessionHash string, request SelectedPrepareRequest, parentID string, parts []string) (sealedtree.SelectedPending, bool, error) {
@@ -441,9 +436,6 @@ func (s *SelectedUploadRuntime) prepareAndIssueOnce(ctx context.Context, session
 	var placement sealedtree.Placement
 	var facts sealedtree.Facts
 	if exists {
-		if pending.Admission.Policy != policy || pending.Admission.Revision != revision || pending.Admission.Origin != origin {
-			return zero, store.ErrNodeState
-		}
 		entry = sealedtree.Entry{ParentID: pending.ParentID, ObjectID: pending.ObjectID, Kind: kind, Name: pending.Name}
 		placement = pending.Placement
 		facts = sealedtree.Facts{ObjectID: pending.ObjectID, PendingSelectedUpload: &pending.Admission}
@@ -494,11 +486,11 @@ func (s *SelectedUploadRuntime) issueWithLease(ctx context.Context, sessionHash,
 		}
 	}
 	var policy string
-	check := func(c context.Context, _ queryer, _ *sealedtree.CoordinatedMutation, p sealedtree.SelectedPending, _ string) error {
-		if origin != "" && p.Admission.Origin != origin || memberID != "" && p.Placement.OwnerID != memberID {
+	check := func(c context.Context, _ queryer, _ *sealedtree.CoordinatedMutation, p sealedtree.SelectedPending, _ string, route nativeTransportReceipt) error {
+		if origin != "" && route.Origin != origin || memberID != "" && p.Placement.OwnerID != memberID {
 			return store.ErrNodeState
 		}
-		origin, memberID, policy = p.Admission.Origin, p.Placement.OwnerID, p.Admission.Policy
+		origin, memberID, policy = route.Origin, p.Placement.OwnerID, route.Transport
 		return lease.Check(c)
 	}
 	token, err := s.repo.issueSelectedDirectCapability(ctx, s.tree, s.key, s.vault, uploadID, sessionHash, s.adminOrigin, check)
@@ -595,7 +587,11 @@ func (s *SelectedUploadRuntime) Transport(ctx context.Context, sessionHash, uplo
 		if e != nil || !found || v.State != "pending" || lease.Check(c) != nil {
 			return store.ErrNodeState
 		}
-		policy = v.Policy
+		route, err := s.repo.selectedOperationPolicyTx(c, q, s.key, v, false)
+		if err != nil {
+			return err
+		}
+		policy = route.Transport
 		return c.Err()
 	})
 	return policy, err
@@ -620,7 +616,7 @@ func (s *SelectedUploadRuntime) localClaim(ctx context.Context, uploadID string,
 		if err != nil || verifySelectedPendingBinding(s.key, selected, pending) != nil || pending.Placement.Encryption == nil {
 			return store.ErrNodeState
 		}
-		if err = s.repo.selectedFinalizePolicyTx(c, q, s.key, selected); err != nil {
+		if _, err = s.repo.selectedOperationPolicyTx(c, q, s.key, selected, false); err != nil {
 			return err
 		}
 		scope, found, err := s.repo.selectedScopeTx(c, q, s.key, selected)
@@ -688,8 +684,8 @@ func (s *SelectedUploadRuntime) LocalOperation(ctx context.Context, sessionHash,
 func (s *SelectedUploadRuntime) selectedRelayGrant(ctx context.Context, sessionHash, uploadID string, lease SelectedUploadRuntimeLease, cleanup bool) (string, string, int64, error) {
 	var relation string
 	var size int64
-	check := func(c context.Context, q queryer, _ *sealedtree.CoordinatedMutation, pending sealedtree.SelectedPending, _ string) error {
-		if lease.Check(c) != nil || pending.Admission.Policy != "Relay" || pending.Admission.Origin != "" {
+	check := func(c context.Context, q queryer, _ *sealedtree.CoordinatedMutation, pending sealedtree.SelectedPending, _ string, route nativeTransportReceipt) error {
+		if lease.Check(c) != nil || route.Transport != "Relay" || route.Origin != "" {
 			return store.ErrNodeState
 		}
 		member, err := scanMember(q.QueryRowContext(c, "SELECT "+memberColumns+" FROM cluster_storage_members WHERE member_id=?"+s.repo.lock(), pending.Placement.OwnerID))
@@ -793,10 +789,20 @@ func (s *SelectedUploadRuntime) BeginCancel(ctx context.Context, sessionHash, up
 	}
 	defer lease.Release()
 	state, err := s.repo.selectedStatus(ctx, s.tree, s.key, s.vault, uploadID, lease.Check)
-	if err != nil || state.State != "pending" && state.State != "cancelling" {
+	if err != nil || state.State == "completed" {
 		return zero, store.ErrNodeState
 	}
-	if state.State == "pending" {
+	if state.State == "cancelled" || state.cleanupReceipt != nil {
+		// A previous /cancel/finish may have committed the owner's receipt
+		// but lost the final transaction. No second owner request is needed.
+		if state.cleanupReceipt != nil {
+			if _, err = s.repo.finishSelectedCancel(ctx, s.tree, s.key, uploadID, *state.cleanupReceipt, state.cleanupSignature, lease.Check, s.vault); err != nil {
+				return zero, err
+			}
+		}
+		return SelectedDirectTicket{State: "cancelled", UploadID: uploadID, MemberID: state.MemberID}, nil
+	}
+	if state.State == "pending" && state.Receipt == nil {
 		bindCheck := func(c context.Context, _ queryer, _ *sealedtree.CoordinatedMutation, _ sealedtree.SelectedPending) error {
 			return lease.Check(c)
 		}
@@ -811,8 +817,8 @@ func (s *SelectedUploadRuntime) BeginCancel(ctx context.Context, sessionHash, up
 		}
 	}
 	var origin, memberID, policy string
-	check := func(c context.Context, _ queryer, _ *sealedtree.CoordinatedMutation, p sealedtree.SelectedPending, _ string) error {
-		origin, memberID, policy = p.Admission.Origin, p.Placement.OwnerID, p.Admission.Policy
+	check := func(c context.Context, _ queryer, _ *sealedtree.CoordinatedMutation, p sealedtree.SelectedPending, _ string, route nativeTransportReceipt) error {
+		origin, memberID, policy = route.Origin, p.Placement.OwnerID, route.Transport
 		return lease.Check(c)
 	}
 	token, err := s.repo.beginSelectedCancel(ctx, s.tree, s.key, s.vault, uploadID, sessionHash, s.adminOrigin, check)
