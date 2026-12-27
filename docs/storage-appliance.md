@@ -89,9 +89,8 @@ docker compose exec -T web /app/frontiercloud storage-pair
 ```
 
 Run the last command privately after the readiness checks succeed. It issues a
-five-minute, single-use JSON package. A fresh unpaired node also emits a package
-to Web logs after HTTPS verification. Restrict access to those logs. Import a
-valid package in Master Admin, enable storage and assign capacity. If the
+five-minute, single-use JSON package. Startup never issues or logs a package.
+Keep the command output private. Import a valid package in Master Admin, enable storage and assign capacity. If the
 package expires, request another one. An already paired node returns no new
 package. Inspect its state with the following command.
 

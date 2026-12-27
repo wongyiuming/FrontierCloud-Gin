@@ -94,22 +94,45 @@ func TestSelectedOperationCancellationHoldsBothLeasesUntilWriterExit(t *testing.
 		t.Fatal(err)
 	}
 	claim := protocol.SelectedStorageUpload{Master: strings.Repeat("1", 32), Owner: strings.Repeat("2", 32), Relationship: strings.Repeat("3", 32), RelationshipBinding: strings.Repeat("4", 64), Generation: strings.Repeat("5", 64), StageID: strings.Repeat("6", 64), ObjectID: strings.Repeat("7", 64), ContentSHA256: strings.Repeat("8", 64), PublishChallenge: strings.Repeat("9", 64), CleanupChallenge: strings.Repeat("a", 64), OperationID: op, Size: 1}
+	// The operation lock and durable intent require filesystem syncs before
+	// stage is called. Cancel only after admission, independently of disk
+	// speed. TestStreamGuardTimeoutKeepsFenceUntilWriterExits covers expiry.
+	guard, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(guard)
+	defer cancel()
 	go func() {
-		done <- RunOperationStaged(context.Background(), policy, &testDeadline{}, body, 100*time.Millisecond, root, v, claim, false, func(c context.Context) (func(), error) {
+		done <- RunOperationStaged(ctx, policy, &testDeadline{}, body, time.Minute, root, v, claim, false, func(c context.Context) (func(), error) {
 			close(started)
 			<-c.Done()
-			<-allowExit
+			select {
+			case <-allowExit:
+			case <-guard.Done():
+			}
 			return func() { cleaned.Store(true) }, nil
 		}, func(context.Context) error { published.Store(true); return nil })
 	}()
-	<-started
-	<-body.closed
+	select {
+	case <-started:
+		cancel()
+	case err := <-done:
+		t.Fatal("operation exited before staging", err)
+	case <-guard.Done():
+		t.Fatal("writer did not enter staging")
+	}
+	select {
+	case <-body.closed:
+	case err := <-done:
+		t.Fatal("operation returned while writer was blocked", err)
+	case <-guard.Done():
+		t.Fatal("cancellation did not close request body")
+	}
 	if policy.released.Load() {
 		t.Fatal("policy released while writer active")
 	}
-	blocked, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	blocked, stopWait := context.WithTimeout(guard, 100*time.Millisecond)
 	other, err := acquireOperationLease(blocked, root, op)
-	cancel()
+	stopWait()
 	if other != nil {
 		other.Release()
 		t.Fatal("operation lock released while writer active")
@@ -118,13 +141,18 @@ func TestSelectedOperationCancellationHoldsBothLeasesUntilWriterExit(t *testing.
 		t.Fatal("operation wait did not time out", err)
 	}
 	close(allowExit)
-	if err = <-done; !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal("expected stream deadline", err)
+	select {
+	case err = <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("expected stream cancellation", err)
+		}
+	case <-guard.Done():
+		t.Fatal("operation did not finish after writer exit")
 	}
 	if !policy.released.Load() || !cleaned.Load() || published.Load() {
 		t.Fatal("invalid cancellation or cleanup order")
 	}
-	again, err := acquireOperationLease(context.Background(), root, op)
+	again, err := acquireOperationLease(guard, root, op)
 	if err != nil {
 		t.Fatal("operation lock not released", err)
 	}

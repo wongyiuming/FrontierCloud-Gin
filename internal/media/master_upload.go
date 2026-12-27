@@ -413,6 +413,11 @@ func (s *Service) CancelMasterUpload(ctx context.Context, id string, a store.Adm
 	}
 	defer release()
 	v, err := s.masterUpload(ctx, id)
+	// Releasing a reservation removes the session in the same transaction
+	// as the refund. Its absence is a settled no-op only for cancellation.
+	if errors.Is(err, store.ErrUploadSessionMissing) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

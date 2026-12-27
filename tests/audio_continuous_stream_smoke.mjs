@@ -270,6 +270,39 @@ const timers = new Map();
 let timerSequence = 0;
 windowObject.setTimeout = (callback, delay) => { timers.set(++timerSequence, {callback, delay}); return timerSequence; };
 windowObject.clearTimeout = id => timers.delete(id);
+// A buffered correction supersedes a queued distant seek. The decode
+// head may need several bounded windows to reach a low-bitrate target.
+{
+    const session = new windowObject.__ContinuousAudioSession();
+    const segment = {index: 0, start: 0, end: null, presentationDuration: 180, totalBytes: 500000};
+    session.activeSegment = segment;
+    windowObject.__setContinuousSessionForTest(session);
+    const original = context.art;
+    let resumes = 0, tail = 32;
+    const video = {currentTime: 0, buffered: {length: 1, start: () => 0, end: () => tail}};
+    context.art = {video, playRequested: true, play() { resumes++; }};
+    session.seekLocal(90);
+    assert.equal(timers.size, 1);
+    session.seekLocal(4);
+    assert.equal(video.currentTime, 4);
+    assert.equal(timers.size, 0, 'a new buffered seek cancels the delayed restart');
+    Object.assign(segment, {pendingSeekLocal: 150, pendingSeekGlobal: 65});
+    video.currentTime = 0;
+    session.applyPendingSeek(segment);
+    assert(video.currentTime > 31 && video.currentTime < 32);
+    assert.equal(resumes, 0);
+    tail = 64.99;
+    session.applyPendingSeek(segment);
+    assert.equal(segment.pendingSeekGlobal, 65, 'a partial read is not proof of end');
+    segment.end = tail;
+    session.applyPendingSeek(segment);
+    assert.equal(segment.pendingSeekGlobal, null);
+    assert.equal(segment.pendingSeekLocal, null);
+    assert.equal(resumes, 1);
+    assert(video.currentTime > 64.9 && video.currentTime < tail);
+    context.art = original;
+}
+
 const slow = transferCandidate(slowReader, slowChunks.reduce((sum, chunk) => sum + chunk.length, 0));
 const transferring = slow.candidate.appendTrack(0);
 await new Promise(setImmediate);
@@ -300,6 +333,54 @@ await large.candidate.appendTrack(0);
 assert.equal(large.batches[0].length, 65536);
 assert.ok(large.batches.every(bytes => bytes.length <= 512 * 1024), 'MSE append size must not depend on native fetch chunk size');
 assert.deepEqual(Buffer.concat(large.batches), Buffer.from(largeChunk));
+
+// Ranged playback must schedule from the bytes already appended, even when
+// the transport supplies several chunks at once. A dwindling window must
+// reprioritize work without sending a new message on every timeupdate.
+{
+    const original = context.currentMediaList;
+    const chunk = 1024 * 1024;
+    const hints = [];
+    const [current, next] = context.currentMediaList = ['current', 'next'].map(id => ({
+        type: 'audio', media_path: id + '.mp3', url: '/__fc_media/' + id,
+        source_identity_version: 1, encryption: {chunk_size: chunk, file_id: id},
+    }));
+    windowObject.FrontierMediaCrypto = {preloadAudio(song, upcoming, hint) {
+        if (!song) return;
+        assert.equal(song, current);
+        assert.equal(upcoming, next);
+        hints.push({...hint});
+    }};
+    let reads = 0;
+    const {candidate} = transferCandidate({
+        read: async () => reads++ === 0 ? {done: false, value: largeChunk} : {done: true},
+        cancel: async () => {},
+    }, largeChunk.byteLength);
+    candidate.initialSeek = {seekSeconds: 75, totalBytes: 40 * chunk, duration: 100};
+    const seekPlan = windowObject.__seekRangePlan(75, 40 * chunk, 100);
+    context.activeObjectUrl = candidate.objectUrl = 'blob:seek';
+    await candidate.appendTrack(0);
+    assert.equal(hints[0].offset, seekPlan.rangeStart + api.first_append_bytes);
+    assert.equal(hints[0].lowBuffer, true);
+    assert.equal(hints.at(-1).lowBuffer, false);
+    assert.equal(Math.ceil(hints.at(-1).offset / chunk), Math.ceil((seekPlan.rangeStart + largeChunk.length) / chunk));
+    const before = hints.length;
+    const end = candidate.bufferedEnd();
+    for (const ahead of [18, 9, 9, 11, 18, 21, 21]) {
+        context.art.video.currentTime = end - ahead;
+        candidate.syncTrackFromVideo();
+    }
+    assert.deepEqual(hints.slice(before).map(h => h.lowBuffer), [true, false]);
+    assert.equal(hints.at(-1).offset, seekPlan.rangeStart + largeChunk.byteLength);
+    candidate.activeSegment.totalBytes = hints.at(-1).offset;
+    context.art.video.currentTime = end - 5;
+    candidate.syncTrackFromVideo();
+    assert.equal(hints.length, before + 2, 'the last sealed block needs no further low-water renewal');
+    candidate.stop();
+    delete windowObject.FrontierMediaCrypto;
+    context.art.video.currentTime = 0;
+    context.currentMediaList = original;
+}
 
 // Cross the former 128 MiB ceiling with both known and unknown response lengths.
 // Reuse one bounded network chunk and discard appended bytes in the test sink.
@@ -455,7 +536,10 @@ Object.assign(boundary, {closed: false, generation: 12, activeSegment: firstSegm
     segments: [firstSegment, {index: 1, start: 10, end: 20}],
     ensureLookahead: async () => {}, pruneBeforeActive: async () => {}});
 windowObject.__setContinuousSessionForTest(boundary);
+const outgoing = [];
+context.reportValidPlayback = () => outgoing.push([context.currentIndex, boundary.activeSegment.index]);
 boundary.syncTrackFromVideo();
+assert.deepEqual(outgoing, [[0, 0]], 'the old track must never be reported using the incoming duration');
 assert.deepEqual(activatedTracks, context.currentMediaList,
     'manual activation and automatic MSE boundary crossing must update playback accounting');
 assert.equal(context.currentIndex, 1);

@@ -413,6 +413,65 @@ function createWorker() {
     vm.runInContext(source('media-crypto-sw.js'), worker);
 }
 createWorker();
+// Advance a virtual clock while the worker waits for one authenticated
+// block. New ciphertext resets the idle timer, empty frames do not.
+{
+    const read = vm.runInContext('ownerRead', worker);
+    const previous = {setTimeout: worker.setTimeout, clearTimeout: worker.clearTimeout};
+    let time = 0;
+    const timers = new Map();
+    worker.setTimeout = (fn, delay) => { timers.set(fn, time + delay); return fn; };
+    worker.clearTimeout = fn => timers.delete(fn);
+    const tick = ms => {
+        time += ms;
+        for (const [fn, due] of timers) if (due <= time) { timers.delete(fn); fn(); }
+    };
+    try {
+        for (const duration of [24000, 32000, 45000]) {
+            const sample = {received: 0};
+            const value = await read(new AbortController().signal, (signal, progress) => {
+                progress();
+                let n = 0;
+                const stream = new ReadableStream({pull(out) {
+                    tick(duration / 4);
+                    assert(!signal.aborted);
+                    out.enqueue(new Uint8Array([++n]));
+                    if (n === 4) out.close();
+                }}, {highWaterMark: 0});
+                return common.boundedBytes(new Response(stream), 4, progress);
+            }, common.monotonicNow() + 120000, sample);
+            assert.deepEqual([...value], [1, 2, 3, 4]);
+            assert.equal(sample.received, 4);
+            assert.equal(timers.size, 0);
+        }
+        for (const mode of ['headers', 'body', 'caller', 'expiry']) {
+            const caller = new AbortController();
+            const sample = {received: 0};
+            const pending = read(caller.signal, (signal, progress) => new Promise((_, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                if (mode === 'body') {
+                    tick(12000);
+                    progress();
+                    tick(15000);
+                    progress(7);
+                }
+            }), common.monotonicNow() + (mode === 'expiry' ? 5000 : 120000), sample);
+            if (mode === 'caller') caller.abort();
+            else tick(mode === 'expiry' ? 5000 : 30000);
+            assert.equal(timers.size, mode === 'caller' ? 1 : 0);
+            await assert.rejects(pending, {name: 'AbortError'});
+            assert.equal(!!sample.idle, ['headers', 'body'].includes(mode));
+            assert.equal(timers.size, 0);
+        }
+        const sizes = [];
+        await common.boundedBytes(new Response(new ReadableStream({start(out) {
+            out.enqueue(new Uint8Array()); out.enqueue(new Uint8Array([1])); out.close();
+        }})), 1, bytes => sizes.push(bytes));
+        assert.deepEqual(sizes, [1]);
+    } finally {
+        Object.assign(worker, previous);
+    }
+}
 const catalog = [{media_path: 'music/a.mp3', encryption: first.meta}, {media_path: 'music/b.mp3', encryption: second.meta}];
 await page.FrontierMediaCrypto.prepareCatalog(catalog);
 assert.match(catalog[0].url, /^\/__fc_media\/.*\?object=/);
@@ -1670,6 +1729,17 @@ assert.equal(vm.runInContext('cipherBytes', worker), 0);
             object_id: plainObject, size_bytes: record.meta.ciphertext_size, encryption: record.meta});
     }
     await page.FrontierMediaCrypto.prepareCatalog(playlist);
+    const oldHints = [];
+    page.navigator.serviceWorker.controller = {postMessage(message) { oldHints.push(message.items.length); }};
+    try {
+        page.FrontierMediaCrypto.preloadAudio(...playlist, {offset: 65536});
+        page.FrontierMediaCrypto.preloadAudio(...playlist, {offset: 1200000});
+        page.FrontierMediaCrypto.preloadAudio();
+        page.FrontierMediaCrypto.preloadAudio(...playlist, {offset: 65536});
+        assert.deepEqual(oldHints, [2, 0, 2], 'old controllers must not restart on every progress update');
+    } finally {
+        page.navigator.serviceWorker.controller = controller;
+    }
     const before = cipherRequests.length;
     page.FrontierMediaCrypto.preloadAudio(...playlist);
     assert(backgroundRead);
@@ -1773,7 +1843,7 @@ assert.equal(vm.runInContext('cipherBytes', worker), 0);
     }
 
     // At 32 MiB of plaintext the authentication tags alone put the song
-    // above the budget. Only the rolling player should issue range requests.
+    // above the budget. Don't guess a read position before the first append.
     const media_path = 'private/large.mp3';
     const alias = '4'.repeat(64);
     const large = await prepare(new Uint8Array(1), media_path, 'https://owner.example/internal/v1/opaque-media/' + alias);
@@ -1789,7 +1859,78 @@ assert.equal(vm.runInContext('cipherBytes', worker), 0);
     const previousReads = cipherRequests.length;
     page.FrontierMediaCrypto.preloadAudio(oversized, playlist[1]);
     await backgroundRead;
-    assert.equal(cipherRequests.length, previousReads, 'a rolling track must not prefetch itself or displace it with the next song');
+    assert.equal(cipherRequests.length, previousReads, 'a rolling track without a cursor must not start at zero or preload the next song');
+
+    // Generate only the authenticated ranges near a seek target, not a
+    // complete 32 MiB fixture. Every request still uses real AES-GCM bytes.
+    const key = await webcrypto.subtle.importKey('raw', large.raw, 'AES-GCM', false, ['encrypt']);
+    const byOffset = new Map();
+    for (let index = 19; index <= 24; index++) {
+        const bytes = await webcrypto.subtle.encrypt(common.parameters(large.meta, index), key,
+            new Uint8Array(common.CHUNK_SIZE).fill(index));
+        byOffset.set(common.cipherRange(large.meta, index).start, new Uint8Array(bytes));
+    }
+    large.ciphertext = {length: large.meta.ciphertext_size,
+        slice(start, end) { return byOffset.get(start)?.slice(0, end - start) || new Uint8Array(); }};
+    const at = index => index * common.CHUNK_SIZE + 65536;
+    const ranges = () => cipherRequests.slice(previousReads).map(request => {
+        assert.equal(request.url, large.source, 'the next song must not displace the rolling window');
+        return Number(request.range.match(/^bytes=(\d+)-/)[1]) / (common.CHUNK_SIZE + common.TAG_SIZE);
+    });
+    const preload = (offset, lowBuffer) => {
+        page.FrontierMediaCrypto.preloadAudio(oversized, playlist[1], {offset, lowBuffer});
+        return backgroundRead;
+    };
+    await preload(at(18), true);
+    assert.deepEqual(ranges(), [19], 'a low buffer only warms the next unread chunk after a seek');
+    await preload(at(18), false);
+    assert.deepEqual(ranges(), [19, 20, 21, 22], 'a healthy buffer expands the rolling window');
+    await preload(at(19), false);
+    assert.deepEqual(ranges(), [19, 20, 21, 22, 23], 'advancing a chunk reuses overlapping authenticated reads');
+    advance(300001);
+    await preload(at(23), true);
+    assert.deepEqual(ranges(), [19, 20, 21, 22, 23, 24], 'expiry never causes reads behind the append frontier');
+    assert.equal(vm.runInContext('cipherBytes', worker), common.CHUNK_SIZE + common.TAG_SIZE);
+
+    // A transition to low water must cancel a speculative next-track
+    // transfer, while an identical progress update keeps the active read.
+    let queued;
+    const queuedRead = new Promise(resolve => { queued = resolve; });
+    worker.fetch = async (url, init) => {
+        if (url !== pathRecords.get(playlist[1].media_path).source) return originalFetch(url, init);
+        return new Promise((resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(init.signal.reason), {once: true});
+            queued(init.signal);
+        });
+    };
+    try {
+        const hint = {offset: 65536, lowBuffer: false};
+        page.FrontierMediaCrypto.preloadAudio(...playlist, hint);
+        const pendingSignal = await queuedRead;
+        const pendingPreload = backgroundRead;
+        page.FrontierMediaCrypto.preloadAudio(...playlist, hint);
+        assert(!pendingSignal.aborted, 'a repeated hint keeps the same in-flight read');
+        page.FrontierMediaCrypto.preloadAudio(...playlist, {...hint, lowBuffer: true});
+        await Promise.all([pendingPreload, backgroundRead]);
+        assert(pendingSignal.aborted, 'low water stops a competing next-track read');
+        const imminentRead = new Promise(resolve => { queued = resolve; });
+        const offset = playlist[0].encryption.plaintext_size;
+        page.FrontierMediaCrypto.preloadAudio(...playlist, {offset});
+        const imminent = await imminentRead;
+        page.FrontierMediaCrypto.preloadAudio(...playlist, {offset, lowBuffer: true});
+        assert(!imminent.aborted, 'keep the next prefix once the current tail has been authenticated');
+        page.FrontierMediaCrypto.preloadAudio();
+        await backgroundRead;
+        assert(imminent.aborted);
+    } finally {
+        worker.fetch = originalFetch;
+    }
+    const beforeShort = cipherRequests.length;
+    page.FrontierMediaCrypto.preloadAudio(...playlist, {offset: playlist[0].encryption.plaintext_size, lowBuffer: true});
+    await backgroundRead;
+    assert.deepEqual(cipherRequests.slice(beforeShort).map(request => request.range),
+        [`bytes=0-${common.CHUNK_SIZE + common.TAG_SIZE - 1}`],
+        'when all current chunks are already authenticated, even a short track can warm the next prefix');
 }
 
 // A v5 owner can return a bounded encrypted range without hashing the entire

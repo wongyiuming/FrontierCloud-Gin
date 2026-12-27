@@ -31,6 +31,17 @@ import (
 	"github.com/wongyiuming/FrontierCloud-Gin/internal/store"
 )
 
+func TestOpaqueMasterReadStatusOnlyRetriesTemporaryIO(t *testing.T) {
+	if opaqueMasterReadStatus(media.ErrTemporaryMediaRead) != http.StatusServiceUnavailable {
+		t.Fatal("temporary volume failure would block playback as a revoked grant")
+	}
+	for _, err := range []error{media.ErrUnavailable, node.ErrCapability, store.ErrNodeState, os.ErrPermission, os.ErrNotExist, context.Canceled} {
+		if opaqueMasterReadStatus(err) != http.StatusForbidden {
+			t.Fatalf("unexpected retry of terminal read error %v", err)
+		}
+	}
+}
+
 func TestOpaqueBrowserCipherRangeIsExplicitAndBounded(t *testing.T) {
 	for _, tc := range []struct {
 		method, value, ifRange string

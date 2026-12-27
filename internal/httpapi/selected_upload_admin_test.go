@@ -32,7 +32,7 @@ func (c *selectedAdminTestCache) Delete(_ context.Context, k string) error {
 func (c *selectedAdminTestCache) TakeTemporary(context.Context, string) (string, error) {
 	return "", nil
 }
-func (c *selectedAdminTestCache) PutTemporary(context.Context, string, string, int) (bool, error) {
+func (c *selectedAdminTestCache) PutTemporary(context.Context, string, string, string, string, int) (bool, error) {
 	return false, nil
 }
 func (c *selectedAdminTestCache) SaveSession(_ context.Context, k string, v map[string]string, _ int) error {
@@ -55,7 +55,7 @@ func (c *selectedAdminTestCache) RotationLock(context.Context, string, int) (boo
 	return false, nil
 }
 func (c *selectedAdminTestCache) RotationUnlock(context.Context, string) error { return nil }
-func (c *selectedAdminTestCache) ReplaceSessions(context.Context, string, string, int) error {
+func (c *selectedAdminTestCache) ReplaceSessions(context.Context, string, string, string, int) error {
 	return nil
 }
 

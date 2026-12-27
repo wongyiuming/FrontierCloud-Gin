@@ -5,6 +5,11 @@ across the Master and all storage nodes. Review the [host requirements](../proto
 before starting a project. Use separate hosts when the original and replacement
 would share ports or host firewall rules.
 
+Start the Master before storage nodes. New storage requests can carry an IP
+policy digest that older Masters reject. Keep traffic closed until every node
+runs the same revision and has synchronized its policy. For rollback, stop
+storage nodes first, stop the Master and restore the matched set together.
+
 ## Image selection
 
 ### Fresh project with the deployment script

@@ -20,7 +20,7 @@ ACCEPT = ', '.join(('application/vnd.oci.image.index.v1+json',
                     'application/vnd.docker.distribution.manifest.v2+json'))
 MANIFESTS = ('application/vnd.oci.image.manifest.v1+json',
              'application/vnd.docker.distribution.manifest.v2+json')
-DOCKER = ['docker', '--host', 'unix:///var/run/docker.sock']
+DOCKER = ['docker']
 
 
 class ImageUnavailable(Exception):

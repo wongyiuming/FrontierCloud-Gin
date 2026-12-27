@@ -160,11 +160,16 @@ function stopMicrophone() {
   if (!state.microphone) return;
   for (const track of state.microphone.getTracks()) track.stop();
   state.microphone = null;
+  if (state.graph?.microphoneSource) {
+    state.graph.microphoneSource.disconnect();
+    state.graph.microphoneSource = null;
+  }
 }
 
 function clearPreview() {
   elements.preview.pause();
   elements.preview.removeAttribute('src');
+  if (elements.preview.currentSrc) elements.preview.load();
   state.recordingPreviewID = null;
   if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
   state.previewUrl = null;
@@ -180,15 +185,26 @@ function preferredRecordingOptions() {
   return undefined;
 }
 
-function resetFailedStart(message) {
-  state.phase = 'idle';
+function releaseCapture() {
+  // Detach ownership before stop() posts its final data and stop events.
+  const recorder = state.recorder;
+  state.recorder = null;
   state.recordingSnapshot = null;
-  showLyrics(state.sourceLyrics);
-  elements.record.disabled = false;
+  if (recorder && recorder.state !== 'inactive') recorder.stop();
+  stopMicrophone();
+  state.chunks = [];
+  state.recordedBytes = 0;
+  state.phase = 'idle';
+  elements.record.disabled = !state.ready;
+  elements.pauseResume.disabled = true;
   elements.stop.disabled = true;
   elements.aec.disabled = false;
-  stopMicrophone();
-  setStatus(`无法开始录音：${message}`, true);
+}
+
+function recordingFailed(message) {
+  releaseCapture();
+  showLyrics(state.sourceLyrics);
+  setStatus(`录音失败：${message}`, true);
 }
 
 function recordingTitle(value) {
@@ -217,11 +233,20 @@ function appendRecordingFooter(blob, metadata) {
 }
 
 async function finishRecording() {
+  stopMicrophone();
+  const snapshot = state.recordingSnapshot;
   const mimeType = state.recorder?.mimeType || state.chunks[0]?.type || 'audio/webm';
-  const blob = await addRecordingMetadata(new Blob(state.chunks, {type: mimeType}));
+  let blob;
+  try {
+    blob = await addRecordingMetadata(new Blob(state.chunks, {type: mimeType}), snapshot);
+    if (snapshot !== state.recordingSnapshot) return;
+    state.previewUrl = URL.createObjectURL(blob);
+  } catch (error) {
+    if (snapshot === state.recordingSnapshot) recordingFailed(errorText(error));
+    return;
+  }
   state.chunks = [];
   state.recordedBytes = 0;
-  state.previewUrl = URL.createObjectURL(blob);
   state.recordedBlob = blob;
   elements.preview.src = state.previewUrl;
   elements.previewCard.hidden = false;
@@ -232,7 +257,6 @@ async function finishRecording() {
   elements.stop.disabled = true;
   elements.aec.disabled = false;
   state.recorder = null;
-  stopMicrophone();
   updateRecordingUploadControls();
   elements.previewHint.textContent = state.recordingSnapshot?.encrypted
     ? '加密来源歌词当前仅在本页面内存中；登录上传后会以加密快照保存。' : '';
@@ -248,13 +272,14 @@ async function startRecording() {
   elements.stop.disabled = true;
   elements.aec.disabled = true;
   clearPreview();
-  state.recordingSnapshot = {
+  const snapshot = {
     encrypted: state.sourceLyricsEncrypted,
     lyrics: state.sourceLyrics.map(entry => ({time: entry.time, text: entry.text})),
     title: recordingTitle(state.context?.title),
     media: new URLSearchParams(location.search).get('media'),
   };
-  showLyrics(state.recordingSnapshot.lyrics);
+  state.recordingSnapshot = snapshot;
+  showLyrics(snapshot.lyrics);
   setStatus('正在初始化麦克风和纯人声录音支路…');
   try {
     // Create and retain the media binding synchronously inside the trusted click.
@@ -262,17 +287,23 @@ async function startRecording() {
     prepareAudioGraph();
     stopMicrophone();
     const stream = await openMicrophone();
+    if (state.recordingSnapshot !== snapshot) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
     state.microphone = stream;
     replaceMicrophone(stream);
     await state.audioContext.resume();
+    if (state.recordingSnapshot !== snapshot) return;
     await applyOutputDevice();
+    if (state.recordingSnapshot !== snapshot) return;
 
     state.chunks = [];
     state.recordedBytes = 0;
     const recorder = new MediaRecorder(state.graph.recordDestination.stream, preferredRecordingOptions());
     state.recorder = recorder;
     recorder.addEventListener('dataavailable', event => {
-      if (!event.data?.size) return;
+      if (state.recorder !== recorder || !event.data?.size) return;
       state.recordedBytes += event.data.size;
       if (state.recordedBytes > MAX_RECORDING_BYTES) {
         setStatus('录音达到 256MB 安全上限，已自动停止。', true);
@@ -281,9 +312,11 @@ async function startRecording() {
       }
       state.chunks.push(event.data);
     });
-    recorder.addEventListener('stop', finishRecording, {once: true});
+    recorder.addEventListener('stop', () => {
+      if (state.recorder === recorder) void finishRecording();
+    }, {once: true});
     recorder.addEventListener('error', event => {
-      resetFailedStart(errorText(event.error));
+      if (state.recorder === recorder) recordingFailed(errorText(event.error));
     }, {once: true});
     recorder.start(1000);
     state.phase = 'recording';
@@ -295,12 +328,12 @@ async function startRecording() {
       setStatus('Recording continues. Pause and resume to retry playback.', true);
     });
   } catch (error) {
-    resetFailedStart(errorText(error));
+    if (state.recordingSnapshot === snapshot) recordingFailed(errorText(error));
   }
 }
 
 function stopRecording() {
-  if (state.recorder?.state !== 'inactive') state.recorder.stop();
+  if (state.recorder && state.recorder.state !== 'inactive') state.recorder.stop();
   elements.media.pause();
 }
 
@@ -638,13 +671,17 @@ function renderAccount() {
 
 let accountRequest = 0;
 
-function clearPrivateRecordings() {
-  stopRecordingPreview();
+function clearAccountPanel() {
   accountElements.recordingList.replaceChildren();
   accountElements.profileSummary.textContent = '';
   accountElements.authPassword.value = '';
   accountElements.currentPassword.value = '';
   accountElements.newPassword.value = '';
+}
+
+function clearPrivateRecordings() {
+  stopRecordingPreview();
+  clearAccountPanel();
   if (state.account) window.FrontierMediaCrypto?.forgetRecordingPlayback?.();
   const previous = state.recordingUpload;
   state.recordingUpload = null;
@@ -1082,11 +1119,26 @@ accountElements.deleteAccount.onclick = async () => {
   }
 };
 
-window.addEventListener('pagehide', () => {
-  if (state.recorder && state.recorder.state !== 'inactive') state.recorder.stop();
-  stopMicrophone();
+window.addEventListener('pagehide', event => {
+  releaseCapture();
   clearPreview();
-  state.audioContext?.close();
+  elements.media.pause();
+  if (event.persisted) {
+    accountRequest++;
+    accountElements.accountModal.hidden = true;
+    accountElements.profile.hidden = true;
+    clearAccountPanel();
+    // A restored media element must reuse its original AudioContext.
+    void state.audioContext?.suspend();
+  } else {
+    void state.audioContext?.close();
+  }
+});
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) return;
+  showLyrics(state.sourceLyrics);
+  if (state.ready && state.audioContext) setStatus('录音已停止，可重新开始。');
+  void refreshAccount().catch(error => { accountElements.authMessage.textContent = errorText(error); });
 });
 
 requestAnimationFrame(lyricClock);

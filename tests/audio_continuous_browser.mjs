@@ -33,6 +33,11 @@ const baseline = process.argv.includes('--baseline');
 const tracks = (manual ? ['08','07'] : ['07','08']).map(id => ({type:'audio',title:id,media_id:id,resource_id:id,media_path:`music/test/${id}.mp3`,url:`/api/v1/media/stream?id=${id}`,cover:'',has_lyrics:false}));
 const sealed = process.argv.includes('--sealed');
 const warmSwitch = process.argv.includes('--warm-switch');
+const seekEnd = process.argv.includes('--seek-end');
+if (seekEnd) {
+    assert(silent && !manual && !warmSwitch && !rapid && !disconnect && !stall, 'Use --silent --seek-end');
+    silence['07'] = silentFrames(7000);
+}
 const catalogRefresh = process.argv.includes('--catalog-refresh');
 if (catalogRefresh && !warmSwitch) {
     assert(silent && !manual && !rapid && !disconnect && !stall, 'Use --silent --catalog-refresh');
@@ -48,6 +53,14 @@ if (warmSwitch) {
 const soak = process.argv.includes('--soak');
 const recover = process.argv.includes('--recover');
 const corrupt = process.argv.includes('--corrupt');
+const slowOwner = process.argv.includes('--slow-owner');
+const idleOwner = process.argv.includes('--idle-owner');
+const timedOwner = slowOwner || idleOwner;
+if (timedOwner) {
+    assert(sealed && slowOwner !== idleOwner && !(rapid || soak || corrupt || recover || warmSwitch || catalogRefresh),
+        'Use --silent --sealed with one owner timing scenario');
+    silence['07'] = silentFrames(7000);
+}
 const nativeFailure = process.argv.includes('--native-failure');
 const nativeReconnect = process.argv.includes('--native-reconnect');
 const native = nativeReconnect || nativeFailure;
@@ -70,7 +83,7 @@ if (warmSwitch) assert(!recover && !corrupt && !soak, 'Run warm switching separa
 if (soak) assert(sealed && !rapid, 'The endurance run requires --silent --sealed');
 if (sealed) assert(silent && !manual && !stall && !disconnect && !baseline, 'Use --silent --sealed without other fault modes');
 const fixture = sealed ? await (await import('./audio_sealed_fixture.mjs')).sealedFixture(tracks, silence,
-    option('--openssl') || 'openssl', {recover, corrupt, transport}) : null;
+    option('--openssl') || 'openssl', {recover, corrupt, slowOwner, idleOwner, transport}) : null;
 let html = fs.readFileSync(root+'/static/media/audio-player.html','utf8');
 if (sealed) html = html.replace('<script src="{{PLAYER_JS_URL}}">',
     '<script src="/static/js/media-crypto-common.js"></script><script src="/static/js/media-crypto.js"></script><script src="{{PLAYER_JS_URL}}">');
@@ -216,7 +229,8 @@ try {
         await page.evaluate(() => selectMedia(0));
     }
     try {
-        await page.waitForFunction(() => typeof art !== 'undefined' && art?.video?.currentTime > 0.05, null, {timeout:30000});
+        await page.waitForFunction(() => typeof art !== 'undefined' && art?.video?.currentTime > 0.05, null,
+            {timeout:timedOwner ? 60000 : 30000});
     } catch (error) {
         console.error(errors, fixture?.stats, await page.locator('#mediaList').innerText());
         throw error;
@@ -235,7 +249,35 @@ try {
         }, entries);
         await page.waitForFunction(() => previousList !== currentMediaList);
     }
-    if (catalogRefresh && !warmSwitch) {
+    if (timedOwner) {
+        const stats = await page.evaluate(() => frontierCloudContinuousFetchRetry.status());
+        assert.equal(stats.page_timeout_count, 0);
+        assert.equal(stats.owner_idle_count, Number(idleOwner));
+        assert.equal(stats.resume_count, Number(idleOwner));
+        assert.equal(fixture.stats.firstReads, idleOwner ? 2 : 1);
+        assert.equal(requests.length, 0);
+        assert(await page.evaluate(() => currentIndex === 0 && !art.video.paused && !art.video.error));
+        console.log(JSON.stringify({slowOwner, idleOwner, stats, owner:fixture.stats, notices:await checkNotices()}));
+    } else if (seekEnd) {
+        await page.evaluate(() => {
+            art.pause();
+            art.currentTime = 130;
+            art.currentTime = 2;
+        });
+        await page.waitForTimeout(350);
+        assert(await page.evaluate(() => art.video.paused && art.video.currentSrc === initialSource
+            && Math.abs(art.currentTime - 2) < 0.05), 'the last pointer position must win');
+        await page.evaluate(() => { art.currentTime = 97; });
+        await page.waitForFunction(() => art.video.currentSrc !== initialSource && !art.video.seeking
+            && frontierCloudContinuousAudio.status().active_segment?.pendingSeekGlobal === null
+            && Math.abs(art.currentTime - 97) < 0.05, null, {timeout: 5000});
+        assert(await page.evaluate(() => art.video.paused), 'a paused seek must stay paused');
+        await page.evaluate(async () => { await art.play(); art.currentTime = art.duration; });
+        await page.waitForFunction(() => currentIndex === 1 && art.currentTime > 0.1
+            && !art.video.paused && !art.video.error, null, {timeout: 5000});
+        assert.deepEqual(errors, []);
+        console.log(JSON.stringify({seekEnd, requests, notices: await checkNotices()}));
+    } else if (catalogRefresh && !warmSwitch) {
         const waitEnd = end => page.waitForFunction(expected => {
             const state = frontierCloudContinuousAudio.status();
             return state.buffered_tracks === 2 && Math.abs(art.video.buffered.end(0) - expected) < 0.01;
@@ -330,6 +372,7 @@ try {
     } else if (warmSwitch) {
         for (let i = 0; i < 120 && !fixture.ready(); i++) await page.waitForTimeout(100);
         assert(fixture.ready(), 'current and next ciphertext must be acquired before switching');
+        assert.equal(fixture.stats.prefetchHints > 0, transport === 'Relay', 'only Relay prefetch carries a scheduling hint');
         await page.waitForTimeout(300);
         fixture.stats.offline = true;
         fixture.stats.blockedAuth = 0;
@@ -435,12 +478,12 @@ try {
                 const video = art.video;
                 const status = window.frontierCloudContinuousAudio.status();
                 if (video.buffered.length && video.buffered.end(video.buffered.length-1) > video.currentTime+4) video.currentTime = video.buffered.end(video.buffered.length-1)-2;
-                return {index:currentIndex,time:video.currentTime,state:status,ready:video.readyState,
+                return {index:currentIndex,time:video.currentTime,state:status,ready:video.readyState,played:playbackState.accumulated,
                     sameSource: video === window.initialVideo && video.currentSrc === window.initialSource,
                     error:video.error?.message,warnings:currentMediaList.map(v=>v.continuous_stream_skip_reason),retry:window.frontierCloudContinuousFetchRetry?.status()};
             });
             if ((disconnect || stall) && interrupted && Date.now() < outageUntil && state.index === 1) {
-                hold.push({index:state.index,end:state.state.active_segment?.end,warnings:state.warnings,ready:state.ready});
+                hold.push({index:state.index,end:state.state.active_segment?.end,warnings:state.warnings,ready:state.ready,played:state.played,time:state.time});
             }
             if (state.index === (manual ? 0 : 1) && (state.warnings.some(Boolean) || state.state.active_segment?.end !== null)) break;
         }
@@ -477,7 +520,13 @@ try {
             assert.deepEqual(unexpected,[], 'No unexpected browser/pipeline errors allowed');
             if (disconnect || stall) {
                 assert(hold.length>0, 'Observe the active track during the outage');
-                if (stall) assert(hold.some(v => v.ready <= 2), 'the browser must run out of buffered audio');
+                if (stall) {
+                    const stopped = hold.filter(v => v.ready <= 2);
+                    assert(stopped.length > 0, 'the browser must run out of buffered audio');
+                    const frozen = stopped.filter(v => v.time === stopped.at(-1).time);
+                    assert(frozen.length > 4, 'observe the same stalled position for more than one reporting interval');
+                    assert.equal(frozen[0].played, frozen.at(-1).played, 'stalling cannot earn playback credit');
+                }
                 assert(hold.every(v=>v.index===1 && v.end===null && v.warnings.every(x=>!x)), 'Outage must hold the unfinished track');
                 assert(requests.some(v=>v.id==='08' && v.start===131072), 'Resume at the exact delivered offset');
                 assert(state.retry.resume_count>0, 'The network failure must actually be recovered');

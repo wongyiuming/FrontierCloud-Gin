@@ -10,6 +10,10 @@
     const APPEND_MAX_WAIT_MS = 1000;
     const DURATION_PROBE_BYTES = 128 * 1024;
     const MAX_BUFFER_AHEAD_SECONDS = 30;
+    // Hysteresis keeps a single append/timeupdate pair from repeatedly
+    // cancelling and restarting the same background owner read.
+    const PRELOAD_LOW_SECONDS = 10;
+    const PRELOAD_RESUME_SECONDS = 20;
     const MAX_BUFFER_BEHIND_SECONDS = 30;
     const PRUNE_MIN_STEP_SECONDS = 5;
     // Bound decoder/parser retention for malformed streams, independently of
@@ -128,8 +132,6 @@
         const media = currentMediaList?.[index];
         if (!media || !art) return;
 
-        accountPlaybackTime();
-        void reportValidPlayback();
         currentIndex = index;
         resetPlaybackAccounting(media);
         setPlaylistActive(index);
@@ -353,7 +355,6 @@
                 ? {seekSeconds: Math.min(seekSeconds, duration), totalBytes, duration}
                 : null;
             this.initialSeekConsumed = false;
-            this.resumeAfterSeek = Boolean(options.resumeAfterSeek);
         }
 
         owns(player) {
@@ -396,6 +397,8 @@
             if (!art?.video || !this.activeSegment) return;
             const next = Number(value);
             if (!Number.isFinite(next)) return;
+            window.clearTimeout(this.seekTimer);
+            const segment = this.activeSegment;
             const duration = this.localDuration();
             const local = duration > 0 ? Math.min(duration, Math.max(0, next)) : Math.max(0, next);
             const origin = Number(this.activeSegment.localOffset) || 0;
@@ -406,7 +409,10 @@
                     const low = ranges.start(index);
                     const high = ranges.end(index);
                     if (target >= low && target < high) {
-                        art.video.currentTime = Math.min(high - 0.01, Math.max(low, target));
+                        const pending = Number.isFinite(segment.pendingSeekGlobal);
+                        segment.pendingSeekLocal = segment.pendingSeekGlobal = null;
+                        art.video.currentTime = Math.max(low, Math.min(high - 0.01, target));
+                        if (pending && art.playRequested) void art.play();
                         return;
                     }
                 }
@@ -420,14 +426,40 @@
                 seekSeconds: local,
                 totalBytes,
                 duration,
-                resumeAfterSeek: Boolean(art.playing),
                 preserveBusinessState: true,
             };
-            window.clearTimeout(this.seekTimer);
             this.seekTimer = window.setTimeout(() => {
-                if (this.closed || session !== this) return;
+                if (this.closed || session !== this || this.activeSegment !== segment) return;
                 void startContinuous(this.activeSegment.index, restart);
             }, SEEK_RESTART_DELAY_MS);
+        }
+
+        applyPendingSeek(segment) {
+            if (!Number.isFinite(segment.pendingSeekGlobal) || segment !== this.activeSegment
+                || this.closed || session !== this) return;
+            const video = art?.video;
+            const ranges = video?.buffered;
+            if (!ranges?.length) return;
+            // The byte-to-time estimate can exceed the final decoded frame.
+            // Only a complete response proves that no later frames can arrive.
+            const target = segment.end === null ? segment.pendingSeekGlobal
+                : Math.min(segment.pendingSeekGlobal, segment.end - 0.01);
+            for (let i = 0; i < ranges.length; i++) {
+                const low = ranges.start(i), high = ranges.end(i);
+                if (target < low || target >= high) continue;
+                segment.pendingSeekLocal = segment.pendingSeekGlobal = null;
+                video.currentTime = Math.max(low, Math.min(high - 0.01, target));
+                art._syncTime?.();
+                art._syncBuffered?.();
+                if (art.playRequested) void art.play();
+                return;
+            }
+            // A low bitrate can place the aligned decode start more than one
+            // MSE window before the target. Advance silently to free capacity.
+            const tail = ranges.end(ranges.length - 1);
+            if (target >= tail && tail - video.currentTime >= MAX_BUFFER_AHEAD_SECONDS) {
+                video.currentTime = tail - 0.01;
+            }
         }
 
         syncBufferedUi(player) {
@@ -531,11 +563,30 @@
             throw new Error('stale session');
         }
 
-        preloadActive() {
-            if (this.closed || session !== this || !this.activeSegment) return;
-            const index = this.activeSegment.index;
+        preloadActive(force = false) {
+            const segment = this.activeSegment;
+            if (this.closed || this.blockedError || session !== this || !segment?.appendedBytes) return;
+            const index = segment.index;
+            const media = currentMediaList[index];
+            const chunkSize = media?.encryption?.chunk_size;
+            if (!chunkSize || media.source_identity_version !== 1) return;
+            // Use the successful append frontier, not the playback clock or
+            // response length. A ranged seek can begin inside a sealed chunk.
+            const offset = segment.rangeStart + segment.appendedBytes;
+            const chunk = Math.ceil(offset / chunkSize);
+            const previous = this.preloadWindow;
+            const same = previous?.segment === segment;
+            const lowBuffer = this.bufferedAhead() < (same && previous.lowBuffer
+                ? PRELOAD_RESUME_SECONDS : PRELOAD_LOW_SECONDS);
+            if (!force && same && previous.chunk === chunk) {
+                // Once the last block is authenticated, approaching the end
+                // must not renew the old song or interrupt the next one.
+                if (previous.lowBuffer === lowBuffer || lowBuffer && segment.totalBytes > 0
+                    && chunk * chunkSize >= segment.totalBytes) return;
+            }
+            this.preloadWindow = {segment, chunk, lowBuffer};
             const next = nextCompatibleIndex(index, 1);
-            window.FrontierMediaCrypto?.preloadAudio?.(currentMediaList[index], currentMediaList[next]);
+            window.FrontierMediaCrypto?.preloadAudio?.(media, currentMediaList[next], {offset, lowBuffer});
         }
 
         reconcileCatalog(previous) {
@@ -566,7 +617,7 @@
                 && this.reading.index !== this.nextAppendIndex())) this.cancelRead();
             if (stale) this.trimLookahead(stale.start);
             const next = currentMediaList[nextCompatibleIndex(this.activeSegment.index, 1)];
-            if (mediaSourceKey(upcoming) !== mediaSourceKey(next)) this.preloadActive();
+            if (mediaSourceKey(upcoming) !== mediaSourceKey(next)) this.preloadActive(true);
         }
 
         trimLookahead(start) {
@@ -660,6 +711,7 @@
                 presentationDuration: 0,
                 totalBytes,
                 rangeStart: range?.start || seek?.rangeStart || 0,
+                appendedBytes: 0,
                 localOffset: seek?.localOffset || 0,
                 pendingSeekLocal: seek?.seekSeconds,
                 pendingSeekGlobal: seek ? start + seek.seekSeconds - seek.localOffset : null,
@@ -700,28 +752,15 @@
                     }
                 }
                 await this.appendBytes(merged);
-                if (firstAppend && segment === this.activeSegment) this.preloadActive();
+                segment.appendedBytes += merged.byteLength;
                 const nextEnd = this.bufferedEnd();
                 undecodedBytes = nextEnd > decodedEnd ? 0 : undecodedBytes + merged.byteLength;
                 decodedEnd = nextEnd;
                 if (undecodedBytes >= MAX_UNDECODED_BYTES) {
                     throw new Error('audio decoder made no progress within bounded input window');
                 }
-                if (Number.isFinite(segment.pendingSeekGlobal) && art?.video?.buffered?.length) {
-                    const target = segment.pendingSeekGlobal;
-                    for (let index = 0; index < art.video.buffered.length; index += 1) {
-                        const low = art.video.buffered.start(index);
-                        const high = art.video.buffered.end(index);
-                        if (target < low || target >= high) continue;
-                        art.video.currentTime = Math.min(high - 0.01, Math.max(low, target));
-                        segment.pendingSeekGlobal = null;
-                        segment.pendingSeekLocal = null;
-                        art._syncTime?.();
-                        art._syncBuffered?.();
-                        if (this.resumeAfterSeek) void art.play();
-                        break;
-                    }
-                }
+                this.applyPendingSeek(segment);
+                if (segment === this.activeSegment) this.preloadActive();
                 firstAppend = false;
             };
 
@@ -770,6 +809,7 @@
                 throw new Error('audio response produced no decodable frames');
             }
             segment.end = end;
+            this.applyPendingSeek(segment);
             segment.duration = Math.max(0, end - start);
             latchPresentationDuration(segment, segment.duration);
             art?._syncTime?.();
@@ -838,11 +878,14 @@
             }
             if (candidate && candidate !== this.activeSegment) {
                 const previousIndex = this.activeSegment?.index ?? currentIndex;
+                // The player's duration refers to the active segment. Settle
+                // the outgoing track before handing that clock to its successor.
+                void reportValidPlayback();
                 this.activeSegment = candidate;
                 activateBusinessTrack(candidate.index, skippedBetween(previousIndex, candidate.index));
-                this.preloadActive();
                 void this.ensureLookahead().catch(error => this.fail(error));
             }
+            this.preloadActive();
             void this.pruneBeforeActive();
         }
 

@@ -23,24 +23,24 @@ func openOpaqueBlobParent(root *os.Root, blob string) (*opaqueBlobParent, error)
 		before, err := parent.Lstat(name)
 		if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 			result.Close()
-			return nil, store.ErrNodeState
+			return nil, opaqueReadError(err, store.ErrNodeState)
 		}
 		next, err := parent.OpenRoot(name)
 		if err != nil {
 			result.Close()
-			return nil, store.ErrNodeState
+			return nil, opaqueReadError(err, store.ErrNodeState)
 		}
 		opened, err := next.Stat(".")
 		if err != nil || !os.SameFile(before, opened) {
 			next.Close()
 			result.Close()
-			return nil, store.ErrNodeState
+			return nil, opaqueReadError(err, store.ErrNodeState)
 		}
 		result.roots = append(result.roots, next)
 	}
-	if result.Check() != nil {
+	if err := result.Check(); err != nil {
 		result.Close()
-		return nil, store.ErrNodeState
+		return nil, err
 	}
 	return result, nil
 }
@@ -52,11 +52,11 @@ func (p *opaqueBlobParent) Check() error {
 	for i, name := range p.names {
 		current, err := p.roots[i].Lstat(name)
 		if err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 {
-			return store.ErrNodeState
+			return opaqueReadError(err, store.ErrNodeState)
 		}
 		opened, err := p.roots[i+1].Stat(".")
 		if err != nil || !os.SameFile(current, opened) {
-			return store.ErrNodeState
+			return opaqueReadError(err, store.ErrNodeState)
 		}
 	}
 	return nil
