@@ -499,7 +499,7 @@ HTTP address matches authorize an IP ban.
 All product components are built and run through Docker/Compose. Do not install
 host executables, users, systemd units or invoke systemctl for product services.
 Enabling TLS requires automatic certificate control in a Compose container using the same Go image,
-a five-percent CPU/128 MiB/no-swap limit, read-only rootfs and dropped capabilities.
+a 0.20 CPU/128 MiB/no-swap limit, read-only rootfs and dropped capabilities.
 Its exiting initializer touches only explicit volume mount roots. No host PID,
 privileged mode, service-manager access, Docker socket or arbitrary commands exist.
 The default Linux temporary mode uses host networking and only NET_BIND_SERVICE: no Docker 80 publication persists after
@@ -626,3 +626,12 @@ revocation, so a lost acknowledgement can reconcile the same tombstone without
 restoring normal credentials. Identity reset cannot bypass an unfinished fence.
 Completed history, identities and recovery materials remain retained; business
 retirement never stops containers or removes volumes, certificates or disks.
+
+## Certificate lifecycle and local intervention
+
+The Master controller waits for the lifetime of the edge watcher on the shared
+published volume before attempting the public serving handshake. No address
+or port is exempted. A node operator may request renewal through the agent's
+private local socket, using the configured identity and automatic issuance
+path. Web and the shared status socket cannot request renewal. Success requires
+a new managed fingerprint verified at the advertised HTTPS endpoint.
