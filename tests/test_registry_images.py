@@ -222,5 +222,15 @@ class RegistryImagesTests(unittest.TestCase):
             publication_plan(SHA, lambda *args: (_ for _ in ()).throw(urllib.error.URLError('fixture')))
 
 
+class DockerContextTests(unittest.TestCase):
+    def test_build_and_pull_follow_the_same_docker_context_as_compose(self):
+        from scripts.registry_images import DOCKER
+        self.assertEqual(DOCKER, ["docker"])
+        build = (Path(__file__).resolve().parents[1] / "scripts/build-native-images.sh").read_text()
+        self.assertIn("DOCKER_BUILDKIT=0 docker build", build)
+        for override in ("--host", "docker -H", "DOCKER_HOST=", "DOCKER_CONTEXT="):
+            self.assertNotIn(override, build)
+
+
 if __name__ == '__main__':
     unittest.main()
