@@ -33,6 +33,11 @@ const baseline = process.argv.includes('--baseline');
 const tracks = (manual ? ['08','07'] : ['07','08']).map(id => ({type:'audio',title:id,media_id:id,resource_id:id,media_path:`music/test/${id}.mp3`,url:`/api/v1/media/stream?id=${id}`,cover:'',has_lyrics:false}));
 const sealed = process.argv.includes('--sealed');
 const warmSwitch = process.argv.includes('--warm-switch');
+const seekEnd = process.argv.includes('--seek-end');
+if (seekEnd) {
+    assert(silent && !manual && !warmSwitch && !rapid && !disconnect && !stall, 'Use --silent --seek-end');
+    silence['07'] = silentFrames(7000);
+}
 const catalogRefresh = process.argv.includes('--catalog-refresh');
 if (catalogRefresh && !warmSwitch) {
     assert(silent && !manual && !rapid && !disconnect && !stall, 'Use --silent --catalog-refresh');
@@ -253,6 +258,25 @@ try {
         assert.equal(requests.length, 0);
         assert(await page.evaluate(() => currentIndex === 0 && !art.video.paused && !art.video.error));
         console.log(JSON.stringify({slowOwner, idleOwner, stats, owner:fixture.stats, notices:await checkNotices()}));
+    } else if (seekEnd) {
+        await page.evaluate(() => {
+            art.pause();
+            art.currentTime = 130;
+            art.currentTime = 2;
+        });
+        await page.waitForTimeout(350);
+        assert(await page.evaluate(() => art.video.paused && art.video.currentSrc === initialSource
+            && Math.abs(art.currentTime - 2) < 0.05), 'the last pointer position must win');
+        await page.evaluate(() => { art.currentTime = 97; });
+        await page.waitForFunction(() => art.video.currentSrc !== initialSource && !art.video.seeking
+            && frontierCloudContinuousAudio.status().active_segment?.pendingSeekGlobal === null
+            && Math.abs(art.currentTime - 97) < 0.05, null, {timeout: 5000});
+        assert(await page.evaluate(() => art.video.paused), 'a paused seek must stay paused');
+        await page.evaluate(async () => { await art.play(); art.currentTime = art.duration; });
+        await page.waitForFunction(() => currentIndex === 1 && art.currentTime > 0.1
+            && !art.video.paused && !art.video.error, null, {timeout: 5000});
+        assert.deepEqual(errors, []);
+        console.log(JSON.stringify({seekEnd, requests, notices: await checkNotices()}));
     } else if (catalogRefresh && !warmSwitch) {
         const waitEnd = end => page.waitForFunction(expected => {
             const state = frontierCloudContinuousAudio.status();
